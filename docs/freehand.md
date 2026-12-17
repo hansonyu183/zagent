@@ -140,9 +140,11 @@ docker image rm za40:load
 
 ### 原生插件和子代理入口核查
 
-2026-12-17，在[仓库镜像](../adapters/freehand/Dockerfile)内核对 freehand-ai 0.1.5、Python 3.12.16、Linux arm64。**当前发行包未提供可验证的原生插件加载或子代理委派入口。** 两项的工具撤权、审计、模型限制和身份继承均未验，#40 保持开放。此结论只适用于该版本。以下路径相对于镜像内的 `freehand/` 包目录。
+**验收结论（2026-12-17）**：Freehand 0.1.5 未找到原生插件加载或子代理委派入口。两项均为受限场景，工具撤权、审计、模型限制和身份继承仍未验证。[#40](https://github.com/hansonyu183/zagent/issues/40) 保持开放，受限标注不豁免 [#29](https://github.com/hansonyu183/zagent/issues/29) 的验收要求。上游提供入口后，需在目标镜像中复验。
 
-**上游复核（2026-12-17）**：PyPI `freehand-ai` 最新发行仍为 0.1.5（2026-12-09 发布），0.1.5 之后上游 microsoft/FreeHand main 分支截至 f0e2395（2026-12-16）的提交均为修复、界面与安全加固，未新增插件加载或子代理委派入口。main 分支 `src/freehand/runtime/agent.py` 仍为 `VERSION = "0.1.5"` 且 `tool_specs` 仅注册 `bash`；`src/freehand/acp.py` 的 `dispatch` 仅接受 `initialize`、`session/new`、`session/load`、`session/prompt`、`session/cancel`，其余方法返回 -32601；`CHANGELOG.md` 的 `[Unreleased]` 为空。结论适用范围由「0.1.5 发行包」扩展为「0.1.5 及上游 main 截至 2026-12-17 的状态」，维持受限场景标注，待上游提供入口后复验。
+**上游源码复核**（[#117](https://github.com/hansonyu183/zagent/pull/117)）：截至复核时，[PyPI 最新发行版](https://pypi.org/project/freehand-ai/0.1.5/) 为 0.1.5。上游 main 在 `f0e2395` 的 [工具注册](https://github.com/microsoft/FreeHand/blob/f0e2395f46d07c3b55b51c285fd200db9df9979c/src/freehand/runtime/agent.py#L307-L330) 仅包含 `bash`，[ACP 分派](https://github.com/microsoft/FreeHand/blob/f0e2395f46d07c3b55b51c285fd200db9df9979c/src/freehand/acp.py#L285-L313) 仅支持初始化、会话创建、加载、提示和取消。此次只核对源码，未运行上游 main。
+
+**发行包实测**（[#75](https://github.com/hansonyu183/zagent/pull/75)）：在[仓库镜像](../adapters/freehand/Dockerfile)内核对 freehand-ai 0.1.5、Python 3.12.16、Linux arm64。下表及复核命令仅针对该发行包，源码路径相对于镜像内的 `freehand/` 包目录。
 
 | 核查点 | 实测与源码依据 |
 |---|---|
