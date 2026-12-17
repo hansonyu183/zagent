@@ -93,7 +93,9 @@ func TestFreehandOnline(t *testing.T) {
 	t.Log("real Freehand: module catalog, source API/SQL, revocation, re-login and AB preview")
 }
 
-func agentLogin(t *testing.T, path string, b Binding, first map[string]any, env ...string) (func(any) onlineOutput, func(string, string, map[string]string, int) onlineOutput) {
+type agentTurn func(module, tool string, args map[string]string, want int, supplier ...string) onlineOutput
+
+func agentLogin(t *testing.T, path string, b Binding, first map[string]any, env ...string) (func(any) onlineOutput, agentTurn) {
 	t.Helper()
 	cmd := exec.Command(path, "-freehand-online", b.Agent, b.Ledger, b.Operator)
 	cmd.Env = append(toolEnv(), "ZAGENT_SOCKET="+os.Getenv("ZA43_SOCKET"))
@@ -103,13 +105,16 @@ func agentLogin(t *testing.T, path string, b Binding, first map[string]any, env 
 		t.Fatal("initial sign-in")
 	}
 	mode := "first"
-	turn := func(module, tool string, args map[string]string, want int) onlineOutput {
+	turn := func(module, tool string, args map[string]string, want int, supplier ...string) onlineOutput {
 		t.Helper()
 		q := map[string]any{"ledger": b.Ledger, "module": module, "action": "catalog"}
 		if tool != "" {
 			q["action"] = "call"
 			q["tool"] = tool
 			q["arguments"] = args
+		}
+		if len(supplier) > 0 {
+			q["supplier"] = supplier[0]
 		}
 		raw, err := json.Marshal(q)
 		must(t, err)
