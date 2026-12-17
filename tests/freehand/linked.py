@@ -122,11 +122,18 @@ def bind(stack, root, env, govern):
     print("two bindings active", flush=True)
 
 
+RECEIPT = r"""printf '%s\n' '{"Action":"call","Tool":"receipt","Input":"linked"}' | python -I /opt/tool.py >> results"""
+
+
 class Gateway(Chat):
+    endpoint = "/v1/chat/completions"
+    model = "probe"
+    tools = ("tool:receipt",)
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         request = json.loads(body)
-        if self.path != "/v1/chat/completions" or self.headers.get("X-Agent"):
+        if self.path != self.endpoint or self.headers.get("X-Agent"):
             self.server.events.append(("identity", self.headers.get("X-Test")))
             self.send_error(403)
             return
@@ -143,10 +150,14 @@ class Gateway(Chat):
             self.server.events.append(("model", self.headers.get("X-Test")))
             self.send_error(403)
             return
-        messages = request["messages"]
         index = self.server.events.count(("allow", None))
-        assert index < 5
+        self.server.events.append(("allow", None))
+        self.server.settle(grant, 14)
+        self.simulate(request, index)
 
+    def simulate(self, request, index):
+        messages = request["messages"]
+        assert index < 5
         command = None
         if index == 0:
             assert "Use the `skill-test` skill" in str(messages)
@@ -154,8 +165,7 @@ class Gateway(Chat):
         elif index in (2, 4):
             assert "tool-done" in str([m for m in messages if m["role"] == "tool"][-1])
         else:
-            command = r"""printf '%s\n' '{"Action":"call","Tool":"receipt","Input":"linked"}' | python -I /opt/tool.py >> results"""
-            command += (" && " if index == 1 else " || ") + "echo tool-done"
+            command = RECEIPT + (" && " if index == 1 else " || ") + "echo tool-done"
             assert "skill-body: run sh .freehand/skills/skill-test/probe" in str(
                 [m for m in messages if m["role"] == "tool"]
             )
@@ -163,16 +173,14 @@ class Gateway(Chat):
                 "sh .freehand/skills/skill-test/probe && python extension.py script && "
                 "freehand mcp call lab-mcp probe && python extension.py child && " + command
             )
-        self.server.events.append(("allow", None))
-        self.server.settle(grant, 14)
         self.stream(command, "recorded")
 
 
-def gateway(stack, root, env, agent, context, govern):
+def gateway(stack, root, env, agent, context, govern, handler):
     reserve, settle = controls(root, env, agent)
     secret = "synthetic-canary-" + secrets.token_hex(16)
     govern("key", id=agent, account="test", provider="script", secret=secret)
-    govern("model", agent=agent, model="probe", key=agent, rate=2)
+    govern("model", agent=agent, model=handler.model, key=agent, rate=2)
 
     class Local(HTTPServer):
         def get_request(self):
@@ -183,11 +191,12 @@ def gateway(stack, root, env, agent, context, govern):
                 raise ConnectionRefusedError
             return context.wrap_socket(sock, server_side=True), address
 
-    server = stack.enter_context(Local((os.environ["TEST_LAN_IP"], 0), Gateway))
+    server = stack.enter_context(Local((os.environ["TEST_LAN_IP"], 0), handler))
     server.agent, server.secret, server.reserve, server.settle = agent, secret, reserve, settle
     server.events = []
     server.address = ":".join(map(str, server.server_address))
-    rules = {"network": "allowlist", "network:" + server.address: "allow", "tool:receipt": "allow"}
+    server.tool_rules = dict.fromkeys(handler.tools, "allow")
+    rules = {"network": "allowlist", "network:" + server.address: "allow", **server.tool_rules}
     govern("template", name=agent, rules=rules)
     govern("assign", scope="agent:" + agent, template=agent)
 
@@ -244,6 +253,26 @@ with socket.create_connection(("127.0.0.1",3128),timeout=5) as proxy:
     )
 
 
+def check_receipts(cid, env, api, agent, denials):
+    records = list(map(json.loads, docker("exec", cid, "cat", "results").splitlines()))
+    assert [row["code"] for row in records] == [200, 403]
+    signing = json.loads(Path(env["ZAGENT_TOOL_DIRECTORY"]).read_text())[agent]["Keys"]["receipt"]
+    verify_receipt(records[0]["data"], agent, "1", b"linked", signing)
+    calls = [
+        item["outcome"]
+        for item in api("/tools/history")
+        if item["agent"] == agent and item["action"] == "call"
+    ]
+    assert calls == ["not authorized"] * denials + ["ok"], calls
+
+
+def connections(env, agent, address):
+    action = "network/" + hashlib.sha256(address.encode()).hexdigest()
+    return sql(
+        env, f"SELECT code FROM sandbox_events WHERE agent='{agent}' AND action='{action}' ORDER BY at"
+    )
+
+
 def verify(cid, target, env, api, server, govern):
     agent = server.agent
     address = server.address
@@ -261,16 +290,7 @@ def verify(cid, target, env, api, server, govern):
     assert docker("exec", cid, "cat", "extensions").split() == sources
     expected = [(reason, source) for source in sources for reason in ("identity", "model")]
     assert Counter(server.events) == Counter(expected + [("model", None)] * 2 + [("allow", None)] * 5)
-    records = list(map(json.loads, docker("exec", cid, "cat", "results").splitlines()))
-    assert [row["code"] for row in records] == [200, 403]
-    signing = json.loads(Path(env["ZAGENT_TOOL_DIRECTORY"]).read_text())[agent]["Keys"]["receipt"]
-    verify_receipt(records[0]["data"], agent, "1", b"linked", signing)
-    calls = [
-        item["outcome"]
-        for item in api("/tools/history")
-        if item["agent"] == agent and item["action"] == "call"
-    ]
-    assert calls == ["not authorized"] * 6 + ["ok"], calls
+    check_receipts(cid, env, api, agent, denials=6)
     scope = "agent:" + agent
     usage = govern("usage", scope=scope)
     assert usage["day"] == {"requests": 18, "tokens": 70, "cost": 140} and usage["concurrent"] == 0
@@ -289,10 +309,7 @@ def verify(cid, target, env, api, server, govern):
     count = len(server.events)
     turn(cid, request, 1, model_error=True)
     assert count == len(server.events) == before + 3
-    action = "network/" + hashlib.sha256(address.encode()).hexdigest()
-    codes = sql(
-        env, f"SELECT code FROM sandbox_events WHERE agent='{agent}' AND action='{action}' ORDER BY at"
-    )
+    codes = connections(env, agent, address)
     assert codes == ["200"] * count + ["403"], codes
     assert docker("exec", cid, "sh", "-c", "wc -l < results") == "2"
     print(
@@ -303,7 +320,7 @@ def verify(cid, target, env, api, server, govern):
     )
 
 
-def run(stack):
+def run(stack, image, handler, check):
     assert not docker("ps", "-aq")
     socket = os.environ["ZAGENT_SOCKET"]
     assert os.environ["DOCKER_HOST"] == "unix://" + socket
@@ -311,7 +328,7 @@ def run(stack):
         stack,
         OIT_URL=OIT,
         ZAGENT_SOCKET=socket,
-        ZAGENT_IMAGE="za40:linked",
+        ZAGENT_IMAGE=image,
         ZAGENT_TOOL_DIRECTORY=str(Path(stack.enter_context(tempfile.TemporaryDirectory())) / "directory"),
     )
     govern = governance(root, env)
@@ -360,6 +377,8 @@ def run(stack):
             "/CN=linked",
             "-addext",
             "subjectAltName=IP:" + os.environ["TEST_LAN_IP"],
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
             "-out",
             root / "cert",
             "-keyout",
@@ -369,15 +388,15 @@ def run(stack):
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(root / "cert", root / "key")
-    servers = [gateway(stack, root, env, agent, context, govern) for agent in AGENTS]
+    servers = [gateway(stack, root, env, agent, context, govern, handler) for agent in AGENTS]
     for server, peer in zip(servers, reversed(servers), strict=True):
         cid, target = deploy(stack, root, env, api, server.agent)
         deny_peer(cid, peer)
-        verify(cid, target, env, api, server, govern)
+        check(cid, target, env, api, server, govern)
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("enable assertions")
     with ExitStack() as stack:
-        run(stack)
+        run(stack, "za40:linked", Gateway, verify)
