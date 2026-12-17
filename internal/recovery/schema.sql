@@ -32,12 +32,7 @@ CREATE TABLE IF NOT EXISTS recovery_identities(
  snapshot text, agent text, original jsonb NOT NULL, checked_at timestamptz,
  PRIMARY KEY(snapshot,agent)
 );
-CREATE TABLE IF NOT EXISTS recovery_plans(
- snapshot text,agent text,plan text,original jsonb NOT NULL,released_at timestamptz,
- PRIMARY KEY(snapshot,agent,plan)
-);
 CREATE TABLE IF NOT EXISTS recovery_batches(
  snapshot text,agent text,plan text,id bigint,original jsonb NOT NULL,
  PRIMARY KEY(snapshot,id)
 );
-CREATE TABLE IF NOT EXISTS recovery_source(snapshot text PRIMARY KEY);
