@@ -61,9 +61,6 @@ func (h host) queryPayables(ctx context.Context, p oit.BrowserSession, q payable
 	if q.Filters.Ledger != p.Ledger || q.Filters.Report != "ds_012" || q.Filters.PayableFilters != q.Arguments {
 		return reply{State: "invalid"}
 	}
-	if h.sync(ctx) != nil {
-		return reply{State: "unavailable"}
-	}
 	if state := h.payablePolicy(ctx, p); state != "allow" {
 		return reply{State: state}
 	}
@@ -71,7 +68,7 @@ func (h host) queryPayables(ctx context.Context, p oit.BrowserSession, q payable
 	if err != nil {
 		return failure(err)
 	}
-	return reply{State: "ok", Result: result}
+	return h.releaseRead(ctx, p, h.Version, true, func() string { return h.payablePolicy(ctx, p) }, result)
 }
 
 func (h host) servePayables(ctx context.Context, ledger, operator string, in *json.Decoder, out *json.Encoder) error {
@@ -109,7 +106,11 @@ func (h host) servePayables(ctx context.Context, ledger, operator string, in *js
 		} else if err != nil {
 			return err
 		}
-		if err := out.Encode(h.queryPayables(ctx, p, q)); err != nil {
+		current := h
+		if current.sync(ctx) != nil || current.Version != h.Version {
+			return out.Encode(reply{State: "unavailable"})
+		}
+		if err := out.Encode(current.queryPayables(ctx, p, q)); err != nil {
 			return err
 		}
 	}

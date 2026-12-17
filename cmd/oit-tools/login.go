@@ -92,8 +92,9 @@ func (h *host) browserCatalog(ctx context.Context, ledger, operator, module stri
 }
 
 func (h *host) candidates(module string, login browserLogin) loginReply {
-	r := h.projection(module, login)
 	d := login.Data
+	routed := module == h.Module && d.Routes["voucher:"+h.Voucher] == h.Module+"/"+h.Object
+	r := h.projection(module, login, routed)
 	if r.Gap == "" {
 		for _, item := range h.Reads {
 			rights := d.Permissions.Resources[item.Resource]
@@ -104,7 +105,7 @@ func (h *host) candidates(module string, login browserLogin) loginReply {
 	}
 	// Service reads require the AB route and all listed read bits. The AA
 	// object need not have a browser route or a browser operations projection.
-	if module == "sup" && d.CSRFToken != "" && d.Routes["voucher:AB"] == "sup/v_ab" {
+	if routed && d.CSRFToken != "" {
 		for _, item := range h.Purchase {
 			allowed := true
 			for _, resource := range item.Resources {
@@ -135,13 +136,13 @@ func (h *host) session(ctx context.Context, ledger, operator string, login brows
 	return p, h.service.CheckBrowser(ctx, p, csrf)
 }
 
-func (h *host) projection(module string, login browserLogin) loginReply {
+func (h *host) projection(module string, login browserLogin, routed bool) loginReply {
 	d := login.Data
 	denied := func(gap string) loginReply { return loginReply{reply: reply{State: "denied"}, Gap: gap} }
 	if module == "ebm" {
 		return loginReply{reply: reply{State: "denied"}}
 	}
-	if module != h.Module || d.Routes["voucher:"+h.Voucher] != h.Module+"/"+h.Object {
+	if !routed {
 		return denied("route")
 	}
 	found := false
