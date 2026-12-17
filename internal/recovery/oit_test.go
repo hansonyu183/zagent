@@ -354,7 +354,6 @@ func TestOITRecovery(t *testing.T) {
 	if Reconcile(ctx, stale, name, snapshot, valid.Agent, "receipt") != Conflict {
 		t.Fatal("released after issuer reconciliation")
 	}
-	expect(second, `SELECT released_at IS NULL AND NOT EXISTS(SELECT FROM scheduler_batches)
- FROM recovery_plans WHERE agent='buyer' AND plan='receipt'`)
+	isolated(second)
 	t.Log("after trusted Stop, plan refused and batch remains isolated")
 }
