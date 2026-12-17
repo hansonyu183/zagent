@@ -30,6 +30,7 @@ var conflict = errors.New("stale or duplicate")
 type execution struct {
 	container string
 	started   time.Time
+	freehand  bool
 }
 
 type Request struct {
@@ -167,6 +168,15 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 			result = b
 			return nil
 		case "tick", "claim":
+			if q.source.freehand {
+				f, c, err := taskDeployment(ctx, tx, agent)
+				if err != nil {
+					return err
+				}
+				if err = f.CheckClient(ctx, tx, agent, c.AppliedVersion, c.Digest, q.source.container, q.source.started); err != nil {
+					return err
+				}
+			}
 			var err error
 			result, err = next(ctx, tx, agent, l, q)
 			return err
