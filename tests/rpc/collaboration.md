@@ -1,4 +1,4 @@
-# #49 四种组合的宿主联验草稿
+# #49 四种组合的宿主联验
 
 ## 历史四组合基准 5939fc9
 
@@ -13,7 +13,7 @@
 
 每组另有一个批准后租约过期的批次。上轮仅登记批次的基准保留在 e5fbb7d。
 
-[宿主测试](collaboration_test.go)在空库依次加载 scheduler.Schema、collaboration.Schema、scheduler.TaskSchema。每个被请求方用 Queue.Handle 的 plan 和 signal 创建同一计划下四个正文相同的事件批次。RegisterTask 和 Ask 同事务提交。首次 claim 后比对批次绑定的 UUID 与登记结果。后续按原批次 ID 和轮次报告，按原审批 ID、任务 UUID 和被请求方复核 Approved。原事件只标记合成回声。
+[宿主测试](testdata/collaboration.go)在空库依次加载 scheduler.Schema、collaboration.Schema、scheduler.TaskSchema。每个被请求方用 Queue.Handle 的 plan 和 signal 创建同一计划下四个正文相同的事件批次。RegisterTask 和 Ask 同事务提交。首次 claim 后比对批次绑定的 UUID 与登记结果。后续按原批次 ID 和轮次报告，按原审批 ID、任务 UUID 和被请求方复核 Approved。原事件只标记合成回声。
 
 - 第 1 轮领取后 wait。[独立进程](collaboration.py)用 psql 核对 16 条 pending 对应 waiting，无活动租约，沙箱调用为零。合成员工经真实 oit-go 登录核对身份，测试直接驱动 Decide。复核批准后由宿主 resume，重复恢复返回 409。
 - 第 2 轮重新领取。执行前复核范围并用 submit 登记原审批 ID，随后调用 freehandhost.Command。正常组在有效轮次重复提交返回 409。回送前重新核权并通过 progress 核验租约，只向原请求方发送匹配的回声，取得 received 后报告 done。PauseTask 和 Revoke 在已有结果后提交，均阻止回送及后续执行，报告 denied。
@@ -34,7 +34,7 @@
 
 2026-12-17，先在 [C afb8168](https://github.com/hansonyu183/zagent/commit/afb81688627e12bc6baa36c48c51c9919b2463b6) 的临时树组合 [B #72 bb37dda](https://github.com/hansonyu183/zagent/commit/bb37ddad71e8d40cb40aa9c3c7a6a576fbad84d2) 与 [D #122 e293ccd](https://github.com/hansonyu183/zagent/commit/e293ccd70a4298d515257c0bfe58afe54ac45ecc)。该基准用 B 的 SignalInTest，Withdraw 只返回错误状态，显式调用 Interrupt 仅证明手动消费。
 
-随后在主线 6c04a62 配合相同 B 和 [D #122 5f80bd3](https://github.com/hansonyu183/zagent/commit/5f80bd3f1d96edd01e40ef306f7166a3096a70d6) 复验。使用 A 的 Queue.SignalTask，在调度事务内锁定组织快照、核对关系、登记任务和申请审批。审批决定由测试驱动。使用 trial 合成账套、真实登录绑定和断网回环推理。
+随后在 C 6e03954（主线 6c04a62） 配合相同 B 和 [D #122 5f80bd3](https://github.com/hansonyu183/zagent/commit/5f80bd3f1d96edd01e40ef306f7166a3096a70d6) 复验。使用 A 的 Queue.SignalTask，在调度事务内锁定组织快照、核对关系、登记任务和申请审批。审批决定由测试驱动。使用 trial 合成账套、真实登录绑定和断网回环推理。
 
 - 用 B 的 manager → lead → worker 合成关系刷新目录。bob（Pi）向 alice（Codex）跨级登记子任务，RegisterChild 实际调用 Directory.CheckDispatch，反向核对被拒。子任务单独申请、批准并领取。另一条由 bob 请求、buyer（Freehand）执行的独立任务同时等待模型答复。
 - [TaskRuns](../../internal/freehandhost/tasks.go) 按任务 UUID、执行方、批次 ID、领取轮次在同一宿主进程登记上下文。重复登记在途键被拒，返回时移除句柄。该表只定位当前轮次，持久去重和授权仍由上层负责。
@@ -45,7 +45,7 @@
 
 ## 撤回复验
 
-macOS arm64、Docker 29.5.2、Go 1.26.6（-race）、PostgreSQL 18.4。OIT_SRC 指向只读 oit-go 7c31386。旧版文本标识验收保留在 f2a5266 与 f47fd6e，不迁移旧库。用独立临时树将本草稿与 bb37dda、5f80bd3 组合。验收脚本仅在带 collaboration 标签的测试二进制构建中用 Go overlay 复用 #120 任务夹具。设置 ZAGENT_SOCKET 和对应 DOCKER_HOST，专用空引擎按 [#121](../../docs/rpc.md#受信宿主安装与唤醒)准备表内四个 Agent 各自全新 256 MiB 配额卷。卷根属主 10001:10001。按该节构建 Codex 0.177.1、Pi 1.10.0 的 za49:install-codex 和 za49:install-pi，按 [Freehand 安装](../../docs/freehand-install.md)构建 0.1.5 的 za40:install。仅验收镜像含临时回环证书。
+macOS arm64、Docker 29.5.2、Go 1.26.6（-race）、PostgreSQL 18.4。OIT_SRC 指向只读 oit-go 7c31386。旧版文本标识验收保留在 f2a5266 与 f47fd6e，不迁移旧库。主线合入 #72（549e5fa）后，跨 Agent 登记改用 org.CheckDispatchIn(tx) 在同一事务核权。下方脚本要求本地已有 #122 的 5f80bd3 及 oit-go 的 7c31386。脚本仅在 HEAD 与该 D 候选的临时归档内放入 #120 任务夹具和宿主测试，以 collaboration 标签编译。设置 ZAGENT_SOCKET 和对应 DOCKER_HOST，专用空引擎按 [#121](../../docs/rpc.md#受信宿主安装与唤醒)准备表内四个 Agent 各自全新 256 MiB 配额卷。卷根属主 10001:10001。按该节构建 Codex 0.177.1、Pi 1.10.0 的 za49:install-codex 和 za49:install-pi，按 [Freehand 安装](../../docs/freehand-install.md)构建 0.1.5 的 za40:install。仅验收镜像含临时回环证书。
 
 ```sh
 for f in codex pi freehand; do
@@ -53,7 +53,7 @@ for f in codex pi freehand; do
   if [ "$f" = freehand ]; then base=za40:install; fi
   docker build -f tests/runtime/host.Dockerfile --build-arg BASE="$base" -t "za49:host-$f" .
 done
-python3 -B -m tests.rpc.collaboration --dispatch
+tests/rpc/collaboration.sh --dispatch
 ```
 
 原本地撤回用 `--withdraw`，独立更换全新配额卷。结束后回收专用镜像、配额卷及底层测试盘。不得复用已有工作区。

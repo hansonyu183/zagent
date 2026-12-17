@@ -148,10 +148,9 @@ func handoff(t *testing.T, scenario string) {
 		return err
 	}
 	pairs := [][3]string{{"alice", "bob", "bob"}, {"bob", "buyer", "alice"}, {"audit", "alice", "alice"}, {"buyer", "audit", "bob"}}
-	var directory *org.Directory
 	if cross {
 		// Same synthetic manager → lead → worker chain as #72, in the trial ledger.
-		directory, err = org.New(ctx, db, service, func(context.Context, string) (org.Snapshot, error) {
+		directory, err := org.New(ctx, db, service, func(context.Context, string) (org.Snapshot, error) {
 			return org.Snapshot{Ledger: "trial", People: []org.Person{
 				{Operator: "manager", State: org.Active, Top: true},
 				{Operator: "lead", State: org.Active, Superior: "manager"},
@@ -177,14 +176,7 @@ func handoff(t *testing.T, scenario string) {
 			if tc.parent == "" {
 				task, err = collaboration.RegisterTask(ctx, tx, ref)
 			} else {
-				var checkDispatch func(context.Context, string, string) error
-				if cross {
-					if err := tx.QueryRow(ctx, "SELECT 1 FROM org_snapshots WHERE ledger='trial' FOR SHARE").Scan(nil); err != nil {
-						return "", err
-					}
-					checkDispatch = directory.CheckDispatch
-				}
-				task, err = collaboration.RegisterChild(ctx, tx, tc.parent, tc.actor, ref, checkDispatch)
+				task, err = collaboration.RegisterChild(ctx, tx, tc.parent, tc.actor, ref, org.CheckDispatchIn(tx))
 			}
 			if err != nil {
 				return "", err
