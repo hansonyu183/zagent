@@ -25,6 +25,7 @@ type Person struct {
 	Operator, Department, Superior string
 	Employee, Post                 string
 	EmployeeKnown                  bool
+	ProfileRetained                bool  // historical comparison only, even if both fields were empty
 	Top                            bool  // explicitly no superior
 	State                          State // operator account only
 	ConfirmedDeparture             bool  // employee stop_flag=Y, applied to a primary user only

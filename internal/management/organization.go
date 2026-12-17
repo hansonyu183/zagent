@@ -84,16 +84,14 @@ func (s *service) syncOrganization(w http.ResponseWriter, r *http.Request, u ses
 		return err
 	})
 	if err != nil {
-		if id != "" {
+		if errors.Is(err, oit.ErrOffline) {
 			// Publication and its audit entry share one transaction. A later
 			// revocation failure must not generate a second operation.
 			w.Header().Set("X-Operation-ID", id)
-			if errors.Is(err, oit.ErrOffline) {
-				audit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				defer cancel()
-				if _, e := s.db.Exec(audit, "UPDATE management_operations SET code=503,status='revocation-pending' WHERE id=$1", id); e != nil {
-					log.Print("organization revocation pending; audit update failed")
-				}
+			audit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if _, e := s.db.Exec(audit, "UPDATE management_operations SET code=503,status='revocation-pending' WHERE id=$1", id); e != nil {
+				log.Print("organization revocation pending; audit update failed")
 			}
 			w.WriteHeader(503)
 			return

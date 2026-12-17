@@ -74,10 +74,12 @@ func change(ctx context.Context, tx pgx.Tx, ledger string, m member, old, now ro
 	if !m.Primary {
 		return nil
 	}
-	if !p.EmployeeKnown && p.Employee != "" && p.Employee == previous.Employee {
+	hadProfile := previous.EmployeeKnown || previous.ProfileRetained
+	if hadProfile && !p.EmployeeKnown && p.Employee != "" && p.Employee == previous.Employee {
 		// Comparison only. Never carry forward a departure or present these
 		// fields as a current profile when visibility was lost.
 		p.Department, p.Post = previous.Department, previous.Post
+		p.ProfileRetained = true
 		now[m.Operator] = p
 	}
 	if departed {
@@ -90,7 +92,7 @@ func change(ctx context.Context, tx pgx.Tx, ledger string, m member, old, now ro
 			}
 		}
 		// An unavailable employee profile is not a department or job change.
-		profileChanged := (previous.EmployeeKnown || previous.Department != "" || previous.Post != "") && p.EmployeeKnown &&
+		profileChanged := hadProfile && p.EmployeeKnown &&
 			(previous.Department != p.Department || previous.Post != p.Post)
 		if previous.Operator != "" && (profileChanged || previous.Top != p.Top || previous.Superior != p.Superior) {
 			if err := event(ctx, tx, b, "transfer"); err != nil {
