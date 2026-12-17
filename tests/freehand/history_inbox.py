@@ -15,7 +15,7 @@ INSERT INTO turn_sources
 SELECT a.agent,a.sid,a.n,m.ledger,m.operator_id,m.message_id,m.conversation
 FROM added a LEFT JOIN freehand_messages m
   ON (m.agent,m.native_session,m.turn)=(a.agent,a.sid,a.n)
- AND m.ledger=:'ledger' AND m.operator_id=:'operator' AND m.reply IS NOT NULL AND m.turn>0
+ AND m.ledger=:'ledger' AND m.operator_id=:'operator' AND m.reply IS NOT NULL
 """
 
 
