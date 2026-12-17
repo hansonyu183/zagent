@@ -223,9 +223,12 @@ func handoff(t *testing.T, scenario string) {
 		check(t, report(*tc, "wait"))
 	}
 	var trials []trial
+	var modes []string
+	if !withdraw {
+		modes = strings.Split(os.Getenv("ZA49_MODES"), ",")
+	}
 	for _, pair := range pairs {
 		from, to := pair[0], pair[1]
-		modes := strings.Split(os.Getenv("ZA49_MODES"), ",")
 		if withdraw {
 			switch to {
 			case "alice", "bob":
