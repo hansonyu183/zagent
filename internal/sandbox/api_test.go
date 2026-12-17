@@ -3,6 +3,7 @@ package sandbox_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/hansonyu183/zagent/internal/sandbox"
@@ -25,6 +26,17 @@ func TestManagementBoundary(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != tc.want {
 			t.Errorf("%+v: got %d", tc, w.Code)
+		}
+	}
+}
+
+func TestLimitsRequireExactKeys(t *testing.T) {
+	h := sandbox.New("/missing.sock", "image", func(*http.Request) bool { return true })
+	for _, method := range []string{"POST", "PUT"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, "/sandboxes/alice", strings.NewReader(`{"CPUS":1,"MEMORYMIB":64}`)))
+		if w.Code != 400 {
+			t.Errorf("%s: got %d", method, w.Code)
 		}
 	}
 }

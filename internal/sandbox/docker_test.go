@@ -3,6 +3,7 @@ package sandbox_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,15 +29,34 @@ func TestDocker(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	handler := sandbox.New(socket, "zagent-test:34", func(*http.Request) bool { return true })
+	newHost := func() *httptest.Server {
+		return httptest.NewServer(sandbox.New(socket, "zagent-test:34", func(r *http.Request) bool {
+			return r.Header.Get("Authorization") == "Bearer test-admin"
+		}))
+	}
+	host := newHost()
+	t.Cleanup(func() { host.Close() })
 	call := func(method, path, body string, want int) string {
 		t.Helper()
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest(method, "/sandboxes/"+path, strings.NewReader(body)))
-		if w.Code != want {
-			t.Fatalf("%s %s got %d want %d", method, path, w.Code, want)
+		req, err := http.NewRequest(method, host.URL+"/sandboxes/"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
 		}
-		return w.Body.String()
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer test-admin")
+		res, err := host.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("%s %s got %d want %d", method, path, res.StatusCode, want)
+		}
+		data, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
 	}
 	prefix := fmt.Sprintf("test%d", time.Now().UnixNano())
 	foreign := docker("create", "--name", "zagent-"+prefix, "zagent-test:34")
@@ -52,8 +72,11 @@ func TestDocker(t *testing.T) {
 		limits := fmt.Sprintf(`{"cpus":1,"memoryMiB":%d}`, 128+i*64)
 		call("POST", a, limits, 201)
 		id := docker("inspect", "-f", "{{.Id}}", "zagent-"+a)
-		t.Cleanup(func() { docker("rm", "-f", id) })
+		t.Cleanup(func() { docker("rm", "-fv", id) })
 		ids[a] = id
+		if docker("inspect", "-f", `{{range .Mounts}}{{.Type}}:{{.Destination}}{{end}}`, id) != "volume:/workspace" {
+			t.Fatal("missing private workspace volume")
+		}
 		call("POST", a, limits, 409)
 		call("PUT", a, fmt.Sprintf(`{"cpus":1,"memoryMiB":%d}`, 192+i*64), 204)
 		call("POST", a+"/start", "", 204)
@@ -78,7 +101,8 @@ func TestDocker(t *testing.T) {
 		if docker("inspect", "-f", "{{.State.Status}}", id) != "exited" {
 			t.Fatal("not stopped")
 		}
-		handler = sandbox.New(socket, "zagent-test:34", func(*http.Request) bool { return true })
+		host.Close()
+		host = newHost()
 		call("POST", a+"/start", "", 204)
 		call("POST", a+"/restart", "", 204)
 		docker("exec", id, "sh", "-ec", `test "$(cat "$1")" = "$1"; test "$(cat /etc/agent.conf)" = "$1"; tree --version`, "sh", a)
@@ -105,9 +129,37 @@ func TestDocker(t *testing.T) {
 		t.Fatal("failure injection")
 	}
 	state := call("GET", a, "", 200)
-	logs := call("GET", a+"/logs", "", 200)
-	if !strings.Contains(state, `"status":"exited"`) || !strings.Contains(state, `"memoryBytes":0`) || !strings.Contains(logs, `"action":"die"`) || !strings.Contains(logs, `"exitCode":42`) || strings.Contains(logs+state, "synthetic-secret") {
-		t.Fatal("missing or unsafe diagnostics")
+	// Engine events may lag inspect, particularly across a VM clock boundary.
+	deadline := time.Now().Add(5 * time.Second)
+events:
+	for {
+		logs := call("GET", a+"/logs", "", 200)
+		var log struct {
+			ExitCode  int
+			StartedAt time.Time
+			Events    []struct {
+				Action   string
+				TimeNano int64
+			}
+		}
+		if err := json.Unmarshal([]byte(logs), &log); err != nil {
+			t.Fatal(err)
+		}
+		if log.StartedAt.IsZero() || log.ExitCode != 42 || strings.Contains(logs+state, "synthetic-secret") {
+			t.Fatal("missing or unsafe diagnostics")
+		}
+		for _, e := range log.Events {
+			if e.Action == "die" && e.TimeNano >= log.StartedAt.UnixNano() {
+				break events
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("missing die event for failed start")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(state, `"status":"exited"`) || !strings.Contains(state, `"exitCode":42`) || !strings.Contains(state, `"memoryBytes":0`) {
+		t.Fatal("unexpected failure state")
 	}
 	if !strings.Contains(call("GET", b, "", 200), `"status":"running"`) || docker("inspect", "-f", "{{.State.StartedAt}}", ids[b]) != started {
 		t.Fatal("peer restarted")
