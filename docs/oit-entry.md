@@ -154,3 +154,20 @@ PGHOST=127.0.0.1 PGPORT=5499 tests/oit/identity.sh confirmation
 | west 保留角色读取权，创建人范围排除原单 | 404，Receipts 返回 ErrUnavailable，无数据 | c4b56aa8 保持 approved，无消费时间 |
 
 404 本身不能证明撤权或记录不存在，来源无法核实时不得消费。员工明确意图仍由测试提供，登录只用于身份及读取验证。未新增路由，未接 B 的执行链或验证业务提交，未写业务单据。
+
+### #46 受信宿主 Go 入口
+
+仅限平台内的受信宿主引用 `internal/management`。D 已初始化确认表，宿主只使用已有合规连接。Go 方法可见性不隔离数据库权限，不能把连接、回调或密钥交给沙箱。若需新增授权或改变进程信任关系，先停止接入并协调。
+
+- B 按次构造 `management.Confirmations{DB: pool, Current: current, Ready: ready}`。`Current(ctx, request)` 按原执行键重核来源身份与可见范围，返回 `management.OperationEvidence` 或错误。各阶段使用一致的摘要口径，同一请求跨重启可核对。AB 测试的临时摘要密钥仅用于该轮验收。
+- `Wait(ctx, request)` 返回 `(management.Confirmation, error)`。管理不可用时，若数据库及现权复核仍可用，可登记或回读。任何状态都不能直接披露。决定方法和处理人证明核验留在 D 包内。
+- `Consume(ctx, id, request)` 在事务前和提交成功后检查 `Ready() error`。仅当返回 nil 且披露时管理仍可用，B 才能返回本次 Consume 内 Current 核验的同一份数据。不得使用 Wait 留存的结果或再查另一份数据。缺少可信可用性信号、拒绝、提交未知等任何错误均丢弃结果。提交后管理不可用时记录可能已消费，只能按原键对账，不能补发。
+- Ready 必须来自受信管理生命周期。数据库连通或请求未取消不能证明管理可用。#69 独立进程的可信信号和真实员工明确意图证明仍缺，未接通工具执行。
+
+[独立包测试](../internal/management/confirmation_host_test.go)使用专用空库、合成摘要及进程内生命周期，未创建批准。2026-12-17 在 PostgreSQL 18.4 上验证缺少 Ready、仍在等待、生命周期结束时消费均失败，同键可回读，摘要变化冲突。独立 SQL 只见一条 waiting，决定和消费时间均为空。未注入提交丢回执或验证真实跨进程停机。
+
+```sh
+export PGHOST=127.0.0.1 PGPORT=5493 PGDATABASE=za46host
+ZA46_HOST=1 go test -race -count=1 -run '^TestConfirmationHost$' ./internal/management
+psql -XAtc 'SELECT request_key,state,decided_at IS NULL,consumed_at IS NULL FROM management_confirmations'
+```

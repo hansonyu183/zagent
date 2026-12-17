@@ -39,19 +39,21 @@ func TestABConfirmation(t *testing.T) {
  INSERT INTO gov_assignments VALUES('agent:buyer','read')`)
 	check(err)
 	requests := map[string]string{"revoked": "east", "control": "west", "hidden": "west"}
-	store := confirmations{db: db, current: func(ctx context.Context, key string) (operationEvidence, error) {
+	live, stop := context.WithCancel(ctx)
+	defer stop()
+	store := Confirmations{DB: db, Ready: live.Err, Current: func(ctx context.Context, key string) (OperationEvidence, error) {
 		b := oit.Binding{Agent: agent, Identity: oit.Identity{Ledger: requests[key], Operator: "worker"}}
 		number, projection, err := tool.Read(ctx, b)
 		if err != nil {
-			return operationEvidence{}, err
+			return OperationEvidence{}, err
 		}
 		// The number is the target and the only parameter. The projection is
 		// evidence for this read only, never a version for a business write.
-		return operationEvidence{Binding: b, Operation: "operation:oit:sup.v_ab.by-number", Target: number, Parameters: number, Baseline: projection}, nil
+		return OperationEvidence{Binding: b, Operation: "operation:oit:sup.v_ab.by-number", Target: number, Parameters: number, Baseline: projection}, nil
 	}}
 	approve := func(key string) string {
 		t.Helper()
-		r, err := store.wait(ctx, key)
+		r, err := store.Wait(ctx, key)
 		check(err)
 		// Synthetic explicit decision only. No login is treated as intent.
 		store.verify = func(_ context.Context, id, proof string) (oit.Identity, string, error) {
@@ -67,12 +69,12 @@ func TestABConfirmation(t *testing.T) {
 	control := approve("control")
 	hidden := approve("hidden")
 	tool.Restrict("east")
-	if err := store.consume(ctx, revoked, "revoked"); !errors.Is(err, oit.ErrDenied) {
+	if err := store.Consume(ctx, revoked, "revoked"); !errors.Is(err, oit.ErrDenied) {
 		t.Fatal("role revocation", err)
 	}
-	check(store.consume(ctx, control, "control"))
+	check(store.Consume(ctx, control, "control"))
 	tool.Restrict("west")
-	if err := store.consume(ctx, hidden, "hidden"); !errors.Is(err, oit.ErrUnavailable) {
+	if err := store.Consume(ctx, hidden, "hidden"); !errors.Is(err, oit.ErrUnavailable) {
 		t.Fatal("creator visibility", err)
 	}
 

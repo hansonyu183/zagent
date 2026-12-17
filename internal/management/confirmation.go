@@ -23,32 +23,38 @@ CREATE TABLE IF NOT EXISTS management_confirmations (
  created_at timestamptz NOT NULL DEFAULT now(), decided_at timestamptz, consumed_at timestamptz
 )`
 
-// Trusted operation evidence only, never decoded from employee or model input.
+// OperationEvidence comes from the trusted source, never employee or model input.
 // Target, parameters and source revision are digests, not business payloads.
-type operationEvidence struct {
+type OperationEvidence struct {
 	Binding                      oit.Binding
 	Operation                    string
 	Target, Parameters, Baseline [32]byte
 }
 
-type confirmations struct {
-	db *pgxpool.Pool
+// Confirmations is for the trusted host only. Use a per-call Current closure
+// to keep source data private until Consume returns nil.
+type Confirmations struct {
+	DB *pgxpool.Pool
+	// Ready checks trusted management availability, independent of DB liveness.
+	// Without it the host can register waiting requests but cannot consume.
+	Ready func() error
 	// Resolve the original operation by its stable, unique execution key.
 	// The source must check current permissions and return a fresh revision.
-	current func(ctx context.Context, request string) (operationEvidence, error)
+	Current func(ctx context.Context, request string) (OperationEvidence, error)
 	// Verify current employee eligibility, audience, intent and proof for this ID.
 	verify func(ctx context.Context, id, proof string) (oit.Identity, string, error)
 }
 
-type confirmation struct{ ID, State string }
+// Confirmation is a receipt. No state authorizes disclosure.
+type Confirmation struct{ ID, State string }
 
 // Recheck the active personal binding and #41 policy in the writing transaction.
-func (s confirmations) scope(ctx context.Context, tx pgx.Tx, request string) (oit.Identity, []byte, error) {
+func (s Confirmations) scope(ctx context.Context, tx pgx.Tx, request string) (oit.Identity, []byte, error) {
 	var empty oit.Identity
-	if s.current == nil || strings.TrimSpace(request) == "" {
+	if s.Current == nil || strings.TrimSpace(request) == "" {
 		return empty, nil, governance.Forbidden
 	}
-	op, err := s.current(ctx, request)
+	op, err := s.Current(ctx, request)
 	if err != nil {
 		return empty, nil, err
 	}
@@ -84,9 +90,13 @@ func (s confirmations) scope(ctx context.Context, tx pgx.Tx, request string) (oi
 	return b.Identity, digest[:], nil
 }
 
-func (s confirmations) wait(ctx context.Context, request string) (confirmation, error) {
-	var result confirmation
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+// Wait registers or reads the same request with fresh matching evidence.
+func (s Confirmations) Wait(ctx context.Context, request string) (Confirmation, error) {
+	var result Confirmation
+	if s.DB == nil {
+		return result, governance.Forbidden
+	}
+	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		_, digest, err := s.scope(ctx, tx, request)
 		if err != nil {
 			return err
@@ -102,16 +112,16 @@ func (s confirmations) wait(ctx context.Context, request string) (confirmation, 
 		return err
 	})
 	if err != nil {
-		return confirmation{}, err
+		return Confirmation{}, err
 	}
 	return result, nil
 }
 
-func (s confirmations) decide(ctx context.Context, id, proof string) error {
+func (s Confirmations) decide(ctx context.Context, id, proof string) error {
 	if s.verify == nil || proof == "" {
 		return governance.Forbidden
 	}
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		var request string
 		var saved []byte
 		err := tx.QueryRow(ctx, `SELECT request_key,digest FROM management_confirmations WHERE id=$1 AND state='waiting' FOR UPDATE`, id).Scan(&request, &saved)
@@ -140,10 +150,16 @@ func (s confirmations) decide(ctx context.Context, id, proof string) error {
 	})
 }
 
-// Only a successful commit consumes the local approval. It cannot attest to a
-// downstream business effect. A lost reply must be reconciled by the same key.
-func (s confirmations) consume(ctx context.Context, id, request string) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+// Consume requires a live manager and an acknowledged commit. On any error,
+// discard the result, even if the record was consumed. Reconcile by original key.
+func (s Confirmations) Consume(ctx context.Context, id, request string) error {
+	if s.DB == nil || s.Ready == nil {
+		return governance.Forbidden
+	}
+	if err := s.Ready(); err != nil {
+		return err
+	}
+	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		var saved []byte
 		err := tx.QueryRow(ctx, `SELECT digest FROM management_confirmations WHERE id=$1 AND request_key=$2 AND state='approved' FOR UPDATE`, id, request).Scan(&saved)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -162,4 +178,8 @@ func (s confirmations) consume(ctx context.Context, id, request string) error {
 		_, err = tx.Exec(ctx, `UPDATE management_confirmations SET state='consumed',consumed_at=clock_timestamp() WHERE id=$1`, id)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	return s.Ready()
 }
