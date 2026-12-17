@@ -6,7 +6,7 @@
 
 - [oit-go d323679](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/agent-grants.md) 和 [B2](oit-identity.md) 支持绑定授权。独立工具服务可换取 `identity-ab-v1` 短令牌，核验本人会话、按号读取获授权的 AB。授权 status 只说明绑定授权状态。会话查询成功本身不能证明员工在线。
 - [A3 已合入的运行契约](https://github.com/hansonyu183/zagent/blob/2e35093/docs/runtime.md)提供管理员 wake。204 或 running 均不证明渠道入口就绪。[治理](governance.md)的 confirm 只表达策略。[Freehand](freehand.md) 已有单轮执行接口。
-- [#69](https://github.com/hansonyu183/zagent/pull/69) 仍为草稿。下文引用其 AB 按号读取边界。双入口、短期渠道证明、持久去重、回执查询和确认消费均为对接建议，尚未联验。
+- [#69](https://github.com/hansonyu183/zagent/pull/69) 仍为草稿。下文引用其 AB 按号读取边界。下文区分内部已验证的能力和待接入的渠道契约，完整双入口尚未联验。
 
 ## 建议一 · 在线身份与路由
 
@@ -16,10 +16,18 @@ oit-go 为不同受众和用途分别签发独立短期证明。D、C 各自验�
 
 | 路径 | 最小内容与责任 |
 |---|---|
-| 渠道侧管理适配器 → D → A | 只传本人状态查询或唤醒动作及对应证明。D 按账套、操作员核验本人用户绑定和启用，A 幂等唤醒并报告实际入口就绪。 |
+| 渠道侧管理适配器 → D → A | 只传本人状态查询或唤醒动作及对应证明。D 验签后复用 A 的事务逐次核验启用的本人绑定，按动作查询或幂等唤醒，仅返回本地状态。 |
 | oit-go → C 的 Agent 入口 | 已就绪直接交付，冷启动等待就绪。交付及按 ID 回读各用相应证明，进度与结果原路返回。重复唤醒不创建消息。 |
 
 不新增 oit-go 与 ZAgent 直连。渠道侧管理适配器和平台不接收交办字段、载荷指纹、消息回复或原生会话。未绑定、停用、证明无效或跨身份均拒绝。未就绪或必要核验暂不可用时等待。
+
+### 本人状态与唤醒 · 内部接法
+
+按 [oit-go #249](https://github.com/hansonyu183/oit-go/blob/b1acdd7166183e9e6fa46f3748e57b0d0bcef6ac/docs/presence-proof.md)，受信管理进程调用 [management.Presence(ctx, platform, action, proof)](../internal/management/presence.go)。platform 是宿主已有的平台连接池。渠道只提供由操作选定的 `status` 或 `wake` 及对应证明。部署单独预置 `ZAGENT_PRESENCE_PUBLIC_KEY`（32 字节 Ed25519 公钥，无填充 base64url），与确认、消息和会话密钥分开，私钥留在 OIT。缺失、无效或与本进程确认公钥相同均拒绝。
+
+验签后仅将账套和操作员交给 [freehandhost.Status / Wake](../internal/freehandhost/status.go)。Running 和 AdapterReady 只描述本地沙箱及适配器。核验不可用时等待，过期须重新在线核验。没有新增网络路由、管理员代办、渠道可达性判定或消息投递。
+
+将上述版本的 `internal/presence/testdata/presence-v1.json` 路径设为 OIT_PRESENCE_VECTOR，执行 `go test -race -count=1 -run '^TestPresenceVector$' ./internal/management`。向量使用样本时钟和公钥。另在一次性隔离环境复用 [A 的安装夹具](../tests/runtime/wake.py)，通过临时 Go overlay 用合成员工登录、CSRF 和 signPresence 签发两种证明。冷查询不启动、不续期，重复唤醒不重启，热查询返回本地状态。停用后同一对证明均被拒绝，未创建消息表。临时接线未部署。
 
 ## 建议二 · 首发、重试与两次持久去重
 

@@ -16,7 +16,18 @@ func TestConnect(t *testing.T) {
 		t.Skip("run tests/management/run.sh")
 	}
 	ctx := context.Background()
-	service := toolService(t)
+	// A personal sandbox needs only the binding. Offline reads also need a grant.
+	csrf := os.Getenv("ZA46_CSRF")
+	var service *oit.Service
+	if csrf != "" {
+		service = toolService(t)
+	} else {
+		var err error
+		service, err = oit.New(ctx, bindingDB(t), "http://127.0.0.1:18737", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	user := oit.Binding{Agent: "alice", Identity: oit.Identity{Ledger: "trial", Operator: "worker"}}
 	bot := oit.Binding{Agent: "bot", Identity: oit.Identity{Ledger: "trial", Operator: "manager"}}
 	if service.Connect(ctx, bot, os.Getenv("ZA41_WORKER")) == nil {
@@ -27,12 +38,14 @@ func TestConnect(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := service.Authorize(ctx, user, os.Getenv("ZA41_WORKER"), os.Getenv("ZA46_CSRF")); err != nil {
-		t.Fatal(err)
+	if csrf != "" {
+		if err := service.Authorize(ctx, user, os.Getenv("ZA41_WORKER"), csrf); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
-func toolService(t *testing.T) *oit.Service {
+func bindingDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()
 	db, err := pgxpool.New(ctx, "")
@@ -40,6 +53,11 @@ func toolService(t *testing.T) *oit.Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
+	return db
+}
+
+func toolService(t *testing.T) *oit.Service {
+	t.Helper()
 	caller, err := os.ReadFile(os.Getenv("BIN") + "/caller")
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +66,7 @@ func toolService(t *testing.T) *oit.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := oit.NewToolService(ctx, db, "http://127.0.0.1:18737", key, strings.TrimSpace(string(caller)))
+	service, err := oit.NewToolService(context.Background(), bindingDB(t), "http://127.0.0.1:18737", key, strings.TrimSpace(string(caller)))
 	if err != nil {
 		t.Fatal(err)
 	}
