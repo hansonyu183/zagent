@@ -35,6 +35,11 @@ type Message struct {
 	ReplyTo                                string
 }
 
+// Fingerprint binds the original first-send entry and exact text bytes.
+func (m Message) Fingerprint() [sha256.Size]byte {
+	return sha256.Sum256([]byte(m.Entry + "\x00" + m.Text))
+}
+
 // Progress is private to the trusted host. Usage is the cumulative native
 // session receipt, not a per-turn charge.
 type Progress struct {
@@ -92,7 +97,7 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	if err != nil {
 		return err
 	}
-	digest := sha256.Sum256([]byte(m.Entry + "\x00" + m.Text))
+	digest := m.Fingerprint()
 	key := []any{s.Ledger, s.Operator, m.MessageID, s.Agent, m.ConversationID}
 	// Autocommit before starting the child. The partial unique index also
 	// prevents a second first turn while a conversation is unresolved.
