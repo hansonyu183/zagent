@@ -13,7 +13,7 @@ from tests.runtime.wake import install_personal
 
 def source():
     src = Path(os.getenv("OIT_SRC", "../oit-go")).resolve()
-    rev = "0c4a8fd16b4e9d2bca6f531a409200853393613a"
+    rev = "8d8cb06a8a677a3dfe3c07b5178816d651c9881c"
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src, text=True).strip() == rev
     assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=src)
     return src

@@ -43,7 +43,10 @@ func TestPrepareSigned(t *testing.T) {
 		check(err)
 		l.UseConfiguration(cfg)
 		h.purchases = map[identity.LedgerID]*usecase.Service{"west": usecase.New("west", l)}
-		ref.Document = &firstsend.Document{Ledger: ledger, Type: "AB", Number: "AB-1"}
+		ref.Selection = &firstsend.Selection{
+			{Document: firstsend.Document{Ledger: ledger, Type: "AB", Number: "AB-2"}, ID: "4"},
+			{Document: firstsend.Document{Ledger: ledger, Type: "AB", Number: "AB-1"}, ID: "1"},
+		}
 	}
 	session, err := h.sessions.issue(identity.Actor{Ledger: identity.LedgerID(ledger), Operator: "worker"})
 	check(err)
@@ -58,8 +61,9 @@ func TestPrepareSigned(t *testing.T) {
 		Deliver, Read string
 	}
 	prepare := func(id, entry, text, conversation string) signed {
-		m, err := h.prepareText(r, db, firstsend.Request{ClientRequestID: id, Entry: entry, Text: text, ConversationID: conversation, Context: ref})
+		prepared, err := h.prepareText(r, db, firstsend.Request{ClientRequestID: id, Entry: entry, Text: text, ConversationID: conversation, Context: ref})
 		check(err)
+		m := prepared.Message
 		deliver, err := h.signMessage(r, db, key, firstsend.Deliver, m)
 		check(err)
 		read, err := h.signMessage(r, db, key, firstsend.Read, firstsend.Message{MessageID: m.MessageID, ConversationID: m.ConversationID})
@@ -70,7 +74,7 @@ func TestPrepareSigned(t *testing.T) {
 	const next = "续聊 hot-marker"
 	m := prepare("one", "chat", first, "")
 	retry := prepare("one", "business", first, "")
-	ref.Document = nil
+	ref = firstsend.Context{}
 	data, err := json.Marshal([]signed{
 		m, retry,
 		prepare("two", "business", next, m.Message.ConversationID), prepare("two", "chat", next, ""),
