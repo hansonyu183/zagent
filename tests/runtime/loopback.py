@@ -24,6 +24,24 @@ class Loopback(HTTPServer):
 class Gateway(Chat, Responses):
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
+        if Path("/workspace/check-balance").exists():
+            body = json.loads(data)
+            finance = self.path == "/v1/responses"
+            history = body["input" if finance else "messages"]
+            # Count every request, including a malformed or unexpected turn.
+            stage = "unexpected"
+            if finance:
+                if all(s in str(history[-1]) for s in ("trial ds_012 S1", "2025-10-01", "2026-01-31")):
+                    stage = "scoped"
+            else:
+                turns = [m["content"] for m in history if m["role"] != "system"]
+                if turns == ["ds_012 报表余额合计 10.0000"]:
+                    stage = "total-only"
+            with open("/workspace/collab.calls", "a") as log:
+                print(stage, file=log)
+            if finance:
+                return self.respond(None, "S1", 1)
+            return self.stream(None, "received")
         if Path("/workspace/check-report").exists():
             # Read the actual inference body. Retain only synthetic field markers.
             matches = re.findall(rb"report49:([a-z-]+):([0-9]+[.][0-9]+)", data)
