@@ -22,7 +22,7 @@ func (u session) request(ctx context.Context, method, path string, body io.Reade
 	req.Header.Set("X-OIT-Ledger", u.ledger)
 	directory := path == directoryPath
 	if directory {
-		req.Header.Set("X-OIT-Model-Version", "oit-application-model-27")
+		req.Header.Set("X-OIT-Model-Version", "oit-application-model-28")
 	} else {
 		req.Header.Set("X-OIT-Client", "service")
 	}

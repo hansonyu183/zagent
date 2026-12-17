@@ -19,35 +19,37 @@ type member struct {
 	Primary, User, CanStop bool
 }
 
-func (d *Directory) apply(ctx context.Context, tx pgx.Tx, ledger string, old, now roster) error {
+func (d *Directory) apply(ctx context.Context, tx pgx.Tx, ledger string, old, now roster) (any, error) {
 	directory := governance.Directory{Identities: d.ids}
 	candidates := make([]governance.Operator, 0, len(now))
 	for id := range now {
 		candidates = append(candidates, governance.Operator{ID: id})
 	}
-	if _, err := directory.Sync(ctx, tx, ledger, candidates); err != nil {
-		return err
+	result, err := directory.Sync(ctx, tx, ledger, candidates)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := tx.Query(ctx, `SELECT b.agent,b.operator,b.is_primary,a.owner_id IS NULL,b.state IN ('reserved','active')
  FROM oit_bindings b JOIN gov_agents a ON a.id=b.agent WHERE b.ledger=$1 ORDER BY b.agent`, ledger)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	members, err := pgx.CollectRows(rows, pgx.RowToStructByPos[member])
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, m := range members {
-		if err := change(ctx, tx, ledger, m, old[m.Operator], now); err != nil {
-			return err
+		if err := change(ctx, tx, ledger, m, old, now); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return result, nil
 }
 
-func change(ctx context.Context, tx pgx.Tx, ledger string, m member, previous Person, now roster) error {
+func change(ctx context.Context, tx pgx.Tx, ledger string, m member, old, now roster) error {
 	b := oit.Binding{Agent: m.Agent, Identity: oit.Identity{Ledger: ledger, Operator: m.Operator}}
 
+	previous := old[m.Operator]
 	p, ok := now[m.Operator]
 	if !ok {
 		// Preserve the last relation for change detection, never for dispatch.
@@ -72,21 +74,19 @@ func change(ctx context.Context, tx pgx.Tx, ledger string, m member, previous Pe
 	if !m.Primary {
 		return nil
 	}
-	if p.EmployeeStopped && !previous.EmployeeStopped {
-		if err := event(ctx, tx, b, "employee-review"); err != nil {
-			return err
-		}
-	}
 	if departed {
-		return depart(ctx, tx, b, previous.ConfirmedDeparture)
+		return depart(ctx, tx, b)
 	}
 	if p.available() {
-		if !p.Top && !now[p.Superior].available() {
+		if !p.Top && !now[p.Superior].available() && (previous != p || old[previous.Superior].available()) {
 			if err := event(ctx, tx, b, "unknown-superior"); err != nil {
 				return err
 			}
 		}
-		if previous.Operator != "" && (previous.Department != p.Department || previous.Top != p.Top || previous.Superior != p.Superior) {
+		// An unavailable employee profile is not a department or job change.
+		profileChanged := previous.EmployeeKnown && p.EmployeeKnown &&
+			(previous.Department != p.Department || previous.Post != p.Post)
+		if previous.Operator != "" && (profileChanged || previous.Top != p.Top || previous.Superior != p.Superior) {
 			if err := event(ctx, tx, b, "transfer"); err != nil {
 				return err
 			}
@@ -95,14 +95,16 @@ func change(ctx context.Context, tx pgx.Tx, ledger string, m member, previous Pe
 	return nil
 }
 
-func depart(ctx context.Context, tx pgx.Tx, b oit.Binding, already bool) error {
-	if !already {
-		if err := event(ctx, tx, b, "handover"); err != nil {
-			return err
-		}
+func depart(ctx context.Context, tx pgx.Tx, b oit.Binding) error {
+	// A temporarily invisible employee row must not start a second handover.
+	_, err := tx.Exec(ctx, `INSERT INTO org_events(ledger,operator,agent,action)
+ SELECT $1,$2,$3,'handover' WHERE NOT EXISTS (
+ SELECT FROM org_events WHERE agent=$3 AND action='handover')`, b.Ledger, b.Operator, b.Agent)
+	if err != nil {
+		return err
 	}
 	// Only agents actually disabled by this departure need an owner event.
-	_, err := tx.Exec(ctx, `WITH stopped AS (
+	_, err = tx.Exec(ctx, `WITH stopped AS (
  UPDATE gov_agents SET enabled=false WHERE (id=$1 OR owner_id=$1) AND enabled
  RETURNING id)
  INSERT INTO org_events(ledger,operator,agent,action)
