@@ -6,7 +6,7 @@
 
 - [oit-go d323679](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/agent-grants.md) 和 [B2](oit-identity.md) 支持绑定授权。独立工具服务可换取 `identity-ab-v1` 短令牌，核验本人会话、按号读取获授权的 AB。授权 status 只说明绑定授权状态。会话查询成功本身不能证明员工在线。
 - [A3 已合入的运行契约](https://github.com/hansonyu183/zagent/blob/2e35093/docs/runtime.md)提供管理员 wake。204 或 running 均不证明渠道入口就绪。[治理](governance.md)的 confirm 只表达策略。[Freehand](freehand.md) 已有单轮执行接口。
-- [#69](https://github.com/hansonyu183/zagent/pull/69) 仍为草稿。下文引用其 AB 按号读取边界。下文区分内部已验证的能力和待接入的渠道契约，完整双入口尚未联验。
+- [#69](https://github.com/hansonyu183/zagent/pull/69) 仍为草稿。下文引用其 AB 按号读取边界。纯文本已在内部联验，完整双入口仍待接入。
 
 ## 建议一 · 在线身份与路由
 
@@ -28,6 +28,20 @@ oit-go 为不同受众和用途分别签发独立短期证明。D、C 各自验�
 验签后仅将账套和操作员交给 [freehandhost.Status / Wake](../internal/freehandhost/status.go)。Running 和 AdapterReady 只描述本地沙箱及适配器。核验不可用时等待，过期须重新在线核验。没有新增网络路由、管理员代办、渠道可达性判定或消息投递。
 
 将上述版本的 `internal/presence/testdata/presence-v1.json` 路径设为 OIT_PRESENCE_VECTOR，执行 `go test -race -count=1 -run '^TestPresenceVector$' ./internal/management`。向量使用样本时钟和公钥。另在一次性隔离环境复用 [A 的安装夹具](../tests/runtime/wake.py)，通过临时 Go overlay 用合成员工登录、CSRF 和 signPresence 签发两种证明。冷查询不启动、不续期，重复唤醒不重启，热查询返回本地状态。停用后同一对证明均被拒绝，未创建消息表。临时接线未部署。
+
+### 纯文本冷启动、热态直达及回读 · 隔离联验
+
+按 [Freehand 隔离准备](freehand-install.md) 使用独占空引擎、空白 256 MiB 的 za-data-alice 卷与 tests/runtime/host.Dockerfile 断网回环镜像。设置 ZAGENT_SOCKET、ZAGENT_IMAGE（完整镜像 ID），留空回环端口 18737。在仓库根目录执行 `python3 -B -m tests.management.channel`。需要 Go 1.26.6、PostgreSQL 工具及含 [oit-go #251](https://github.com/hansonyu183/oit-go/blob/a3693f011fc3feaf6fbbdce72f756dbafdf294d8/docs/channel-dispatch.md) 的本地仓库（OIT_SRC 默认 ../oit-go）。
+
+[测试](../tests/management/channel.py)用正式首次安装命令安装已绑定的 alice，核对加载回执和治理摘要后停容器。[临时 overlay](../tests/management/testdata/channel.go) 在渠道进程监听前用合成员工登录、会话和 CSRF 调用 Channel.Dispatch。管理适配器只取动作和本人证明。唤醒后的 EntryReady 仅触发再次探测，实际交付须由 [A 的本地 Probe](../internal/freehandhost/local/probe.go) 取得 [C 的签名 Receiver](../adapters/freehand/firstsend/receiver.go)。纯文本按合成本人的固定范围和当前员工启用状态核验。
+
+| 请求 | 实测顺序 |
+|---|---|
+| 聊天首轮，执行成功后模拟丢回执 | probe → status → wake → probe → deliver → read |
+| 业务页同会话续聊，交付接口无返回正文 | probe → deliver → read |
+| 两轮各从另一入口用原键重试 | probe → read，核对原 ID 及原回复 |
+
+独立核对渠道库与 Inbox 的身份、两个 ID 和指纹，两个已尝试的请求对应两条完成记录、一个原生会话、两次断网回环模型调用。只验证受信进程内接线。外部渠道传输、真实客户端、管理停机下的直接交付、崩溃恢复、AB 引用及业务确认不在本次覆盖范围。
 
 ## 建议二 · 首发、重试与两次持久去重
 
@@ -85,7 +99,7 @@ oit-go 从已认证的来源账套确定 `ledger`，校验引用与该账套一�
 
 按[管理验收](management.md#29-自动化验收)运行 tests/management/run.sh。隔离合成账套使用真实 oit-go 签发授权。停止管理进程并验证连接被拒，独立工具模块不带在线会话换取短令牌读取 AB-1，对照独立登录的 API 与验收端 SQL。撤销来源角色读取权再查，验证拒绝且无数据。重启管理后检查策略仍要求确认及金额不变。
 
-只覆盖授权读取和策略持久性。双入口直达、冷启动唯一交付、真实确认暂停与恢复、旁路防护、业务 1–3 和记忆恢复仍须联合实测。不能据此判定 MVP 通过。
+此项只覆盖授权读取和策略持久性。真实客户端双入口、确认暂停与恢复、旁路防护、业务 1–3 和记忆恢复仍须联合实测。不能据此判定 MVP 通过。
 
 2026-12-17 实测基线 ZAgent 612d6c6、oit-go d323679，macOS arm64、Go 1.26.6、Node 26.5.0、PostgreSQL 18.4、Docker 29.5.2、Alpine 3.22.2。签发一次、停机期间两次换取均返回 200。首次查询金额 11.25，撤权后模块返回 ErrDenied 且无记录，独立 API 返回 403。同期管理操作计数不变。Web 和 CLI 的确认策略样本操作编号前缀为 8a1b949e、8d27d581。
 
