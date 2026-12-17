@@ -217,9 +217,15 @@ func main() {
 		if err != nil {
 			log.Fatal("online database unavailable")
 		}
+		if *planCheck {
+			if err := out.Encode(h.monitorPlan(ctx, flag.Args(), json.NewDecoder(os.Stdin))); err != nil {
+				log.Fatal("output failed")
+			}
+			return
+		}
 		in := json.NewDecoder(os.Stdin)
 		if *monitor {
-			err = h.monitor(ctx, flag.Args(), in, out, *planCheck)
+			err = h.monitorOnline(ctx, flag.Args(), in, out)
 		} else if *agentOnline {
 			err = h.freehandOnline(ctx, flag.Arg(1), flag.Arg(2), in, out)
 		} else if *online {

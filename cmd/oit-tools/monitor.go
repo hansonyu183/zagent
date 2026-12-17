@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-
 	"io"
 	"os"
 	"slices"
@@ -24,10 +23,7 @@ type monitorInput struct {
 
 // The trusted host supplies both online sign-ins and the ledger business day.
 // No scheduler payload, sandbox or model can invoke this private stream.
-func (h *host) monitor(ctx context.Context, args []string, in *json.Decoder, out *json.Encoder, plan bool) error {
-	if plan {
-		return out.Encode(h.monitorPlan(ctx, args, in))
-	}
+func (h *host) monitorOnline(ctx context.Context, args []string, in *json.Decoder, out *json.Encoder) error {
 	if _, err := h.db.Exec(ctx, organization.Schema); err != nil {
 		return err
 	}
