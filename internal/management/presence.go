@@ -58,30 +58,33 @@ func ServePresence(ctx context.Context, l net.Listener, db *pgxpool.Pool) error 
 	if _, err := proofKey(key); err != nil || key == os.Getenv("ZAGENT_CONFIRM_PUBLIC_KEY") {
 		return governance.Forbidden
 	}
+	return serveFrames(ctx, l, func(ctx context.Context, conn net.Conn) {
+		action, proof, ok := hostapi.ReadPresence(conn)
+		if !ok {
+			return
+		}
+		state, err := Presence(ctx, db, action, proof)
+		if result := presenceResult(state, err); result != "" {
+			io.WriteString(conn, result)
+		}
+	})
+}
+
+func serveFrames(ctx context.Context, l net.Listener, handle func(context.Context, net.Conn)) error {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
 			return err
 		}
-		go servePresence(ctx, conn, db)
-	}
-}
-
-func servePresence(ctx context.Context, conn net.Conn, db *pgxpool.Pool) {
-	defer conn.Close()
-	ctx, cancel := context.WithTimeout(ctx, hostapi.PresenceTimeout)
-	defer cancel()
-	end, _ := ctx.Deadline()
-	if conn.SetDeadline(end) != nil {
-		return
-	}
-	action, proof, ok := hostapi.ReadPresence(conn)
-	if !ok {
-		return
-	}
-	state, err := Presence(ctx, db, action, proof)
-	if result := presenceResult(state, err); result != "" {
-		io.WriteString(conn, result)
+		go func() {
+			defer conn.Close()
+			ctx, cancel := context.WithTimeout(ctx, hostapi.PresenceTimeout)
+			defer cancel()
+			end, _ := ctx.Deadline()
+			if conn.SetDeadline(end) == nil {
+				handle(ctx, conn)
+			}
+		}()
 	}
 }
 
