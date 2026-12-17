@@ -88,15 +88,23 @@ def sandbox(stack, version, model=MODEL):
         "za40:" + version,
     )
     stack.callback(docker, "rm", "-f", name)
+    configure(name, model, "http://gateway:8080/v1", version == "prior")
+    actual = docker("exec", name, "freehand", "--version")
+    assert actual == ("freehand 0.1.4" if version == "prior" else "freehand 0.1.5")
+    print(actual, flush=True)
+    return name
+
+
+def configure(name, model, gateway, install):
     config = {
         "enterprise": "enterprise-test",
         "department": "department-test",
         "agent": "agent-test",
-        "gateway": "http://gateway:8080/v1",
+        "gateway": gateway,
         "model": model,
         "native": {"max_output_tokens": 256},
     }
-    if MODEL == "probe":
+    if model == "probe":
         config["native"].update(
             {
                 "hooks": {"pre_bash": ["python /workspace/extension.py hook"]},
@@ -105,19 +113,16 @@ def sandbox(stack, version, model=MODEL):
                 },
             }
         )
-    if version == "prior":
+    if install:
         upload(name, "/workspace/extension.py", (HERE / "extension.py").read_text())
         docker("exec", name, "mkdir", "-p", ".freehand/skills/skill-test")
         upload(
             name,
             "/workspace/.freehand/skills/skill-test/SKILL.md",
-            "---\nname: skill-test\ndescription: exercise-test\n---\nskill-body",
+            "---\nname: skill-test\ndescription: exercise-test\n---\nskill-body: run sh .freehand/skills/skill-test/probe",
         )
+        upload(name, "/workspace/.freehand/skills/skill-test/probe", "exec python extension.py skill")
     upload(name, "/etc/zagent-freehand.json", json.dumps(config))
-    actual = docker("exec", name, "freehand", "--version")
-    assert actual == ("freehand 0.1.4" if version == "prior" else "freehand 0.1.5")
-    print(actual, flush=True)
-    return name
 
 
 def turn(name, request, expected=0, run=RUN, secret="synthetic-canary", *, model_error=False):
