@@ -48,6 +48,19 @@
 		t.Fatal("wrong version admitted")
 	}
 	changed := recent[0]
+	// A plain message with an invalid entry can encode the bytes of
+	// a signed AB message. The receiver and handoff must reject it.
+	doc := changed.Context.Document
+	changed.Text = strings.Join([]string{changed.Entry, doc.Ledger, doc.Type, doc.Number, changed.Text}, "\x00")
+	changed.Entry = "oit.ab.v1"
+	changed.Context.Document = nil
+	if changed.Fingerprint() != recent[0].Fingerprint() {
+		t.Fatal("invalid domain test fixture")
+	}
+	if _, e := handoff(target, []freehand.Message{changed}); e == nil {
+		t.Fatal("invalid entry admitted")
+	}
+	changed = recent[0]
 	changed.Text += "changed"
 	if _, e := handoff(target, []freehand.Message{changed}); e == nil {
 		t.Fatal("wrong question admitted")

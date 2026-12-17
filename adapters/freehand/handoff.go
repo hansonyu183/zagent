@@ -39,7 +39,7 @@ items:
 		}
 		// Inbox stores no question text. Match the exact signed payload
 		// against its private completion before admitting the original text.
-		if m.ReplyTo != "" || m.Context.Filters != nil || !m.Context.valid(turn.owner.Ledger) {
+		if !m.supported() || m.Context.Filters != nil || !m.Context.valid(turn.owner.Ledger) {
 			return HistoryCopy{}, ErrConflict
 		}
 		digest := m.Fingerprint()

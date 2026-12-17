@@ -29,8 +29,8 @@ def overlay(root):
     os.environ["GOFLAGS"] = f"-overlay={config}"
 
 
-def inputs(box):
-    return [json.loads(line)["messages"] for line in docker("exec", box, "cat", "/tmp/inputs").splitlines()]
+def inputs(raw):
+    return [json.loads(line)["messages"] for line in raw.splitlines()]
 
 
 def verify(stack):
@@ -47,13 +47,13 @@ def verify(stack):
                ZAGENT_VAULT_KEY=secrets.token_hex(32))
     overlay(root)
     exercise(source(), root, env)
-    original = inputs(box)
+    original = inputs(docker("exec", box, "cat", "/tmp/inputs"))
     assert len(original) == 7
     baseline = json.dumps(original[-2])
     assert all(mark in baseline for mark in (
         "AB-1", "AB-2", "history-next", "violet-original", "violet-followup", "green-original", "mixed-purple", "green-note",
     ))
-    (target,) = [json.loads(line)["messages"] for line in (root / "pi.calls").read_text().splitlines()]
+    (target,) = inputs((root / "pi.calls").read_text())
     for messages, summary in [(target, "green-note"), (original[-1], "pi-progress")]:
         raw = json.dumps(messages, ensure_ascii=False)
         assert not any(mark in raw for mark in ("AB-1", "violet", "history-next", "mixed-purple"))
