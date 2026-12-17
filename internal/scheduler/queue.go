@@ -189,16 +189,16 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 	if claim && !free {
 		return nil, nil
 	}
-	// Two plans with the same platform permission can have different AB targets.
-	rows, err := tx.Query(ctx, `SELECT id,resource,plan,occurrence,attempt,instance,snapshot,active FROM (
- SELECT DISTINCT ON (p.resource,CASE WHEN g.instance IS NOT NULL THEN b.id END,b.state IN ('running','checking'))
+	// A shared permission can cover distinct AB targets and collaboration tasks.
+	rows, err := tx.Query(ctx, `SELECT id,resource,plan,occurrence,attempt,instance,snapshot,active,task_id FROM (
+ SELECT DISTINCT ON (p.resource,CASE WHEN g.instance IS NOT NULL OR b.collaboration_id IS NOT NULL THEN b.id END,b.state IN ('running','checking'))
  b.id,p.resource,b.plan,b.occurrence,b.attempt+1 AS attempt,coalesce(g.instance::text,'') AS instance,
- coalesce(g.snapshot,'') AS snapshot,b.state IN ('running','checking') AS active,b.state='verify' AS recovery,p.priority,b.available
+ coalesce(g.snapshot,'') AS snapshot,b.state IN ('running','checking') AS active,coalesce(b.collaboration_id::text,'') AS task_id,b.state='verify' AS recovery,p.priority,b.available
  FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
  LEFT JOIN scheduler_ab_scope g USING(agent,plan)
  WHERE b.agent=$1 AND (($2 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp())
  OR ($3 AND b.state IN ('running','checking')))
- ORDER BY p.resource,CASE WHEN g.instance IS NOT NULL THEN b.id END,active,recovery DESC,p.priority,b.available,b.id
+ ORDER BY p.resource,CASE WHEN g.instance IS NOT NULL OR b.collaboration_id IS NOT NULL THEN b.id END,active,recovery DESC,p.priority,b.available,b.id
  ) AS candidates ORDER BY active DESC,recovery DESC,priority,available,id`, agent, free, !claim)
 	if err != nil {
 		return nil, err
@@ -209,6 +209,7 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 		Attempt                    int64
 		Instance, Snapshot         string
 		Active                     bool
+		TaskID                     string
 	}
 	jobs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[candidate])
 	if err != nil {
@@ -220,6 +221,14 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 				continue
 			}
 			return nil, err
+		}
+		if job.TaskID != "" {
+			if err := CheckTask(ctx, tx, agent, job.Plan, job.Occurrence, job.TaskID, false); err != nil {
+				if errors.Is(err, governance.Forbidden) {
+					continue
+				}
+				return nil, err
+			}
 		}
 		if job.Active {
 			return true, nil
@@ -252,8 +261,9 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 		var b Batch
 		err = tx.QueryRow(ctx, `UPDATE scheduler_batches b SET state=CASE WHEN state='verify' THEN 'checking' ELSE 'running' END,attempt=attempt+1,
  expires=clock_timestamp()+$2*interval '1 second',container_id=$3,container_started=$4 FROM scheduler_plans p
- WHERE b.id=$1 AND b.agent=p.agent AND b.plan=p.plan
- RETURNING b.id,b.plan,p.task,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence`, job.ID, l.lease, q.source.container, started).Scan(&b.ID, &b.Plan, &b.Task, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
+ WHERE b.id=$1 AND b.agent=p.agent AND b.plan=p.plan AND b.attempt+1=$5
+ AND b.collaboration_id IS NOT DISTINCT FROM nullif($6,'')::uuid
+ RETURNING b.id,b.plan,p.task,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence`, job.ID, l.lease, q.source.container, started, job.Attempt, job.TaskID).Scan(&b.ID, &b.Plan, &b.Task, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
 		return b, err
 	}
 	return nil, nil
