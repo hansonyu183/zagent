@@ -30,6 +30,15 @@ class Capture(Chat, Responses):
                 return self.send_error(504)
         command, self.server.command = self.server.command, None
         reply = "recorded"
+        if sys.argv[1] == "--history":
+            with Path("/tmp/inputs").open("ab") as log:
+                log.write(data + b"\\n")
+            if b"AB-1" in data:
+                reply = "violet-original"
+            elif b"AB-2" in data:
+                reply = "green-original"
+            elif b"violet-original" in data and b"green-original" in data:
+                reply = "mixed-purple"
         if sys.argv[1] == "--inbox":
             assert b"cold-marker" in data
             if len(sys.argv) > 2 and sys.argv[2] == "ab":
@@ -55,7 +64,7 @@ with HTTPServer(("127.0.0.1", 8080), Capture) as server:
         Path("/tmp/ready").touch()
         server.serve_forever()
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    sys.exit(subprocess.call(sys.argv[2:] if sys.argv[1] == "--gate" else sys.argv[1:]))
+    sys.exit(subprocess.call(sys.argv[2:] if sys.argv[1] in ("--gate", "--history") else sys.argv[1:]))
 """
 
 

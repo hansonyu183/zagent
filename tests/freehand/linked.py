@@ -89,6 +89,7 @@ def start_ledger(stack, root, env, url):
             time.sleep(0.05)
     else:
         raise TimeoutError("oit-go unavailable")
+    return proc
 
 
 def bind(stack, root, env, govern, *, bot_owner="alice"):
@@ -97,7 +98,7 @@ def bind(stack, root, env, govern, *, bot_owner="alice"):
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         probe.bind(OIT_ADDR)
         probe.listen()
-    start_ledger(stack, root, env, OIT)
+    proc = start_ledger(stack, root, env, OIT)
     proofs = {}
     for agent, operator in zip(AGENTS, ("worker", "manager"), strict=True):
         req = Request(
