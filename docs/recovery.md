@@ -198,3 +198,13 @@ GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/r
 - 分别对照当前库执行 Reconcile，使用新密封密钥、同一操作员重新登录、授权、关联、启用并重新配置确认策略。管理实例可用时，原确认 ID 和执行键调用 Consume 均返回 Conflict。按原键执行 -resume 和 -deliver 均返回 unavailable，未披露数据，也未补建记录。同参数重新发起请求，得到新执行键、新确认 ID 和未消费的 waiting。当前库仍为 consumed。waiting、approved 两个子测试均通过。
 
 本项只核实数据库快照恢复后的只读操作确认隔离。未重复 restic、整机、性能或故障矩阵。未验证 [#51](https://github.com/hansonyu183/zagent/issues/51) 协作审批或 [#57](https://github.com/hansonyu183/zagent/issues/57) 实际转交，#52 仍开放。
+
+### 协作审批快照隔离（#52 与 #122 草稿联验）
+
+在专用回环 PostgreSQL 18.4 设置 PGHOST、PGPORT、PGUSER、PGPASSWORD 和空闲的 ZA52_PORT，运行 `tests/recovery/collaboration.sh`。脚本在临时目录合成当前提交与 [#122](https://github.com/hansonyu183/zagent/pull/122) 已审候选 `f47fd6e`，复用其合成 trial 账套、oit-go `7c31386` 登录和协作接口夹具。只运行带竞态检测的 TestCollaborationRollback。
+
+- buyer 向 bob 的一条请求待批、一条已批准，向独立 Agent audit 的一条请求由当时负责人 bob 待审。分别通过 Review 和 Approved 核实范围后导出同一份平台库快照。
+- 当前库拒绝第一条、撤销第二条。按 #122 夹具将 audit 负责人改为 alice，原待批 ID 仍在，bob 无法查看或批准，alice 可查看。恢复后按原 ID 查当前库并由独立 psql 回读，三条分别为 rejected、revoked、pending。
+- 恢复库仅保留审批表结构，身份绑定为空且全部停用。对照当前库核实 alice、bob 和 buyer，用户重新登录绑定并启用，buyer 启用。audit 核对返回 Conflict，启用被隔离触发器拒绝。相同范围新申请可查看、仍待批，三个旧 ID 均不能查看或批准，原批准无法读取范围或再次撤销。
+
+仅验证内部协作接口和平台库恢复，未验证人员渠道、业务执行或实际任务转交。负责人变化只用于核对审批权。[#57](https://github.com/hansonyu183/zagent/issues/57) 仍需转交后原端无法再领取的独立证据，#52 保持开放。
