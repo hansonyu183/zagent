@@ -116,6 +116,7 @@ function number(value: string) {
 }
 function data(fields: ReturnType<typeof field>[]) {
   const body: Record<string, unknown> = {};
+  let native: string | undefined;
   for (const input of fields) {
     const k = input.key;
     const v = ["secret", "content"].includes(k)
@@ -124,7 +125,8 @@ function data(fields: ReturnType<typeof field>[]) {
     if (k === "secret") input.value = "";
     if (k === "native") {
       try {
-        body.native = JSON.parse(v);
+        JSON.parse(v);
+        native = v;
       } catch {
         throw Error("请填写有效的专属配置 JSON");
       }
@@ -154,7 +156,11 @@ function data(fields: ReturnType<typeof field>[]) {
         ? number(v)
         : v;
   }
-  return body;
+  const encoded = JSON.stringify(body);
+  // Preserve duplicate keys so the adapter can reject them exactly as for CLI input.
+  return native === undefined
+    ? encoded
+    : encoded.slice(0, -1) + ',"native":' + native + "}";
 }
 function label(key: string, value: string) {
   return new LabelField({ key, label: key, value });
@@ -181,7 +187,7 @@ export function governance(
         Authorization: "Bearer " + token,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(data(values)),
+      body: data(values),
     });
     const id = res.headers.get("X-Operation-ID");
     const result = res.ok ? await res.json() : null;

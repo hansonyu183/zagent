@@ -145,7 +145,7 @@ func ReadConfiguration(ctx context.Context, tx pgx.Tx, q Target) (any, error) {
 func resolve(ctx context.Context, tx pgx.Tx, agent string, edit *FrameworkEdit) (Configuration, error) {
 	c := Configuration{Agent: agent, Framework: "freehand"}
 	var department string
-	err := tx.QueryRow(ctx, "SELECT department FROM gov_agents WHERE id=$1 FOR UPDATE", agent).Scan(&department)
+	err := tx.QueryRow(ctx, "SELECT department FROM gov_agents WHERE id=$1 FOR NO KEY UPDATE", agent).Scan(&department)
 	if err != nil {
 		return c, err
 	}
@@ -170,6 +170,12 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, edit *FrameworkEdit) 
 		return c, err
 	}
 	err = tx.QueryRow(ctx, "SELECT native,version,digest FROM gov_frameworks WHERE agent=$1 AND framework=$2", agent, c.Framework).Scan(&c.Native, &c.DesiredVersion, &c.Digest)
+	if err != nil && (!errors.Is(err, pgx.ErrNoRows) || edit == nil) {
+		return c, err
+	}
+	if edit != nil && *edit.Expected != c.DesiredVersion {
+		return c, Conflict
+	}
 	if err == nil {
 		old := c.Digest
 		if err = c.validate(ctx); err != nil {
@@ -183,13 +189,8 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, edit *FrameworkEdit) 
 		} else if edit == nil {
 			return c, nil
 		}
-	} else if !errors.Is(err, pgx.ErrNoRows) || edit == nil {
-		return c, err
 	}
 	if edit != nil {
-		if *edit.Expected != c.DesiredVersion {
-			return c, Conflict
-		}
 		old := c.Digest
 		c.Native = edit.Native
 		if err = c.validate(ctx); err != nil {
