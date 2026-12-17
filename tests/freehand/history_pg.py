@@ -145,20 +145,24 @@ def verify(stack, root, args):
         return json.loads(raw) if raw else []
 
     sid = ask("alice", APPROVED[0])
-    if args.revoke or args.person:
+    if args.revoke or args.person or args.concurrent:
         assert ask("alice", APPROVED[1], sid) == sid
         assert sync("alice", sid) == 2
         sources(sql, sid)
     if args.revoke:
         return verify_revocation(sql, ask, sync, search, alice, sid)
-    boxes["bob"] = history.sandbox(stack)
-    if args.person:
+    if not args.concurrent:
+        boxes["bob"] = history.sandbox(stack)
+    if args.person or args.concurrent:
         from tests.freehand.person import verify_access
 
-        bob = ask("bob", APPROVED[2])
-        assert sync("bob", bob) == 1
-        sql("INSERT INTO permits VALUES ('bob',:'sid','A');", sid=bob)
-        return verify_access(stack, root, args.person, sql)
+        if args.person:
+            bob = ask("bob", APPROVED[2])
+            assert sync("bob", bob) == 1
+            sql("INSERT INTO permits VALUES ('bob',:'sid','A');", sid=bob)
+        return verify_access(
+            stack, root, args.person or args.concurrent, sql, concurrent=bool(args.concurrent)
+        )
     upload(alice, "/workspace/.freehand/auth.json", json.dumps({"token": history.CANARY}))
     other = ask("alice", APPROVED[1])
     bob = ask("bob", APPROVED[2])
@@ -207,6 +211,7 @@ if __name__ == "__main__":
     mode.add_argument("--revoke", action="store_true")
     mode.add_argument("--periodic", action="store_true")
     mode.add_argument("--person", type=Path, help="clean detached #94 worktree")
+    mode.add_argument("--concurrent", type=Path, help="overlap source revocation with reads on #94")
     args = parser.parse_args()
     with ExitStack() as stack:
         verify(stack, Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve(), args)

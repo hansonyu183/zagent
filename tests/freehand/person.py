@@ -11,7 +11,7 @@ from tests.recovery.s3 import command, port
 IDENTITY = "5bf512ee6fbab840d7da029ebf2a4473e57a43e2"
 
 
-def verify_access(stack, root, worktree, sql):
+def verify_access(stack, root, worktree, sql, *, concurrent):
     checkout = worktree.resolve()
     assert command("git", "-C", checkout, "rev-parse", "HEAD") == IDENTITY
     assert not command("git", "-C", checkout, "status", "--porcelain")
@@ -33,13 +33,16 @@ def verify_access(stack, root, worktree, sql):
             "-count=1",
             "-v",
             "-run",
-            "^TestHistoryPerson$",
+            "^TestHistoryConcurrent$" if concurrent else "^TestHistoryPerson$",
             "./internal/management",
         ],
         cwd=checkout,
         env={**env, "HOME": os.environ["HOME"], "ZA39_PORT": endpoint, "GOPROXY": "off"},
         check=True,
     )
+    if concurrent:
+        assert sql("SELECT count(*) FROM turns; SELECT n FROM readable;") == "2\n2"
+        return
     assert sql(
         "SELECT id,enabled,state FROM gov_agents JOIN oit_bindings ON id=agent ORDER BY id;"
     ).splitlines() == ["alice|f|active", "bob|t|active"]
