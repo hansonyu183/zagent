@@ -33,11 +33,13 @@ class Capture(Chat, Responses):
         if sys.argv[1] == "--history":
             with Path("/tmp/inputs").open("ab") as log:
                 log.write(data + b"\\n")
-            if b"AB-1" in data:
+            if b"history-next" in data:
+                reply = "violet-followup"
+            elif b"AB-1" in data:
                 reply = "violet-original"
             elif b"AB-2" in data:
                 reply = "green-original"
-            elif b"violet-original" in data and b"green-original" in data:
+            elif b"violet-followup" in data and b"green-original" in data:
                 reply = "mixed-purple"
         if sys.argv[1] == "--inbox":
             assert b"cold-marker" in data

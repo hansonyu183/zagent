@@ -30,7 +30,7 @@ CREATE INDEX turns_words ON turns USING gin(words);
 APPEND = """
 INSERT INTO turns (agent,sid,body,digest)
 SELECT :'agent', :'sid', item, CASE WHEN (item->>'turn')::int = :last THEN :'digest' END
-FROM jsonb_array_elements(:'rows'::jsonb) item;
+FROM jsonb_array_elements(:'rows'::jsonb) item
 """
 
 
@@ -78,6 +78,48 @@ def verify_revocation(sql, ask, sync, search, alice, sid):
     )
 
 
+def database(root, name="postgres"):
+    def sql(statement, **params):
+        args = ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"]
+        for key, value in params.items():
+            args.extend(["-v", f"{key}={value}"])
+        return subprocess.check_output(
+            args,
+            input=statement,
+            text=True,
+            env={"PATH": os.environ["PATH"], "PGHOST": str(root), "PGUSER": "postgres", "PGDATABASE": name},
+        ).strip()
+
+    return sql
+
+
+def read_checkpoint(sql, agent, sid):
+    raw = sql(
+        f"SELECT json_build_array(n,digest) FROM turns WHERE {SCOPE} ORDER BY n DESC LIMIT 1;",
+        agent=agent,
+        sid=sid,
+    )
+    return json.loads(raw) if raw else None
+
+
+def collect(sql, box, agent, sid, approved, statement, **params):
+    batch = history.delta(box, sid, read_checkpoint(sql, agent, sid), approved=approved)
+    if batch is None:
+        return None
+    rows, (last, digest) = batch
+    if rows:
+        sql(
+            statement,
+            **params,
+            agent=agent,
+            sid=sid,
+            rows=json.dumps(rows),
+            last=last,
+            digest=digest,
+        )
+    return len(rows)
+
+
 def verify(stack, root, args):
     if args.periodic:
         from tests.freehand import periodic, restore
@@ -87,16 +129,7 @@ def verify(stack, root, args):
     alice = periodic.managed(stack, root) if args.periodic else history.sandbox(stack)
     boxes = {"alice": alice}
 
-    def sql(statement, **params):
-        args = ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"]
-        for key, value in params.items():
-            args.extend(["-v", f"{key}={value}"])
-        return subprocess.check_output(
-            args,
-            input=statement,
-            text=True,
-            env={"PATH": os.environ["PATH"], "PGHOST": str(root), "PGUSER": "postgres"},
-        ).strip()
+    sql = database(root)
 
     def ask(agent, text, sid=None):
         message = {"message": text}
@@ -105,28 +138,11 @@ def verify(stack, root, args):
         return turn(boxes[agent], message, run=history.CAPTURE)["session"]
 
     def checkpoint(agent, sid):
-        raw = sql(
-            f"SELECT json_build_array(n,digest) FROM turns WHERE {SCOPE} ORDER BY n DESC LIMIT 1;",
-            agent=agent,
-            sid=sid,
-        )
-        return json.loads(raw) if raw else None
+        return read_checkpoint(sql, agent, sid)
 
     def sync(agent, sid, rollback=False):
-        batch = history.delta(boxes[agent], sid, checkpoint(agent, sid), approved=APPROVED)
-        if batch is None:
-            return None
-        rows, (last, digest) = batch
-        if rows:
-            sql(
-                "BEGIN;" + APPEND + "ROLLBACK;" if rollback else APPEND,
-                agent=agent,
-                sid=sid,
-                rows=json.dumps(rows),
-                last=last,
-                digest=digest,
-            )
-        return len(rows)
+        statement = "BEGIN;" + APPEND + ";ROLLBACK;" if rollback else APPEND
+        return collect(sql, boxes[agent], agent, sid, APPROVED, statement)
 
     sql(SCHEMA)
     if args.periodic:

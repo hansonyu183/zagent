@@ -24,20 +24,20 @@ def verify(stack, history):
     root, env, box = fixture(stack)
     env["ZA40_INBOX_BOX"] = box
     if history:
-        env["ZA44_HISTORY"] = "1"
+        env.update(ZA44_HISTORY="1", ZA44_ROOT=str(Path.cwd()))
     exercise(src, root, env)
     if history:
         inputs = docker("exec", box, "cat", "/tmp/inputs").splitlines()
-        assert len(inputs) == 5
-        marks = ("AB-1", "AB-2", "violet-original", "green-original", "mixed-purple")
+        marks = ("AB-1", "AB-2", "violet-original", "violet-followup", "green-original", "mixed-purple")
         assert [[m for m in marks if m in line] for line in inputs] == [
             ["AB-2"],
             ["AB-1"],
-            ["violet-original", "green-original"],
+            ["AB-1", "violet-original"],
+            ["violet-followup", "green-original"],
             ["mixed-purple"],
             ["green-original"],
         ]
-        print("AB-1 and held mixed summary blocked, AB-2 alone reached the next inference")
+        print("Indexed follow-up and mixed summary blocked, AB-2 alone reached the next inference")
         return
     request = docker("exec", box, "cat", "/tmp/request")
     assert request.index("AB-2") < request.index("AB-1")
@@ -121,15 +121,23 @@ def exercise(src, root, env):
     inbox = dict(env, PGDATABASE="inbox")
     cols = "ledger,operator_id,message_id,ab_number,ab_selection,fingerprint"
     rows = sql(inbox, f"SELECT {cols} FROM freehand_messages ORDER BY message_id")
-    assert len(rows) == 2 and rows == sql(
+    assert len(rows) == (3 if history else 2) and rows == sql(
         channel,
-        f"SELECT {cols} FROM oit_channel.first_send WHERE client_request_id IN ('one','two') ORDER BY message_id",
+        f"SELECT {cols} FROM oit_channel.first_send WHERE client_request_id IN ('one','two','three') ORDER BY message_id",
     )
     if history:
-        assert sql(inbox, "SELECT ab_number,reply FROM freehand_messages ORDER BY ab_number") == [
-            "AB-1|violet-original",
-            "AB-2|green-original",
-        ]
+        assert sql(
+            inbox,
+            """
+            SELECT m.ab_number, x.n, m.reply, t.digest IS NOT NULL
+            FROM turn_sources x JOIN turns t USING(agent,sid,n)
+            JOIN freehand_messages m ON (x.ledger,x.operator_id,x.message_id)=(m.ledger,m.operator_id,m.message_id)
+            WHERE (x.agent,x.sid,x.n,x.conversation,t.body->>'assistant')=
+                  (m.agent,m.native_session,m.turn,m.conversation,m.reply)
+            ORDER BY m.ab_number
+        """,
+        ) == ["AB-1|1|violet-original|f", "AB-2|1|green-original|t", "|2|violet-followup|t"]
+        assert sql(inbox, "SELECT count(*) FROM turns WHERE words @@ plainto_tsquery('simple','green')") == ["2"]
         return
     assert sql(inbox, "SELECT count(DISTINCT native_session),count(reply) FROM freehand_messages") == ["1|2"]
     print("Ordered AB selection and follow-up matched upstream, two replies in one native session")

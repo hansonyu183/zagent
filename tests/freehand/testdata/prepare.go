@@ -81,6 +81,8 @@ func TestPrepareSigned(t *testing.T) {
 			ref = firstsend.Context{Document: &rows[i].Document}
 			messages = append(messages, prepare(id, "business", "请归纳此单", ""))
 		}
+		ref = firstsend.Context{}
+		messages = append(messages, prepare("three", "chat", "history-next", messages[1].Message.ConversationID))
 	} else {
 		const first = "首轮 cold-marker"
 		const next = "续聊 hot-marker"
