@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hansonyu183/zagent/internal/sandbox"
@@ -61,6 +62,18 @@ func copyWorkspace(in io.Reader, out io.Writer, skip func(string) bool) error {
 	}
 }
 
+// A workspace archive cannot preserve changes to the writable system layer.
+// Managed sandboxes use --init. Accept its complete mountpoint diff in either
+// layout (/sbin may link to /usr/sbin), never a parent directory on its own.
+func workspaceOnly(diff string) bool {
+	lines := strings.Split(diff, "\n")
+	lines = slices.DeleteFunc(lines, func(line string) bool { return line == "" || line == "A /workspace" })
+	slices.Sort(lines)
+	return len(lines) == 0 ||
+		slices.Equal(lines, []string{"A /sbin/docker-init", "C /sbin"}) ||
+		slices.Equal(lines, []string{"A /usr/sbin/docker-init", "C /usr", "C /usr/sbin"})
+}
+
 func (s *Service) workspace(ctx context.Context, e sandbox.Environment, file string) (err error) {
 	if e.Running && !e.Paused {
 		if err = s.docker(ctx, "pause", e.ID).Run(); err != nil {
@@ -77,14 +90,8 @@ func (s *Service) workspace(ctx context.Context, e sandbox.Environment, file str
 		if err != nil {
 			return err
 		}
-		// A writable system layer may contain untracked installations or secrets.
-		// Never release it on the strength of a workspace-only archive.
-		for _, line := range strings.Split(strings.TrimSpace(string(changes)), "\n") {
-			switch line {
-			case "", "C /sbin", "A /sbin/docker-init", "A /workspace":
-			default:
-				return Conflict
-			}
+		if !workspaceOnly(string(changes)) {
+			return Conflict
 		}
 	}
 	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
