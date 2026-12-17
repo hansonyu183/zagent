@@ -1,0 +1,36 @@
+# OIT 工具与权限核查（#43 未完成）
+
+[工单](https://github.com/hansonyu183/zagent/issues/43) · [绑定与授权](oit-identity.md) · [实发授权范围](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/agent-grants.md)
+
+## 可复核基线
+
+在干净的 oit-go 检出上运行，OIT_SRC 默认指向相邻仓库。脚本只读指定提交的 git archive，在临时副本通过 Go overlay 观察两个 ServeMux 实际注册，保留原 HandleFunc 调用。默认核对 HEAD，可传完整提交号。版本、模型或路由变化时失败并要求复核。该检查不自动发布工具，也不验证部署站点。
+
+```sh
+python3 tests/oit/catalog/check.py
+tests/oit/identity.sh
+```
+
+2026-12-17，oit-go d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20，oit-application-model-27。[逐项清单](../tests/oit/catalog/routes.tsv) 含 135 条浏览器、129 条服务注册，其中 39 对方法和路径模板完全相同。固定注册 135 条，FixtureRouting("ky") 合成配置额外 125 条，启用 AgentGrants 额外 4 条。各账套动态对象、服务装配和数据范围可能不同。未将 264 条注册计作 264 个可用操作。
+
+- 两种表示共用 /api/v1。服务用 X-OIT-Client 为 service，浏览器带模型版本、账套、会话，写操作遵守 CSRF。按表示、方法、模板和子操作分别核对。浏览器单据工作流的 path=body 表示路由动作与请求动作的对应关系，如 approve 对 check。
+- operations 和 checks 是人工核查索引。字母为 MUP 动作，竖线表示任选，scope 包括对象和数据范围，owner、delegation、workflow 标记归属、委派或流程条件。review 标记 93 行仍有细项待核，包括来源、写入、报表和动态配置。其余行也不能据此发放权限。脚本源码要求专门的管理资格，服务用 If-Match，浏览器用 revision。MUP 角色、成员、组和授权两套动作名、管理范围、基线约束不同，权限项维护不能从服务读路径推导写权。
+- [路由注册](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/cmd/oit/httpapi/router.go)、[权限管理](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/internal/usecase/access.go)、[工作流](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/internal/usecase/approval.go) 和 [会话限制](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/cmd/oit/httpapi/session.go) 可交叉复核。服务 GET sup/v_ab/{key}/{value} 分三个分支，只有 by-number/{number} 获短令牌许可，编号和过账查询均关闭。浏览器同类查询不能替代。
+
+## 独立进程隔离验证
+
+[oit-tools](../cmd/oit-tools) 只供受信主机按已核实的单一 Agent 启动，使用独占标准输入输出管道。宿主传 Agent 编号作为唯一参数，提供平台 PostgreSQL 环境、回环 OIT_URL、OIT_AGENT_KEY 及独立随机 32 字节十六进制 ZAGENT_OIT_SEAL_KEY。不得把主机命令、环境或身份选择权交给沙箱。先按 #39 建立授权，管理侧按 [治理规则](governance.md) 核对 tool:oit 与 operation:oit:sup.v_ab.by-number。每行一个 JSON 请求。
+
+```json
+{"action":"catalog","module":"sup","ledger":"east"}
+{"action":"call","module":"sup","ledger":"east","tool":"sup.v_ab.by-number","number":"AB-1"}
+```
+
+目录与执行逐次核平台策略、换取 identity-ab-v1、核 canReadAB 和本人会话。查询另由 oit-go 核当前单据范围。未开放任意路径、SQL、脚本和写入。confirm 仅暂停，不保存待批单或自动重放。
+
+按 #39 同一环境及前置条件运行 identity.sh。合成平台身份和规则由验收端写入。真实 zagent 进程 /status 未认证返回 401，独立工具进程查 east，停管理进程并核实端口关闭。保持同一管道，重启 oit-go，收回 A 后目录与调用均拒绝，恢复后可发现。west 短令牌实际过期后仍可查询，独立登录 API、SQL 与结果核对金额及来源。平台 confirm、deny 均无数据，恢复 allow 可读，解绑后不可读。浏览器空体请求分别核旧模型 409、跨账套 401、缺失及错误 CSRF 403，正确上下文因未装配写服务返回 503，未验证写成功。
+
+## 未通过项
+
+1. 上游未发布完整 OpenAPI、逐操作权限映射和可同步的版本化清单。登录资源、原始角色行和管理员标记不足以生成授权。离线仅开放本人会话及上述 AB 读取，缺其他业务、浏览器、脚本、权限管理、报表和写操作的令牌范围。
+2. ZAgent 尚未完成基于上游发布物自动同步、登录与重登全量重建、全部动态对象核对。主机进程联验不含正式工具包部署、沙箱客户端、框架、平台审批等待队列和恢复对账。接入共享入口前需与对应模块协调。保留草稿，不关闭 #43。

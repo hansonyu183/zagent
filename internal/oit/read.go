@@ -182,3 +182,13 @@ func (s *Service) Receipts(ctx context.Context, r Request, number string) ([]Rec
 	}
 	return result, nil
 }
+
+// CheckReceiptAccess rebuilds the offline catalog from a fresh exchange.
+// The subsequent call must independently authenticate and enforce scope.
+func (s *Service) CheckReceiptAccess(ctx context.Context, agent, ledger string) error {
+	_, _, err := s.access(ctx, Request{Agent: agent}, ledger, true)
+	if err != nil {
+		return err
+	}
+	return s.active(ctx, agent, []string{ledger})
+}

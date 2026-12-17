@@ -17,6 +17,7 @@ done
 psql -XqAt -d "$db" -c 'SELECT version()'
 psql -Xq -d "${db}_east" -v ON_ERROR_STOP=1 -v amount=11.25 -f tests/oit/identity.sql
 psql -Xq -d "${db}_west" -v ON_ERROR_STOP=1 -v amount=22.50 -f tests/oit/identity.sql
+go build -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
 (cd "${OIT_SRC:-../oit-go}" && go build -o "$tmp/oit" ./cmd/oit)
 go version -m "$tmp/oit" | grep -E 'go1\.|vcs\.'
 cat >"$tmp/config" <<JSON

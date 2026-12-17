@@ -1,0 +1,33 @@
+// Compiled only by the audit overlay in a temporary snapshot.
+package httpapi
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+
+	"github.com/hansonyu183/oit-go/internal/agentgrant"
+)
+
+var surfaces = map[*http.ServeMux]string{}
+
+func observeMux(surface string) *http.ServeMux {
+	mux := http.NewServeMux()
+	surfaces[mux] = surface
+	return mux
+}
+
+func observeRegister(mux *http.ServeMux, pattern string, handler http.HandlerFunc) {
+	mux.HandleFunc(pattern, handler)
+	fmt.Printf("ROUTE\t%s\t%s\n", surfaces[mux], pattern)
+}
+
+func TestObservedRoutes(t *testing.T) {
+	fmt.Println("MODEL", browserModelVersion)
+	fmt.Println("CATALOG empty")
+	api{}.routes(Dependencies{})
+	fmt.Println("CATALOG grants")
+	api{}.routes(Dependencies{AgentGrants: &agentgrant.Registry{}})
+	fmt.Println("CATALOG fixture")
+	api{current: FixtureRouting("ky")["ky"]}.routes(Dependencies{})
+}
