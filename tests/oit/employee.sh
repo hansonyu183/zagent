@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run against committed B code and the exact unmerged #67 and #245 fixtures.
+# Run against committed B code and the pinned #67 and #245 fixtures.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 umask 077

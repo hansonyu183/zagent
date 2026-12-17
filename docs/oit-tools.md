@@ -99,7 +99,7 @@ TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工
 
 在专用本机 PostgreSQL 上设置 PGHOST=127.0.0.1、PGPORT、PGUSER 和 PGPASSWORD，确保回环 39494 空闲。执行 [tests/oit/employee.sh](../tests/oit/employee.sh)。脚本使用本仓库已提交的 HEAD，需本地有 #67 的 42ecdd1 和 OIT_SRC（默认相邻 oit-go）中的 #245 合并提交 29df540。脚本在临时目录组合固定代码，复用 [签发夹具](https://github.com/hansonyu183/zagent/blob/42ecdd199740450a4ffb3127245646bdc23e75b9/tests/management/employee.sh) 与同包测试函数 decideEmployeeAB。受信工具测试进程通过私有管道按原键提供每次重新核验的证据，决定方法只在管理包测试内调用。
 
-隔离验收使用合成 west/worker 与 buyer。独立工具进程 -begin 后，oit-go 原生登录和签名逻辑处理夹具给出的选择。D 首次决定生效，反向选择冲突。-deliver 返回 AB-1，来源和金额 22.50 与独立本人 API 和账套 SQL 对照，重复交付无数据。平台 SQL 按同一执行键、确认 ID 核对 waiting、approved、consumed 及决定和消费时间。签发在监听前运行，密钥为临时生成，未验真实员工界面、正式密钥部署或跨项目生产递交。
+隔离验收使用合成 west/worker 与 buyer。独立工具进程 -begin 后，oit-go 原生登录和签名逻辑处理夹具给出的选择。D 首次决定生效，反向选择冲突。`-deliver` 返回 AB-1，来源与合成绑定 west/worker 一致，金额 22.50 与独立本人 API 和账套 SQL 对照，重复交付无数据。平台 SQL 按同一执行键、确认 ID 核对 waiting、approved、consumed 及决定和消费时间。签发在监听前运行，密钥为临时生成，未验真实员工界面、正式密钥部署或跨项目生产递交。
 
 #### 前版宿主方法联验（a32fa30）
 
