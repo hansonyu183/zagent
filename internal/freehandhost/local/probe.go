@@ -46,7 +46,7 @@ func (h Host) Probe(ctx context.Context, id oit.Identity) (*firstsend.Receiver, 
 
 	// Check the private claim and completion store without reading a single
 	// message or reserving a delivery. A pool Ping alone accepts an empty DB.
-	if _, err := r.Inbox.DB.Exec(ctx, `SELECT ledger,operator_id,message_id,agent,conversation,fingerprint,native_session,reply
+	if _, err := r.Inbox.DB.Exec(ctx, `SELECT ledger,operator_id,message_id,agent,conversation,fingerprint,ab_number,turn,native_session,reply
  FROM freehand_messages LIMIT 0`); err != nil {
 		return nil, unavailable
 	}
