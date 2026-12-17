@@ -14,6 +14,9 @@ const Schema = `CREATE TABLE IF NOT EXISTS sandbox_schedule(
  agent text PRIMARY KEY,idle_seconds integer NOT NULL DEFAULT 1800,
  resident boolean NOT NULL DEFAULT false,active boolean NOT NULL DEFAULT false,
  touched timestamptz NOT NULL DEFAULT now());
+ CREATE TABLE IF NOT EXISTS sandbox_installations(
+ agent text PRIMARY KEY, container_id text NOT NULL, version bigint NOT NULL, digest text NOT NULL);
+ CREATE TABLE IF NOT EXISTS sandbox_holds(agent text PRIMARY KEY,phase text NOT NULL);
  CREATE TABLE IF NOT EXISTS sandbox_events(
  at timestamptz NOT NULL DEFAULT now(),agent text NOT NULL,action text NOT NULL,code integer NOT NULL);`
 
@@ -57,6 +60,35 @@ func Wake(ctx context.Context, db *pgxpool.Pool, socket, id string) int {
 	return code
 }
 
+func lockSchedule(ctx context.Context, tx pgx.Tx, id string, checkHold bool) (current policy, status int) {
+	if _, err := tx.Exec(ctx, "INSERT INTO sandbox_schedule(agent) VALUES($1) ON CONFLICT DO NOTHING", id); err != nil {
+		return current, 503
+	}
+	return lockExistingSchedule(ctx, tx, id, checkHold)
+}
+
+func lockExistingSchedule(ctx context.Context, tx pgx.Tx, id string, checkHold bool) (current policy, status int) {
+	if tx.QueryRow(ctx, "SELECT idle_seconds,resident FROM sandbox_schedule WHERE agent=$1 FOR UPDATE", id).Scan(&current.Idle, &current.Resident) != nil {
+		return current, 503
+	}
+	if checkHold {
+		return current, checkScheduleHold(ctx, tx, id)
+	}
+	return current, 200
+}
+
+// Check after locking the schedule row so a concurrent hold is visible.
+func checkScheduleHold(ctx context.Context, tx pgx.Tx, id string) int {
+	var held bool
+	if tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM sandbox_holds WHERE agent=$1)", id).Scan(&held) != nil {
+		return 503
+	}
+	if held {
+		return 409
+	}
+	return 200
+}
+
 func (m *manager) schedule(ctx context.Context, id, action string, p policy, write bool) (current policy, status int) {
 
 	tx, err := m.db.Begin(ctx)
@@ -64,12 +96,9 @@ func (m *manager) schedule(ctx context.Context, id, action string, p policy, wri
 		return current, 503
 	}
 	defer tx.Rollback(context.Background())
-	if _, err = tx.Exec(ctx, "INSERT INTO sandbox_schedule(agent) VALUES($1) ON CONFLICT DO NOTHING", id); err != nil {
-		return current, 503
-	}
-
-	if tx.QueryRow(ctx, "SELECT idle_seconds,resident FROM sandbox_schedule WHERE agent=$1 FOR UPDATE", id).Scan(&current.Idle, &current.Resident) != nil {
-		return current, 503
+	current, status = lockSchedule(ctx, tx, id, action != "stop" && action != "policy")
+	if status != 200 {
+		return current, status
 	}
 	c, code := m.inspect(ctx, id)
 	if code != 200 {
@@ -82,15 +111,21 @@ func (m *manager) schedule(ctx context.Context, id, action string, p policy, wri
 		_, err = tx.Exec(ctx, "UPDATE sandbox_schedule SET idle_seconds=$2,resident=$3 WHERE agent=$1", id, p.Idle, p.Resident)
 		code = 204
 	} else {
-		code = m.change(ctx, id, c, action, resources{})
-		if code == 204 {
-			_, err = tx.Exec(ctx, "UPDATE sandbox_schedule SET active=$2,touched=clock_timestamp() WHERE agent=$1", id, action != "stop" && action != "rebuild")
-		}
+		code, err = m.changeScheduled(ctx, tx, id, c, action)
 	}
 	if err != nil || tx.Commit(ctx) != nil {
 		return current, 503
 	}
 	return current, code
+}
+
+func (m *manager) changeScheduled(ctx context.Context, tx pgx.Tx, id string, c container, action string) (int, error) {
+	code := m.change(ctx, id, c, action, resources{})
+	if code == 204 {
+		_, err := tx.Exec(ctx, "UPDATE sandbox_schedule SET active=$2,touched=clock_timestamp() WHERE agent=$1", id, action != "stop" && action != "rebuild")
+		return code, err
+	}
+	return code, nil
 }
 
 const due = "active AND (resident OR touched+idle_seconds*interval '1 second'<=now())"

@@ -5,14 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"os"
 	"testing"
 
+	"github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-const server = "http://127.0.0.1:39319"
 
 func must(t *testing.T, err error) {
 	t.Helper()
@@ -43,52 +41,6 @@ func database(t *testing.T, suffix string) *pgxpool.Pool {
 	return db
 }
 
-// Separate acceptance client. Never pass login passwords to the binding service.
-type acceptanceClient struct {
-	t                   *testing.T
-	ledger, token, csrf string
-}
-
-func (c acceptanceClient) call(path string, body *bytes.Buffer, out any) {
-	t := c.t
-	t.Helper()
-	method := "GET"
-	if body.Len() > 0 {
-		method = "POST"
-	}
-	req, err := http.NewRequest(method, server+"/api/v1/"+path, body)
-	must(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-OIT-Ledger", c.ledger)
-	req.Header.Set("X-OIT-Client", "service")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	must(t, err)
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("%s: HTTP %d", path, resp.StatusCode)
-	}
-	must(t, json.NewDecoder(resp.Body).Decode(out))
-}
-
-func loginAs(t *testing.T, ledger, operator string) acceptanceClient {
-	t.Helper()
-	c := acceptanceClient{t: t, ledger: ledger}
-	var body bytes.Buffer
-	must(t, json.NewEncoder(&body).Encode(map[string]string{"operator": operator, "password": "abc123"}))
-	var login struct{ Token, CSRFToken string }
-	c.call("_session/signin", &body, &login)
-	c.token, c.csrf = login.Token, login.CSRFToken
-	var who Identity
-	c.call("_session", &bytes.Buffer{}, &who)
-	if who != (Identity{ledger, operator}) {
-		t.Fatal("unexpected operator")
-	}
-	return c
-}
-
 func checkReceipts(t *testing.T, s *Service, r Request, ledgers ...string) {
 	t.Helper()
 	ctx := context.Background()
@@ -98,27 +50,28 @@ func checkReceipts(t *testing.T, s *Service, r Request, ledgers ...string) {
 		t.Fatal("wrong count")
 	}
 	for i, l := range ledgers {
-		c := loginAs(t, l, "worker")
-		var receipt struct{ NativeAmount string }
-		c.call("sup/v_ab/by-number/AB-1", &bytes.Buffer{}, &receipt)
-		var stored string
-		must(t, database(t, "_"+l).QueryRow(ctx, "SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id=1").Scan(&stored))
-		if got[i].Source != (Identity{l, "worker"}) || got[i].Number != "AB-1" || got[i].NativeAmount != receipt.NativeAmount || receipt.NativeAmount != stored {
-			t.Fatal("source mismatch")
-		}
+		verifyReceipt(t, got[i], l, database(t, "_"+l))
+	}
+}
+
+func verifyReceipt(t *testing.T, got Receipt, l string, db *pgxpool.Pool) {
+	t.Helper()
+	stored := oittest.ReceiptAmount(t, l, db)
+	if got.Source != (Identity{l, "worker"}) || got.Number != "AB-1" || got.NativeAmount != stored {
+		t.Fatal("source mismatch")
 	}
 }
 
 func TestSeparateOwners(t *testing.T) {
 	ctx := context.Background()
-	s, err := New(ctx, database(t, ""), server, nil, nil)
+	s, err := New(ctx, database(t, ""), oittest.Server, nil, nil)
 	must(t, err)
 	sessions := map[string]string{}
 	for ledger, agent := range map[string]string{"east": "alice", "west": "bob"} {
 		id := Identity{ledger, "worker"}
 		b := Binding{agent, id}
 		must(t, s.Reserve(ctx, b, User, true))
-		sessions[ledger] = loginAs(t, ledger, id.Operator).token
+		sessions[ledger] = oittest.LoginAs(t, ledger, id.Operator).Token
 		must(t, s.Connect(ctx, b, sessions[ledger]))
 	}
 	r := Request{Agent: "alice", Sessions: sessions}
@@ -134,7 +87,7 @@ func TestSeparateOwners(t *testing.T) {
 func TestBinding(t *testing.T) {
 	ctx := context.Background()
 	db := database(t, "")
-	s, err := New(ctx, db, server, nil, nil)
+	s, err := New(ctx, db, oittest.Server, nil, nil)
 	must(t, err)
 	east := Binding{"alice", Identity{"east", "worker"}}
 	west := Binding{"alice", Identity{"west", "worker"}}
@@ -145,9 +98,9 @@ func TestBinding(t *testing.T) {
 	if !errors.Is(s.Reserve(ctx, Binding{"bob", bot.Identity}, User, true), ErrDenied) {
 		t.Fatal("sync created user for dedicated operator")
 	}
-	et := loginAs(t, "east", "worker").token
-	wt := loginAs(t, "west", "worker").token
-	mt := loginAs(t, "east", "manager").token
+	et := oittest.LoginAs(t, "east", "worker").Token
+	wt := oittest.LoginAs(t, "west", "worker").Token
+	mt := oittest.LoginAs(t, "east", "manager").Token
 	for _, token := range []string{"", wt, mt} {
 		if s.Connect(ctx, east, token) == nil {
 			t.Fatal("unverified binding")

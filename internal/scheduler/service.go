@@ -21,7 +21,11 @@ type Reply struct {
 }
 
 func (s Queue) Handle(ctx context.Context, agent string, host bool, line []byte) Reply {
-	var q Request
+	return s.handle(ctx, agent, host, line, execution{})
+}
+
+func (s Queue) handle(ctx context.Context, agent string, host bool, line []byte, source execution) Reply {
+	q := Request{source: source}
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&q) != nil || dec.Decode(new(any)) != io.EOF {
@@ -58,7 +62,8 @@ func (s Queue) Serve(ctx context.Context, socket string, argv []string) {
 			return
 		case <-tick.C:
 		}
-		rows, err := s.DB.Query(ctx, `SELECT agent FROM scheduler_plans WHERE next_at<=now()
+		rows, err := s.DB.Query(ctx, `SELECT agent FROM scheduler_plans p WHERE next_at<=now()
+ AND NOT EXISTS(SELECT FROM scheduler_ab_scope g WHERE (g.agent,g.plan)=(p.agent,p.plan))
  UNION SELECT agent FROM scheduler_batches WHERE state IN ('running','checking')
  OR (state IN ('queued','verify') AND available<=now())`)
 		if err != nil {
@@ -101,8 +106,13 @@ func (s Queue) Serve(ctx context.Context, socket string, argv []string) {
 					if code != 200 {
 						return
 					}
+					// Inspect after exec has produced a request. A restart between
+					// resolving the ID and attaching must not backdate a new claim.
+					source := sync.OnceValue(func() execution {
+						return execution{id, sandbox.StartedAt(ctx, socket, agent, id)}
+					})
 					err := sandbox.ServeClient(ctx, socket, id, argv, func(line []byte) (any, error) {
-						return s.Handle(ctx, agent, false, line), nil
+						return s.handle(ctx, agent, false, line, source()), nil
 					})
 					if err != nil && ctx.Err() == nil {
 						log.Print("task client unavailable")

@@ -2,111 +2,117 @@ package oit
 
 import (
 	"context"
-	"math/big"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
-// Proof is supplied by the trusted host. identity-ab-v1 cannot read payables.
-type Proof struct {
-	Binding
-	Token string `json:"-"`
+type PayableFilters struct {
+	Supplier   string `json:"supplier"`
+	DueThrough string `json:"due_through"`
 }
 
-type Payable struct {
-	BillID           int64
-	DueDate, Balance string
+type PayableResult struct {
+	Rows   []map[string]string `json:"rows"`
+	Totals map[string]string   `json:"totals"`
 }
 
-// PayableDetails selects the current open C bills visible to both parties.
-// The caller supplies the ledger business date, not the scheduled batch timestamp.
-// This check does not authorize a channel or send a message.
-func (s *Service) PayableDetails(ctx context.Context, monitor, recipient Proof, day string) ([]Payable, error) {
-	if _, err := time.Parse("20060102", day); err != nil || monitor.Ledger != recipient.Ledger {
-		return nil, ErrDenied
-	}
-	visible := make(map[Payable]bool)
-	err := s.overdue(ctx, monitor, Dedicated, day, func(b Payable) { visible[b] = true })
-	if err != nil {
-		return nil, err
-	}
-	var rows []Payable
-	err = s.overdue(ctx, recipient, User, day, func(b Payable) {
-		if visible[b] {
-			rows = append(rows, b)
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range []Proof{monitor, recipient} {
-		if err := s.active(ctx, p.Agent, []string{p.Ledger}); err != nil {
-			return nil, err
-		}
-	}
-	return rows, nil
+type payablePage struct {
+	PayableResult
+	QueryID        string
+	Page, PageSize int
+	RowCount       *int
+	ExpiresAt      time.Time
 }
 
-func (s *Service) overdue(ctx context.Context, p Proof, k Kind, day string, visit func(Payable)) error {
-	owner, err := s.Lookup(ctx, p.Identity)
-	if err != nil || !owner.Bound || owner.Agent != p.Agent || owner.Kind != k {
+// InitializePayables never returns default parameters or authorizes an export.
+func (s *Service) InitializePayables(ctx context.Context, p BrowserSession) error {
+	if p.Revision == "" {
 		return ErrDenied
 	}
-	if err = s.verify(ctx, p.Identity, p.Token); err != nil {
+	if err := s.CheckBrowser(ctx, p, true); err != nil {
 		return err
 	}
-	const path = "ebm/ebm_rep.pay/C/open"
-	var cursor int64
-	for {
-		query := path
-		if cursor > 0 {
-			query += "?afterId=" + strconv.FormatInt(cursor, 10)
-		}
-		var page struct {
-			Items []struct {
-				Payable
-				Kind string
-			}
-			Next *struct{ ID int64 }
-		}
-		if err = s.get(ctx, p.Ledger, p.Token, query, &page); err != nil {
-			return err
-		}
-		if page.Items == nil {
-			return ErrUnavailable
-		}
-		for _, row := range page.Items {
-			if row.Kind != "C" || row.BillID <= cursor {
-				return ErrUnavailable
-			}
-			due, err := row.overdue(day)
-			if err != nil {
-				return err
-			}
-			if due {
-				visit(row.Payable)
-			}
-		}
-		if page.Next == nil {
-			return nil
-		}
-		if page.Next.ID <= cursor {
-			return ErrUnavailable
-		}
-		cursor = page.Next.ID
+	var init struct{ Revision string }
+	if err := s.browser(ctx, p, "rep_ds/ds_ds_012/initialize", nil, &init); err != nil {
+		return err
 	}
+	if init.Revision != p.Revision {
+		return ErrDenied
+	}
+	return s.active(ctx, p.Agent, []string{p.Ledger})
 }
 
-func (b Payable) overdue(day string) (bool, error) {
-	if b.DueDate == "" {
-		return false, nil
+func (f PayableFilters) Valid() bool {
+	day, err := time.Parse(time.DateOnly, f.DueThrough)
+	return err == nil && time.Date(day.Year(), day.Month()-3, 1, 0, 0, 0, 0, time.UTC).Year() > 0 &&
+		utf8.ValidString(f.Supplier) && validCode(f.Supplier, 16)
+}
+
+// QueryPayables follows only the query ID returned by this call. No partial
+// output is released if any page is missing, expires or fails scope checks.
+func (s *Service) QueryPayables(ctx context.Context, p BrowserSession, f PayableFilters) (*PayableResult, error) {
+	if !f.Valid() {
+		return nil, ErrDenied
 	}
-	if _, err := time.Parse("20060102", b.DueDate); err != nil {
-		return false, ErrUnavailable
+	if err := s.InitializePayables(ctx, p); err != nil {
+		return nil, err
 	}
-	amount, ok := new(big.Rat).SetString(b.Balance)
-	if !ok {
-		return false, ErrUnavailable
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, ErrUnavailable
 	}
-	return b.DueDate < day && amount.Sign() > 0, nil
+	checked := func(v string) any { return map[string]any{"checked": true, "value": v} }
+	body, err := json.Marshal(map[string]any{"revision": p.Revision, "executionId": hex.EncodeToString(id[:]),
+		"parameters": map[string]any{"supplier": checked(f.Supplier), "due_through": checked(f.DueThrough)}})
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	path := "query"
+	cutoff := strings.ReplaceAll(f.DueThrough, "-", "")
+	result := PayableResult{Rows: []map[string]string{}}
+	var query string
+	var count int
+	for page := 1; ; page++ {
+		var current payablePage
+		if err := s.browser(ctx, p, "rep_ds/ds_ds_012/"+path, body, &current); err != nil {
+			return nil, err
+		}
+		if current.Page != page || current.PageSize != 100 || current.QueryID == "" || current.RowCount == nil || !current.ExpiresAt.After(time.Now()) || current.Rows == nil {
+			return nil, ErrUnavailable
+		}
+		if page == 1 {
+			query, count = current.QueryID, *current.RowCount
+			result.Totals = current.Totals
+			if count < 0 || count > 5000 || result.Totals["balance"] == "" || result.Totals["amount"] == "" || result.Totals["settled"] == "" {
+				return nil, ErrUnavailable
+			}
+		} else if current.QueryID != query || *current.RowCount != count || !maps.Equal(current.Totals, result.Totals) {
+			return nil, ErrUnavailable
+		}
+		if len(current.Rows) != min(100, count-len(result.Rows)) {
+			return nil, ErrUnavailable
+		}
+		for _, row := range current.Rows {
+			if _, err := time.Parse("20060102", row["dueDate"]); err != nil || row["supplierId"] != f.Supplier || row["billId"] == "" || row["dueDate"] > cutoff {
+				return nil, ErrDenied
+			}
+		}
+		result.Rows = append(result.Rows, current.Rows...)
+		if len(result.Rows) == count {
+			break
+		}
+		path = "results?queryId=" + url.QueryEscape(query) + "&page=" + strconv.Itoa(page+1)
+		body = nil
+	}
+	if err := s.active(ctx, p.Agent, []string{p.Ledger}); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
