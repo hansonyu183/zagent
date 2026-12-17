@@ -203,10 +203,10 @@ func TestLiveIssueRollback(t *testing.T) {
 		t.Fatal("expected failed local write")
 	}
 	check := func(want string) {
-		var response struct{ State string }
-		must(t, s.grants.(*issuer).post(ctx, b, "status", "", "", "", &response))
-		if response.State != want {
-			t.Fatalf("got %s, want %s", response.State, want)
+		state, err := s.GrantStatus(ctx, b)
+		must(t, err)
+		if state != want {
+			t.Fatalf("got %s, want %s", state, want)
 		}
 	}
 	check("active")

@@ -77,3 +77,16 @@ func (i *issuer) Revoke(ctx context.Context, b Binding) error {
 	}
 	return nil
 }
+
+func (i *issuer) Status(ctx context.Context, b Binding) (string, error) {
+	var response struct{ State string }
+	if err := i.post(ctx, b, "status", "", "", "", &response); err != nil {
+		return "", err
+	}
+	switch response.State {
+	case "absent", "active", "revoked":
+		return response.State, nil
+	default:
+		return "", ErrOffline
+	}
+}

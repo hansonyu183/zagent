@@ -10,6 +10,7 @@ import (
 // Issue and Revoke must be idempotent per binding. Exchange must authorize
 // this binding and return current permissions, never a cached login snapshot.
 type Grants interface {
+	Status(context.Context, Binding) (string, error)
 	Issue(context.Context, Binding, string, string) ([]byte, error)
 	Exchange(context.Context, Binding, []byte) (Access, error)
 	Revoke(context.Context, Binding) error
@@ -79,4 +80,13 @@ func (s *Service) Authorize(ctx context.Context, b Binding, token, csrf string) 
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// GrantStatus is for trusted reconciliation after an uncertain issue.
+// Upstream state alone never authorizes a tool call.
+func (s *Service) GrantStatus(ctx context.Context, b Binding) (string, error) {
+	if s.grants == nil {
+		return "", ErrOffline
+	}
+	return s.grants.Status(ctx, b)
 }

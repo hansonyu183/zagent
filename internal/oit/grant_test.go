@@ -17,6 +17,8 @@ type trialIssuer struct {
 	duringExchange      func()
 }
 
+func (*trialIssuer) Status(context.Context, Binding) (string, error) { panic("unexpected status") }
+
 func (*trialIssuer) Issue(context.Context, Binding, string, string) ([]byte, error) {
 	return []byte("synthetic-grant"), nil
 }
