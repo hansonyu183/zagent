@@ -38,16 +38,16 @@ func (h *host) confirmations(b oit.Binding, operation string, current abCurrent)
 
 // deliver is private to the trusted host. Neither a tool call nor reconciliation
 // supplies an approval ID or the manager's lifecycle signal.
-func (h *host) deliver(ctx context.Context, key string) reply {
+func (h *host) deliver(ctx context.Context, key string, send sendReply) error {
 	unavailable := reply{State: "unavailable"}
 	r, err := h.restore(ctx, key)
 	if err != nil || r.confirmationID == nil {
-		return unavailable
+		return send(unavailable)
 	}
 	// Pin all Consume checks and the final release to the same manager.
 	watch, err := management.WatchManager(ctx)
 	if err != nil {
-		return unavailable
+		return send(unavailable)
 	}
 	defer watch.Close()
 	consume := func(h *host, ctx context.Context, key string, b oit.Binding, operation string, current abCurrent) error {
@@ -58,7 +58,7 @@ func (h *host) deliver(ctx context.Context, key string) reply {
 	var rows []oit.Receipt
 	if h.confirm(ctx, r, consume, &rows) != nil || watch.Ready() != nil {
 		// A commit may have succeeded. Never retry or recover the data by reading again.
-		return unavailable
+		return send(unavailable)
 	}
-	return reply{State: "ok", Rows: rows}
+	return send(reply{State: "ok", Rows: rows})
 }

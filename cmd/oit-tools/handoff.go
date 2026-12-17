@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"time"
 )
 
 // Only the trusted launcher inherits the other end of this socketpair.
@@ -37,36 +38,44 @@ func inheritedHandoff() (*abHandoff, error) {
 
 // One serial sandbox call stays on the stack while its own host is notified.
 // A wake-up never supplies the key used for consumption, nor proves approval.
-func (link *abHandoff) finish(ctx context.Context, h *host, key string, registered bool) reply {
+func (link *abHandoff) finish(ctx context.Context, h *host, key string, registered bool, send sendReply) error {
 	unavailable := reply{State: "unavailable"}
 	deadline, _ := ctx.Deadline()
-	if link.conn.SetDeadline(deadline) != nil {
-		return unavailable
+	if err := link.conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
 	}
 	state := "confirm"
 	if !registered {
 		state = "unavailable"
 	}
-	if err := json.NewEncoder(link.conn).Encode(map[string]string{"state": state, "key": key}); err != nil || !registered {
-		return unavailable
+	if err := json.NewEncoder(link.conn).Encode(map[string]string{"state": state, "key": key}); err != nil {
+		return err
+	}
+	if !registered {
+		return send(unavailable)
+	}
+	if err := link.conn.SetReadDeadline(deadline); err != nil {
+		return err
 	}
 	line, err := link.reader.ReadSlice('\n')
 	if err != nil {
-		link.conn.Close()
-		return reply{State: "confirm"}
+		if e := send(reply{State: "confirm"}); e != nil {
+			return e
+		}
+		return err
 	}
 	var response struct{ Action, Key string }
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
 	if d.Decode(&response) != nil || d.Decode(new(any)) != io.EOF || response.Key != key || ctx.Err() != nil {
-		return unavailable
+		return send(unavailable)
 	}
 	switch response.Action {
 	case "pause":
-		return reply{State: "confirm"}
+		return send(reply{State: "confirm"})
 	case "deliver":
-		return managementDeliver(h, ctx, key)
+		return managementDeliver(h, ctx, key, send)
 	default:
-		return unavailable
+		return send(unavailable)
 	}
 }

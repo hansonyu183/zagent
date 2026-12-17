@@ -77,7 +77,7 @@ func (h *host) dispatch(ctx context.Context, line []byte, started *string) reply
 		return reply{State: "invalid"}
 	}
 	state := h.policy(ctx)
-	if started != nil && (catalog || state != "confirm") {
+	if started != nil && h.handoff == nil && (catalog || state != "confirm") {
 		return reply{State: "unavailable"}
 	}
 	if state == "confirm" && !catalog && (started != nil || managementWait != nil) {
@@ -89,9 +89,6 @@ func (h *host) dispatch(ctx context.Context, line []byte, started *string) reply
 			*started = r.key
 		}
 		err = h.confirm(ctx, r, managementWait, nil)
-		if h.handoff != nil {
-			return h.handoff.finish(ctx, h, r.key, err == nil)
-		}
 		if err != nil {
 			return reply{State: "unavailable"}
 		}
@@ -126,38 +123,46 @@ func failure(err error) reply {
 // Freehand's tool client uses a code/data envelope and a private stdio pipe.
 // Bind only the host-selected sandbox, never a command or identity from a request.
 func (h *host) freehand(ctx context.Context) error {
-	return h.sandboxClient(ctx, func(line []byte) reply {
-		if h.handoff != nil {
-			// Keep the call inside the sandbox client's 30-second read timeout.
-			call, cancel := context.WithTimeout(ctx, 20*time.Second)
-			defer cancel()
-			return h.dispatch(call, line, nil)
+	return h.sandboxClient(ctx, func(line []byte, send sendReply) error {
+		if h.handoff == nil {
+			return send(h.dispatch(ctx, line, nil))
 		}
-		return h.dispatch(ctx, line, nil)
+		call, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		var key string
+		r := h.dispatch(call, line, &key)
+		if key == "" {
+			return send(r)
+		}
+		return h.handoff.finish(call, h, key, r.State == "confirm", send)
 	})
 }
-func (h *host) sandboxClient(ctx context.Context, handle func([]byte) reply) error {
+
+type sendReply func(reply) error
+
+func (h *host) sandboxClient(ctx context.Context, handle func([]byte, sendReply) error) error {
 	socket := os.Getenv("ZAGENT_SOCKET")
 	id, code := sandbox.OwnedID(ctx, socket, h.agent)
 	if code != 200 || id == "" {
 		return errors.New("sandbox unavailable")
 	}
-	return sandbox.ServeClient(ctx, socket, id, []string{"python", "-I", "/opt/tool.py", "serve"}, func(line []byte) (any, error) {
-		r := handle(line)
-		status := 503
-		switch r.State {
-		case "ok":
-			status = 200
-		case "invalid":
-			status = 400
-		case "denied":
-			status = 403
-		}
-		return map[string]any{"code": status, "data": r}, nil
+	return sandbox.ServeClientWithSend(ctx, socket, id, []string{"python", "-I", "/opt/tool.py", "serve"}, func(line []byte, write func(any) error) error {
+		return handle(line, func(r reply) error {
+			status := 503
+			switch r.State {
+			case "ok":
+				status = 200
+			case "invalid":
+				status = 400
+			case "denied":
+				status = 403
+			}
+			return write(map[string]any{"code": status, "data": r})
+		})
 	})
 }
 
-var managementDeliver func(*host, context.Context, string) reply
+var managementDeliver func(*host, context.Context, string, sendReply) error
 
 func main() {
 	agentOnline := flag.Bool("freehand-online", false, "private browser logins for a running sandbox: agent ledger operator")
@@ -276,7 +281,7 @@ func main() {
 	}
 	if byKey {
 		if *deliver {
-			err = out.Encode(managementDeliver(&h, ctx, flag.Arg(1)))
+			err = managementDeliver(&h, ctx, flag.Arg(1), func(r reply) error { return out.Encode(r) })
 		} else {
 			err = out.Encode(h.resume(ctx, flag.Arg(1)))
 		}

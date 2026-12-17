@@ -8,17 +8,9 @@ case "${1:-identity}" in
   dx) export ZA39_PORT=39498 ZA43_DX=1; suite=(-run '^TestOnlineDX$' ./internal/oit) ;;
   login) export ZA39_PORT=39496; suite=(-run '^TestLoginCatalog$' ./internal/oit) ;;
   contracts) export ZA39_PORT=39435; suite=(-run '^(TestLiveGrant|TestBrowserGuards|TestContractSync)$' ./internal/oit ./cmd/oit-tools) ;;
-  agent|freehand|handoff)
-    export ZA39_PORT=39434
-    suite=(-run '^TestFreehandAB$' ./internal/oit)
-    if [[ $1 == handoff ]]; then
-      export ZA39_PORT=39501 ZA43_HANDOFF=1
-      suite=(-run '^TestFreehandHandoff$' ./internal/oit)
-    elif [[ $1 == agent ]]; then
-      export ZA39_PORT=39499
-      suite=(-run '^TestFreehandOnline$' ./internal/oit)
-    fi
-    ;;
+  freehand) export ZA39_PORT=39434; suite=(-run '^TestFreehandAB$' ./internal/oit) ;;
+  agent) export ZA39_PORT=39499; suite=(-run '^TestFreehandOnline$' ./internal/oit) ;;
+  handoff) export ZA39_PORT=39501 ZA43_HANDOFF=1; suite=(-run '^TestFreehandHandoff$' ./internal/oit) ;;
   sandbox)
     : "${ZA43_SOCKET:?set a dedicated test Docker socket}"
     export ZA39_PORT=39433

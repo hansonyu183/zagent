@@ -145,13 +145,13 @@ func (h *host) freehandOnline(ctx context.Context, ledger, operator string, in *
 	responses := make(chan reply)
 	done := make(chan error, 1)
 	go func() {
-		done <- h.sandboxClient(ctx, func(line []byte) reply {
+		done <- h.sandboxClient(ctx, func(line []byte, send sendReply) error {
 			select {
 			case requests <- line:
 			case <-ctx.Done():
-				return reply{State: "unavailable"}
+				return send(reply{State: "unavailable"})
 			}
-			return <-responses
+			return send(<-responses)
 		})
 	}()
 	logins := make(chan trustedLogin)
