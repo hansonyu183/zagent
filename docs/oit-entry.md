@@ -305,7 +305,15 @@ B 的临时集成检出可用 `tests/management/employee.sh <验收命令及参�
 | 平台禁止 | 403/denied，无业务数据，仍只有四条等待 |
 | 撤销 OIT 角色 v_ab 读权 | 独立员工 API 返回 403，SQL 核对角色动作已清空。恢复合成模板原有允许策略后仍为 403/denied，等待无消费 |
 
-**未接通的消费路径**：[Freehand 入口](../cmd/oit-tools/main.go)调用 `dispatch(ctx, line, nil)`，可登记等待，未向受信宿主交接原执行键。[消费](../cmd/oit-tools/management_wait.go)要求宿主持有该键。需 B 在受信侧关联原调用、执行键和结果回送，D 按原确认记录处理决定。沙箱不能提供键或确认 ID，也不能按参数查库选取请求。上节的签发、停机和一次消费证据来自独立宿主入口，未证明 Freehand 收到批准后的结果。
+### #46 Freehand 原调用的确认与回送
+
+上述 `-freehand` 模式只登记等待。另用 [B #119 的固定候选 88b13d7](https://github.com/hansonyu183/zagent/blob/88b13d792ce5ccae95c64c36bc860ea6e68f25b0/docs/oit-tools.md) 验证 `-freehand-handoff buyer`。沿用独占空引擎和合成数据库环境，确保回环 39494 空闲。本地需有 B 候选和 oit-go 7c31386、29df540。运行 [tests/management/employee_handoff.sh](../tests/management/employee_handoff.sh)，仅在临时目录组合已提交代码。
+
+宿主在私有 FD 3 接收工具生成的原键，按键核对等待 ID。沙箱只发送按号请求，不能指定键或确认 ID。断网 Freehand 0.1.5 连续两轮分别调用一次 west/worker 的 AB-1，两个键不同。
+
+- 第一轮无员工决定，宿主发送 deliver，只回 503/unavailable，原记录保持 waiting。
+- 第二轮按该轮 ID 经 #245 合成员工会话、CSRF、口令复核和签名决定，SQL 核对 approved 后才发送 deliver。原调用完整回包为 200/ok 和一条 AB-1，金额 22.50 与 API 和 SQL 一致。两轮回包都没有控制字段。
+- 第二条记录变为 consumed，按原键再次消费只得 unavailable。第一条记录仍在等待。此处验证的是隔离只读交付，未接正式员工界面或生产决定传输。
 
 ### #46 两类 Agent 的身份隔离和管理权限
 
@@ -321,5 +329,5 @@ B 的临时集成检出可用 `tests/management/employee.sh <验收命令及参�
 ### #46 整单剩余验收
 
 - 按 #16 验证正式客户端与渠道传输。管理停机热态直达、跨进程重试和回读仅覆盖隔离纯文本，未覆盖 Agent 崩溃或业务结果恢复。
-- 补齐受信宿主交接后，验证 Freehand 原调用只收到一次获准的结果。确认回执不可替代业务提交回执。
+- 待正式决定渠道接通后复核原调用交付。确认回执不可替代业务提交回执。
 - #40 仍开放。与 A2、A3、B4、C3 联验两类 Agent、多用户隔离、业务 1–3、Web 与 CLI 的权限及审计一致性、会话与记忆恢复，纳入 #29 自动化验收后再判定隔离试用。
