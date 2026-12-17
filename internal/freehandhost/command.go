@@ -4,18 +4,12 @@ package freehandhost
 
 import (
 	"context"
-	"os"
 	"os/exec"
 
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-func installer() sandbox.FreehandInstaller {
-	return sandbox.FreehandInstaller{Socket: os.Getenv("ZAGENT_SOCKET"), Image: os.Getenv("ZAGENT_IMAGE"), Gateway: os.Getenv("ZAGENT_FREEHAND_GATEWAY")}
-}
 
 func applied(ctx context.Context, tx pgx.Tx, agent string) (governance.Configuration, error) {
 	value, err := governance.ReadConfiguration(ctx, tx, governance.Target{Agent: agent})
@@ -39,7 +33,7 @@ func Command(platform *pgxpool.Pool) func(context.Context, string) *exec.Cmd {
 			if err != nil {
 				return err
 			}
-			cmd, err = installer().InstalledCommand(ctx, tx, agent, c.AppliedVersion, c.Digest)
+			cmd, err = governance.Deployment(c.Framework).InstalledCommand(ctx, tx, agent, c.AppliedVersion, c.Digest)
 			return err
 		})
 		if err != nil {

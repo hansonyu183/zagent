@@ -71,6 +71,11 @@ func toolEnv() []string {
 }
 
 func startManagement(t *testing.T) func() {
+	stop, _, _ := managementProcess(t)
+	return stop
+}
+
+func managementProcess(t *testing.T, env ...string) (func(), string, string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
@@ -79,7 +84,8 @@ func startManagement(t *testing.T) func() {
 	must(t, err)
 	listener.Close()
 	management := exec.Command(os.Getenv("ZA39_BIN") + "/zagent")
-	management.Env = append(toolEnv(), "ZAGENT_PASSWORD="+hex.EncodeToString(randomKey(t)), "ZAGENT_PORT="+port)
+	password := hex.EncodeToString(randomKey(t))
+	management.Env = append(append(toolEnv(), env...), "ZAGENT_PASSWORD="+password, "ZAGENT_PORT="+port)
 	must(t, management.Start())
 	stop := func() {
 		if management.ProcessState == nil {
@@ -108,7 +114,7 @@ func startManagement(t *testing.T) func() {
 			conn.Close()
 			t.Fatal("management still reachable")
 		}
-	}
+	}, port, password
 }
 
 func toolCommand(t *testing.T, db *pgxpool.Pool, key []byte, args ...string) (*exec.Cmd, func()) {

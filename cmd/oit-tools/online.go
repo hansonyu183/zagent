@@ -111,6 +111,9 @@ type trustedLogin struct {
 
 func (h *host) sandboxRead(ctx context.Context, login trustedLogin, version string, q agentQuery) reply {
 	d := login.Data
+	if q.Module == "excel" {
+		return h.workbook(ctx, login, version, q)
+	}
 	if q.Module == "rep_ds" {
 		f := login.Context.Filters
 		if f.Ledger != q.Ledger || f.Report != "ds_012" || !f.PayableFilters.Valid() {

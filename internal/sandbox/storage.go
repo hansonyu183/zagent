@@ -10,6 +10,19 @@ import (
 
 const configDir = "/run/zagent"
 const freehandLabel = "com.zagent.freehand"
+const rpcLabel = "com.zagent.rpc"
+
+func imageFramework(labels map[string]string) string {
+	if labels[freehandLabel] == "1" {
+		return "freehand"
+	}
+	switch labels[rpcLabel] {
+	case "codex", "pi":
+		return labels[rpcLabel]
+	}
+	return ""
+}
+
 const diskLabel = "com.zagent.diskMiB"
 
 type creation struct{ ID string }
@@ -60,7 +73,7 @@ func (m *manager) createContainer(ctx context.Context, id string, limits resourc
 			return code
 		}
 		image = trusted.ID
-		if trusted.Config.Labels[freehandLabel] == "1" {
+		if imageFramework(trusted.Config.Labels) != "" {
 			host.Mounts = []map[string]any{{"Type": "volume", "Target": configDir, "ReadOnly": true, "VolumeOptions": map[string]any{"NoCopy": true, "Labels": map[string]string{owner: id}}}}
 		}
 		labels[diskLabel] = size
@@ -85,7 +98,7 @@ func (m *manager) publish(ctx context.Context, agent, id string) int {
 }
 
 // A quota sandbox has exactly one persistent workspace. Only the
-// Freehand image gets an additional, disposable, read-only volume.
+// managed runtime image gets an additional, disposable, read-only volume.
 func (c container) volumes(id string) (string, bool) {
 	var workspace bool
 	var config string
@@ -105,7 +118,7 @@ func (c container) volumes(id string) (string, bool) {
 			return "", false
 		}
 	}
-	return config, workspace && c.HostConfig.DiskMiB != 0 && (config != "") == (c.Config.Labels[freehandLabel] == "1")
+	return config, workspace && c.HostConfig.DiskMiB != 0 && (config != "") == (imageFramework(c.Config.Labels) != "")
 }
 
 // Keep the previous container until its replacement owns the same workspace.
