@@ -12,7 +12,7 @@ import (
 
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/hansonyu183/zagent/internal/scheduler"
-	"github.com/hansonyu183/zagent/internal/toolkit"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -23,7 +23,7 @@ func (s *Service) Setup(ctx context.Context) error {
 	if s.Socket == "" || s.Image == "" {
 		return Invalid
 	}
-	_, err := s.DB.Exec(ctx, scheduler.Schema+toolkit.Schema+schema)
+	_, err := s.DB.Exec(ctx, scheduler.Schema+schema)
 	return err
 }
 
@@ -52,6 +52,9 @@ func (s *Service) Run(ctx context.Context, action string, q Request) (any, error
 		return nil, Conflict
 	}
 	defer conn.Exec(context.Background(), "SELECT pg_advisory_unlock(hashtext('zagent-recovery'))")
+	if action == "before" && q.Reason == "handover" {
+		action = "handover"
+	}
 	switch action {
 	case "list":
 		return s.Targets[q.Target].list(ctx)
@@ -64,11 +67,10 @@ func (s *Service) Run(ctx context.Context, action string, q Request) (any, error
 		}
 		return s.backup(ctx, action, q.Agent)
 	case "before":
-		if q.Reason == "handover" {
-			if q.Agent == "" {
-				return nil, Invalid
-			}
-			return s.backup(ctx, "handover", q.Agent)
+		switch q.Reason {
+		case "framework", "upgrade", "rebuild", "restore", "destroy":
+		default:
+			return nil, Invalid
 		}
 		if s.Before[q.Reason] {
 			return s.backup(ctx, "manual", q.Agent)
@@ -180,11 +182,12 @@ func (s *Service) release(ctx context.Context, action, agent string) (any, error
 	if action == "archive" && phase != "pending" && phase != "failed" || action == "destroy" && phase != "" && phase != "restored" {
 		return nil, Conflict
 	}
-	e, err := s.inspect(ctx, agent)
-	if err != nil {
-		return nil, err
+	e, code := sandbox.EnvironmentOf(ctx, s.Socket, agent)
+	if code != 200 && !(code == 404 && action == "archive") {
+		return nil, Conflict
 	}
-	if e.State.Running {
+	var err error
+	if e.Running {
 		if action == "destroy" {
 			return nil, Conflict
 		}
@@ -204,11 +207,13 @@ func (s *Service) release(ctx context.Context, action, agent string) (any, error
 		}
 	}
 	id, code := sandbox.OwnedID(ctx, s.Socket, agent)
-	if code != 200 || id != e.ID {
+	if code != 200 && code != 404 || id != e.ID {
 		return nil, Conflict
 	}
-	if err = s.docker(ctx, "rm", "-v", id).Run(); err != nil {
-		return nil, err
+	if id != "" {
+		if err = s.docker(ctx, "rm", "-v", id).Run(); err != nil {
+			return nil, err
+		}
 	}
 	if phase != "" {
 		_, err = s.DB.Exec(ctx, "UPDATE sandbox_holds SET phase='archived' WHERE agent=$1 AND phase=$2", agent, phase)
@@ -247,7 +252,7 @@ func (s *Service) restoreAgent(ctx context.Context, q Request) error {
 			return Conflict
 		}
 		e := m.Agents[q.Agent]
-		id, err := sandbox.Recreate(ctx, s.Socket, s.Image, q.Agent, e.HostConfig.NanoCPUs, e.HostConfig.Memory, e.Config.Labels)
+		id, err := sandbox.Recreate(ctx, s.Socket, s.Image, q.Agent, e)
 		if err != nil {
 			return err
 		}

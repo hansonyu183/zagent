@@ -17,7 +17,7 @@ func (s *Service) dump(ctx context.Context, dir string) error {
 	rows, err := s.DB.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname='public'
  AND tablename NOT IN ('gov_agents','gov_usage','gov_limits','gov_alerts','management_operations',
  'sandbox_events','sandbox_schedule','scheduler_agents','scheduler_plans','scheduler_batches','scheduler_host',
- 'tool_library','tool_history','recovery_log')`)
+ 'tool_library','tool_history','recovery_log','sandbox_holds','recovery_identities','recovery_plans','recovery_batches')`)
 	if err != nil {
 		return err
 	}
@@ -32,10 +32,12 @@ func (s *Service) dump(ctx context.Context, dir string) error {
 	return exec.CommandContext(ctx, "pg_dump", args...).Run()
 }
 
+var restoreName = regexp.MustCompile(`^za_restore_[a-z0-9_]{1,40}$`)
+
 // Recover is an offline maintenance operation. Neither source database nor
 // existing destination paths are accepted as restore targets.
 func (s *Service) Recover(ctx context.Context, target int, id, dir, db string) error {
-	if target < 0 || target >= len(s.Targets) || !regexp.MustCompile(`^za_restore_[a-z0-9_]{1,40}$`).MatchString(db) || !filepath.IsAbs(dir) {
+	if target < 0 || target >= len(s.Targets) || !restoreName.MatchString(db) || !filepath.IsAbs(dir) {
 		return Invalid
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -58,16 +60,20 @@ func (s *Service) Recover(ctx context.Context, target int, id, dir, db string) e
 		return err
 	}
 	defer os.Remove(sql)
-	cmd := exec.CommandContext(ctx, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-1", "-d", db, "-c", "DROP SCHEMA public", "-f", sql, "-f", "-")
+	cmd := exec.CommandContext(ctx, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-1", "-v", "snapshot="+id, "-d", db, "-c", "DROP SCHEMA public", "-f", sql, "-f", "-")
 	cmd.Stdin = strings.NewReader(`
  SET search_path=public;
- UPDATE gov_agents SET enabled=false,ledger=NULL,operator=NULL,owner_id=NULL,department='';
+ INSERT INTO recovery_source VALUES (:'snapshot');
+ INSERT INTO recovery_identities SELECT :'snapshot',id,to_jsonb(a),NULL FROM gov_agents a;
+ INSERT INTO recovery_plans SELECT :'snapshot',agent,plan,to_jsonb(p),NULL FROM scheduler_plans p;
+ INSERT INTO recovery_batches SELECT :'snapshot',agent,plan,id,to_jsonb(b) FROM scheduler_batches b;
+ DELETE FROM scheduler_batches;
+ DELETE FROM scheduler_plans;
+ UPDATE gov_agents SET enabled=false,ledger=NULL,operator=NULL,department='quarantined';
  UPDATE sandbox_schedule SET active=false,resident=false;
- UPDATE scheduler_plans SET cancelled=true,next_at=NULL;
- UPDATE scheduler_batches SET state='cancelled',expires=NULL WHERE state NOT IN ('done','denied','failed','cancelled');
  UPDATE tool_library SET installs='{}';
- DELETE FROM sandbox_holds;
- INSERT INTO sandbox_holds(agent,phase) SELECT id,'restored' FROM gov_agents;
+ DELETE FROM sandbox_holds WHERE phase<>'deleted';
+ INSERT INTO sandbox_holds(agent,phase) SELECT id,'quarantined' FROM gov_agents;
  `)
 	return cmd.Run()
 }

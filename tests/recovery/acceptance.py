@@ -52,7 +52,7 @@ def run(root, restored, processes, owned):
     config = root / "backup.json"
     config.write_text(json.dumps(dict(targets=repos, assets=str(assets), schedule=None)))
     os.environ.update(ZAGENT_PASSWORD=password, ZAGENT_PORT="18852", ZAGENT_BACKUP_CONFIG=str(config))
-    command("go", "build", "-o", str(root) + "/", "./cmd/zagent", "./cmd/zagent-recovery", "./cmd/zagentctl")
+    command("go", "build", "-o", str(root) + "/", "./cmd/zagent", "./cmd/zagent-recovery", "./cmd/zagentctl", "./cmd/zagent-scheduler")
     processes.append(subprocess.Popen([root / "zagent"]))
     wait(lambda: processes[0].poll() is None and http("/status", want=401) is None)
     token = http("/sessions", {"operator": "admin", "password": password})["token"]
@@ -69,7 +69,7 @@ def run(root, restored, processes, owned):
     govern("create", kind="user", id="owner")
     govern("create", kind="dedicated", id="alpha", owner="owner", department="sales")
     govern("activate", agent="alpha", enabled=True)
-    govern("template", name="work", rules={"tool:files": "allow"})
+    govern("template", name="work", rules={"tool:files": "allow", "tool:scheduler": "allow"})
     govern("assign", scope="agent:alpha", template="work")
     govern("check", agent="alpha", resource="operation:files:call")
     box("", {"cpus": 1, "memoryMiB": 128}, 201)
@@ -95,6 +95,16 @@ def run(root, restored, processes, owned):
     INSERT INTO scheduler_batches(agent,plan,occurrence,scheduled,available,state)
      VALUES ('alpha','test','one',now(),now(),'waiting'),('alpha','test','two',now(),now(),'done');
     INSERT INTO gov_keys(id,provider,account,sealed) VALUES ('key','test','test','never-archive');""")
+    sql("""INSERT INTO scheduler_plans(agent,plan,task,resource,priority,trigger_kind,next_at,period_seconds)
+         VALUES ('alpha','keep','keep','','1','time',now(),300),
+                ('alpha','blocked','blocked','operation:files:call',1,'time',now(),300);
+        INSERT INTO scheduler_batches(agent,plan,occurrence,scheduled,available,state,attempt,operation_ref,progress)
+         VALUES ('alpha','keep','a',now(),now(),'queued',0,'','pending'),
+                ('alpha','keep','b',now(),now(),'waiting',1,'','waiting'),
+                ('alpha','keep','c',now(),now(),'running',1,'ref1','sent'),
+                ('alpha','keep','d',now(),now(),'done',1,'ref2','done'),
+                ('alpha','keep','e',now(),now(),'running',1,'ref3','later completed'),
+                ('alpha','keep','f',now(),now(),'verify',1,'ref4','unknown')""")
     http("/recovery/manual", {}, want=401)
     first = backup("weekly")
     assert len(first) == 2
@@ -122,12 +132,15 @@ def run(root, restored, processes, owned):
             pack.chmod(0o400)
 
     flip_packs()
-    govern("template", name="work", rules={"tool:files": "deny"})
-    sql("UPDATE scheduler_plans SET cancelled=true,next_at=NULL; UPDATE scheduler_batches SET state='cancelled' WHERE state='waiting'")
+    govern("template", name="work", rules={"tool:files": "deny", "tool:scheduler": "allow"})
+    sql("UPDATE scheduler_plans SET cancelled=true,next_at=NULL WHERE plan='test'; UPDATE scheduler_batches SET state='cancelled' WHERE plan='test' AND state='waiting'; UPDATE scheduler_batches SET state='done' WHERE operation_ref='ref3' ")
     govern("activate", agent="alpha", enabled=False)
     wait(lambda: sql("SELECT phase FROM sandbox_holds WHERE agent='alpha'") == "failed")
     assert sql("SELECT enabled FROM gov_agents WHERE id='alpha'") == "f"
-    assert backup("status", agent="alpha") == "failed"
+    status = subprocess.check_output([root / "zagentctl", "recovery", "status"], text=True,
+                                     input=password + '\n{"agent":"alpha"}\n',
+                                     env=dict(os.environ, ZAGENT_OPERATOR="admin"))
+    assert json.loads(status)["data"] == "failed"
     assert docker("inspect", "-f", "{{.State.Status}}", cid) == "exited"
     docker("cp", cid + ":/workspace/report", root / "original")
     assert (root / "original").read_text().strip() == "work"
@@ -150,7 +163,7 @@ def run(root, restored, processes, owned):
     test "$(cat report)" = work; test "$(cat memory/note)" = durable
     tools/busybox grep history conversations/thread
     for f in token session browser/cookies tmp/file; do test ! -e "$f"; done""")
-    assert sql("SELECT state FROM scheduler_batches ORDER BY id") == "cancelled\ndone"
+    assert sql("SELECT state FROM scheduler_batches WHERE plan='test' ORDER BY id") == "cancelled\ndone"
     print("paused historical restore, current denial and task outcomes preserved", flush=True)
     dest = root / "recovered"
     command(root / "zagent-recovery", "-snapshot", snap, "-db", restored, "-dir", dest)
@@ -163,12 +176,65 @@ def run(root, restored, processes, owned):
         assert {"token", "session", "tmp/file", "browser/cookies"}.isdisjoint(t.getnames())
     assert sql("SELECT enabled FROM gov_agents WHERE id='alpha'", restored) == "f"
     assert sql("SELECT count(*) FROM scheduler_plans WHERE NOT cancelled OR next_at IS NOT NULL", restored) == "0"
-    assert sql("SELECT state FROM scheduler_batches ORDER BY id", restored) == "cancelled\ndone"
+    assert sql("SELECT count(*) FROM scheduler_batches", restored) == "0"
+    assert sql("SELECT original->>'state' FROM recovery_batches ORDER BY id", restored).splitlines() == [
+        "waiting", "done", "queued", "waiting", "running", "done", "running", "verify"]
+    assert sql("SELECT original->>'operation_ref' FROM recovery_batches WHERE id=5", restored) == "ref1"
     assert sql("SELECT releases->>'1',installs FROM tool_library WHERE name='files'", restored) == "synthetic|{}"
     for table in ("gov_keys", "gov_assignments", "oit_bindings"):
         assert sql("SELECT count(*) FROM " + table, restored) == "0"
     assert sql("SELECT count(*) FROM management_operations", restored) != "0"
     print("fresh database and directory quarantine verified on same machine", flush=True)
+
+    def reconcile(plan="", ok=True):
+        args = [root / "zagent-recovery", "-snapshot", snap, "-db", restored,
+                "-current", os.environ["PGDATABASE"], "-agent", "alpha", "-plan", plan]
+        result = subprocess.run(args, capture_output=True)
+        assert (result.returncode == 0) == ok, (plan, result.stderr)
+
+    # No scheduler on either database. Renew authority via the normal admin API.
+    other = dict(os.environ, PGDATABASE=restored, ZAGENT_PORT="18853")
+    del other["ZAGENT_SOCKET"], other["ZAGENT_BACKUP_CONFIG"]
+    processes.append(subprocess.Popen([root / "zagent"], env=other))
+    api = partial(request, port=18853)
+    wait(lambda: api("/status", want=401) is None)
+    admin = api("/sessions", {"operator": "admin", "password": password})["token"]
+    activate = {"agent": "alpha", "enabled": True}
+    api("/governance/activate", activate, admin, 409)
+    reconcile("keep", False)
+    reconcile()
+    api("/governance/activate", activate, admin)
+    assert sql("select count(*) from scheduler_plans", restored) == "0"
+    reconcile("keep", False)
+    api("/governance/template", {"name": "reviewed", "rules": {"tool:scheduler": "allow",
+                                                               "tool:files": "allow"}}, admin)
+    api("/governance/assign", {"scope": "agent:alpha", "template": "reviewed"}, admin)
+    reconcile("test", False)
+    reconcile("blocked", False)
+    reconcile("keep")
+    reconcile("keep", False)
+    assert sql("select plan from scheduler_plans", restored) == "keep"
+    assert sql("select id,state,attempt,operation_ref from scheduler_batches order by id", restored).splitlines() == [
+        "3|queued|1|", "4|waiting|2|", "5|verify|2|ref1", "8|verify|2|ref4"]
+    assert sql("select count(*) from recovery_batches", restored) == "8"
+
+    def queue(**q):
+        raw = subprocess.check_output([root / "zagent-scheduler", "-control", "alpha"],
+                                      input=json.dumps(q), text=True, env=other)
+        return json.loads(raw)
+
+    assert queue(action="resume", id=4, attempt=1)["code"] == 409
+    for batch, ref in ((5, "ref1"), (8, "ref4")):
+        check = queue(action="claim")["data"]
+        assert (check["ID"], check["State"], check["Reference"]) == (batch, "checking", ref)
+        assert queue(action="submit", id=batch, attempt=check["Attempt"], reference=ref)["code"] != 200
+        assert queue(action="unresolved", id=batch, attempt=check["Attempt"], evidence="pending")["code"] == 200
+    work = queue(action="claim")["data"]
+    assert (work["ID"], work["State"]) == (3, "running")
+    assert queue(action="done", id=3, attempt=work["Attempt"])["code"] == 200
+    assert queue(action="claim") == {"code": 200}
+    assert sql("select state from scheduler_batches where id=4", restored) == "waiting"
+    print("quarantine, reauthorization, waiting, verify, cancellation and no replay OK", flush=True)
     govern("activate", agent="alpha", enabled=False)
     wait(lambda: sql("SELECT phase FROM sandbox_holds WHERE agent='alpha'") == "archived")
     backup("restore", agent="alpha", snapshot=snap)
@@ -176,7 +242,7 @@ def run(root, restored, processes, owned):
     backup("destroy", agent="alpha")
     assert sql("SELECT count(*) FROM gov_agents WHERE id='alpha'") == "1"
     impact = backup("impact", agent="alpha")
-    assert impact["Batches"] == 2
+    assert impact["Batches"] == 8
     backup("delete", 409, agent="alpha", confirm="wrong")
     backup("delete", agent="alpha", confirm=impact["Confirm"])
     assert sql("SELECT count(*) FROM gov_agents WHERE id='alpha'") == "0"

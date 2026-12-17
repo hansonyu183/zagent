@@ -15,6 +15,7 @@ import (
 
 	"github.com/hansonyu183/zagent/internal/recovery"
 	"github.com/hansonyu183/zagent/internal/sandbox"
+	"github.com/hansonyu183/zagent/internal/toolkit"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -46,10 +47,14 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
 			return err
 		}
 		mux.HandleFunc("/sandboxes/", s.protected(s.sandboxes(socket, image)))
-		if path := os.Getenv("ZAGENT_TOOL_DIRECTORY"); path != "" {
-			if err := s.tools(mux, socket, image, path); err != nil {
+		path := os.Getenv("ZAGENT_TOOL_DIRECTORY")
+		if path != "" || os.Getenv("ZAGENT_BACKUP_CONFIG") != "" {
+			if _, err := db.Exec(context.Background(), toolkit.Schema); err != nil {
 				return err
 			}
+		}
+		if path != "" {
+			s.tools(mux, socket, image, path)
 		}
 	}
 	if err := s.governance(mux); err != nil {

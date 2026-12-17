@@ -32,7 +32,7 @@
 
 ## 管理与恢复
 
-[OpenAPI](../contracts/recovery.yaml) 对应 `zagentctl recovery ACTION`。标准输入首行为管理员密码，第二行为 JSON。失联先查操作编号和状态，勿盲目重试。
+[OpenAPI](../contracts/recovery.yaml) 对应 `zagentctl recovery ACTION`。本机管理员设置 ZAGENT_OPERATOR=admin，使用 [管理服务](management.md) 的登录规则。标准输入首行为管理员密码，第二行为 JSON。失联先查操作编号和状态，勿盲目重试。
 
 | 动作 | 输入和行为 |
 | --- | --- |
@@ -52,13 +52,25 @@
 go run ./cmd/zagent-recovery -target 0 -snapshot "$SNAPSHOT" -dir "$NEW_DIR" -db za_restore_trial
 ```
 
-在同一事务导入和隔离。平台库仅导出已核定的持久表数据，其他表只保留结构。历史治理授权、OIT 绑定、平台密钥和旧审批不导入。停用所有 Agent，清空旧组织映射和工具安装绑定，关闭常驻与计划，未完批次取消，已完成记录保留。历史文件和单体 history.json 仅供受控核查。恢复出的 platform.dump 不得直接导入在线库。
+在同一事务导入和隔离。平台库仅导出已核定的持久表数据，其他表只保留结构。历史治理授权、OIT 绑定、平台密钥和旧审批不导入。停用所有 Agent，清空旧组织映射和工具安装绑定，关闭常驻。原计划和所有批次原样存入 recovery_plans 与 recovery_batches，清空调度器的在线表。保持独立 Agent 类型并隔离身份。历史删除标记禁止编号复用。历史文件和单体 history.json 仅供受控核查。恢复出的 platform.dump 不得直接导入在线库。
+
+### 逐项解除隔离
+
+恢复库使用原始快照 ID 作为核对依据。必须先隔离旧执行端，确保任务不会双跑。另备一份同一 PostgreSQL 实例上的权威当前状态库，使用只读事务核对，不能拿旧快照自证当前授权。缺少可信当前状态时继续隔离，不执行以下命令。恢复操作由受信宿主管理员完成。
+
+```sh
+go run ./cmd/zagent-recovery -db za_restore_trial -snapshot "$SNAPSHOT" -current "$CURRENT_DB" -agent alpha
+# 通过管理接口恢复工作区，核对当前绑定，重新授予权限并明确启用后，再逐计划执行
+go run ./cmd/zagent-recovery -db za_restore_trial -snapshot "$SNAPSHOT" -current "$CURRENT_DB" -agent alpha -plan watch
+```
+
+第一步要求当前对象启用、原归属和身份一致，涉及 OIT 时还要求当前主绑定有效。按当前部门恢复，之后重新关联和绑定。负责人、操作员或账套变化时保持隔离。启用本身不会派发任务。第二步逐计划检查身份、双方调度和资源许可，拒绝已取消、缺少、变更和重复放行的计划。核对期间冻结两端管理变更，避免基线漂移。只恢复历史与当前都存在且未结束的批次，使用当前计划游标。原批次号不变，增加领取轮次，旧回复失效。待批保持等待，结果未知优先走 [#47 的核实流程](scheduler.md)，无法确认继续搁置。已转出计划必须在权威库标记取消或移除。未纳入此快照的新任务另行核对。
 
 逐项核对工具版本、审计、任务结果与 assets。核对镜像来源和摘要后可用 docker image load 导入独立引擎，重新配置 ZAGENT_IMAGE 和密钥。先按当前权威目录重建身份、负责人及组织关系，复核撤权、旧审批与已转出任务，再按 Agent 从目标仓库 restore。原工具按现行权限重新部署。禁止将原始配置、旧凭证或旧权限直接投入服务。PostgreSQL 与各工作区按顺序采集，整机一致性演练需先停止业务写入，核对在途结果。
 
 ## #29 自动化验收
 
-仅在独占空闲引擎和空白测试 PG 集群，使用合成数据、随机测试口令、私有 TMPDIR 和空闲端口 18852。用 [A1](sandbox.md) 的 Alpine minirootfs 导入测试镜像。
+仅在独占空闲引擎和空白测试 PG 集群，使用合成数据、随机测试口令、私有 TMPDIR 和空闲端口 18852、18853。用 [A1](sandbox.md) 的 Alpine minirootfs 导入测试镜像。
 
 ```sh
 docker -H "unix://$ZAGENT_SOCKET" import --change 'CMD ["sleep","infinity"]' "$ROOTFS" za52:alpine
@@ -66,6 +78,6 @@ ZAGENT_RESTIC_TEST=1 go test -count=1 -race ./internal/recovery
 ZAGENT_IMAGE=za52:alpine python3 -B tests/recovery/acceptance.py
 ```
 
-2026-12-17 在 macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2、Alpine 3.22.2、restic 0.20.0 验证。两套独立本地仓库，错钥失败，全量后增量新增数据减少。回填 45 天前的测试快照，清理过期日备，保留手动和永久归档。破坏第二仓库数据包后独立读取原容器文件、停用标记与唤醒拒绝。修复后校验通过才释放。历史恢复后治理复核返回 403，登录态与临时文件未恢复。独立 SQL 核对新库、历史任务和工具库，核对销毁、影响预览与二次确认。
+2026-12-17 在 macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2、Alpine 3.22.2、restic 0.20.0 验证。两套独立本地仓库，错钥失败，全量后增量新增数据减少。回填 45 天前的测试快照，清理过期日备，保留手动和永久归档。破坏第二仓库数据包后独立读取原容器文件、停用标记与唤醒拒绝。修复后校验通过才释放。历史恢复后治理复核返回 403，登录态与临时文件未恢复。独立 SQL 核对新库、历史任务和工具库。八个原批次全部留在历史区，启用后在线队列仍为空。选定计划核权后仅放回一个排队、一个待批及两个待核实批次。另核对销毁、影响预览与二次确认。
 
 同机新库、目录与容器演练不覆盖真实新服务器、独立磁盘故障域、NAS、云存储、生产容量和恢复时限。未联验 OIT、跨人移交、真实审批、框架切换及业务系统撤权，合成待批和取消记录仅验证调度隔离。
