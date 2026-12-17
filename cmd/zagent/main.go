@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
+	"github.com/hansonyu183/zagent/internal/abgate"
 	"github.com/hansonyu183/zagent/internal/endpoint"
 	"github.com/hansonyu183/zagent/internal/management"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,5 +39,30 @@ func main() {
 	}
 
 	server := http.Server{Addr: endpoint.Address(), Handler: mux, ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
-	log.Fatal(server.ListenAndServe())
+	path := os.Getenv("ZAGENT_PRESENCE_SOCKET")
+	if path == "" {
+		log.Fatal(server.ListenAndServe())
+	}
+	httpListener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	private, err := abgate.Listen(path)
+	if err != nil {
+		log.Fatal("private presence socket unavailable")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	failed := make(chan error, 2)
+	go func() { failed <- management.ServePresence(ctx, private, db) }()
+	go func() { failed <- server.Serve(httpListener) }()
+	select {
+	case <-ctx.Done():
+	case err = <-failed:
+	}
+	private.Close()
+	server.Close()
+	if err != nil {
+		log.Fatal(err)
+	}
 }
