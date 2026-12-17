@@ -106,6 +106,9 @@ func (c acceptanceClient) call(path string, body *bytes.Buffer, out any) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-OIT-Ledger", c.ledger)
 	req.Header.Set("X-OIT-Client", "service")
+	if path == "_agent/revoke" {
+		req.Header.Set("X-OIT-Agent-Key", CallerKey)
+	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -146,4 +149,16 @@ func ReceiptAmount(t *testing.T, ledger string, db *pgxpool.Pool) string {
 		t.Fatal("API and ledger disagree")
 	}
 	return stored
+}
+
+// RevokeAtIssuer leaves the platform's cached binding untouched.
+func RevokeAtIssuer(t *testing.T, ledger, agent, operator string) {
+	var body bytes.Buffer
+	must(t, json.NewEncoder(&body).Encode(map[string]string{"agent": agent, "operator": operator}))
+	c := acceptanceClient{t: t, ledger: ledger}
+	var reply struct{ State string }
+	c.call("_agent/revoke", &body, &reply)
+	if reply.State != "revoked" {
+		t.Fatal("issuer revoke failed")
+	}
 }

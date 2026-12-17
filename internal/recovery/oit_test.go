@@ -76,8 +76,9 @@ func TestOITRecovery(t *testing.T) {
 	execSQL(src, sandbox.Schema+governance.Schema+toolkit.Schema+scheduler.Schema+schema)
 	before := directory(src)
 	valid := oit.Binding{Agent: "buyer", Identity: oit.Identity{Ledger: "west", Operator: "worker"}}
+	former := oit.Binding{Agent: "former", Identity: oit.Identity{Ledger: "east", Operator: "worker"}}
 	stopped := map[oit.Binding]oit.StopReason{
-		{Agent: "former", Identity: oit.Identity{Ledger: "east", Operator: "worker"}}:   oit.Revoked,
+		former: oit.Revoked,
 		{Agent: "paused", Identity: oit.Identity{Ledger: "east", Operator: "manager"}}:  oit.Disabled,
 		{Agent: "removed", Identity: oit.Identity{Ledger: "west", Operator: "manager"}}: oit.Unbound,
 	}
@@ -109,15 +110,26 @@ func TestOITRecovery(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(dir, "platform.dump"))
 	check(err)
 	snapshot := fmt.Sprintf("%x", sha256.Sum256(data))
+	// A live grant cannot stand in for current business access.
+	east := pool(name + "_east")
+	execSQL(east, "UPDATE isolated.mup_role_priv SET actions='' WHERE priv_obj_id='v_ab'")
+	active, err := before.Identities.GrantStatus(ctx, former)
+	check(err)
+	denied, err := before.Identities.Receipts(ctx, oit.Request{Agent: former.Agent}, "AB-1")
+	if active != "active" || !errors.Is(err, oit.ErrDenied) || len(denied) != 0 {
+		t.Fatal("active grant bypassed withdrawn AB permission")
+	}
+	t.Log("active grant, AB read denied by current business permission")
 	for b, reason := range stopped {
 		check(before.Identities.Stop(ctx, b, reason))
 	}
+	restore := func(target string) *pgxpool.Pool {
+		check(restoreDatabase(ctx, snapshot, dir, target))
+		t.Cleanup(func() { execSQL(src, "DROP DATABASE "+pgx.Identifier{target}.Sanitize()) })
+		return pool(target)
+	}
 	target := "za_restore_" + name
-	check(restoreDatabase(ctx, snapshot, dir, target))
-	defer func() { execSQL(src, "DROP DATABASE "+pgx.Identifier{target}.Sanitize()) }()
-	dst, err := pgxpool.New(ctx, "dbname="+target)
-	check(err)
-	defer dst.Close()
+	dst := restore(target)
 	expect(dst, `SELECT NOT EXISTS(SELECT FROM oit_bindings) AND NOT EXISTS(SELECT FROM gov_assignments)
  AND NOT EXISTS(SELECT FROM gov_agents WHERE enabled OR ledger IS NOT NULL)
  AND (SELECT count(*) FROM recovery_batches WHERE original->>'state'='queued')=4`)
@@ -140,14 +152,17 @@ func TestOITRecovery(t *testing.T) {
 		}
 		t.Log(reason, "issuer revoked, identity, activation and plan refused")
 	}
-	check(reconcile(valid.Agent, ""))
-	check(pgx.BeginFunc(ctx, dst, func(tx pgx.Tx) error {
-		_, err := after.Associate(ctx, tx, governance.Association{Agent: valid.Agent, Ledger: valid.Ledger, Operator: valid.Operator})
-		return err
-	}))
-	if activate(dst, after, valid.Agent) != governance.Forbidden {
-		t.Fatal("reservation enabled without binding")
+	associate := func(db *pgxpool.Pool, d governance.Directory) {
+		check(pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+			_, err := d.Associate(ctx, tx, governance.Association{Agent: valid.Agent, Ledger: valid.Ledger, Operator: valid.Operator})
+			return err
+		}))
+		if activate(db, d, valid.Agent) != governance.Forbidden {
+			t.Fatal("reservation enabled without binding")
+		}
 	}
+	check(reconcile(valid.Agent, ""))
+	associate(dst, after)
 	bind(after, valid)
 	check(activate(dst, after, valid.Agent))
 	if reconcile(valid.Agent, "receipt") != Conflict {
@@ -181,4 +196,47 @@ func TestOITRecovery(t *testing.T) {
 	expect(dst, "SELECT count(*)=3 FROM sandbox_holds WHERE phase='quarantined'")
 	expect(grants, "SELECT count(*) FILTER(WHERE revoked_at IS NOT NULL)=3 AND count(*) FILTER(WHERE revoked_at IS NULL AND agent='buyer')=1 FROM oit_agent.binding")
 	t.Log("activation and policy alone released nothing; west API, ledger and tool agree; one reconciled original batch claimed")
+
+	oittest.RevokeAtIssuer(t, valid.Ledger, valid.Agent, valid.Operator)
+	state, err := before.Identities.GrantStatus(ctx, valid)
+	check(err)
+	if state != "revoked" {
+		t.Fatal("issuer still active")
+	}
+	expect(grants, "SELECT revoked_at IS NOT NULL FROM oit_agent.binding WHERE agent='buyer'")
+	for _, db := range []*pgxpool.Pool{src, dst} {
+		expect(db, "SELECT state='active' AND sealed IS NOT NULL FROM oit_bindings WHERE agent='buyer'")
+	}
+	for _, d := range []governance.Directory{before, after} {
+		rows, err := d.Identities.Receipts(ctx, oit.Request{Agent: valid.Agent}, "AB-1")
+		if !errors.Is(err, oit.ErrOffline) || len(rows) != 0 {
+			t.Fatal("revoked offline credential returned data")
+		}
+	}
+	t.Log("issuer revoked, current and restored local bindings active, both sealed grants rejected")
+
+	stale := target + "_stale"
+	second := restore(stale)
+	online := directory(second)
+	check(Reconcile(ctx, stale, name, snapshot, valid.Agent, ""))
+	associate(second, online)
+	c := oittest.LoginAs(t, valid.Ledger, valid.Operator)
+	check(online.Identities.Connect(ctx, valid, c.Token))
+	check(activate(second, online, valid.Agent))
+	execSQL(second, policy)
+	expect(second, "SELECT state='active' AND sealed IS NULL FROM oit_bindings WHERE agent='buyer'")
+	rows, err = online.Identities.Receipts(ctx, oit.Request{Agent: valid.Agent}, "AB-1")
+	if !errors.Is(err, oit.ErrOffline) || len(rows) != 0 {
+		t.Fatal("online-only binding authorized offline read")
+	}
+	t.Log("identity accepted, online-only binding active, offline read refused")
+	// The trusted tool reconciles the revoked grant before the operator
+	// freezes the authority database. Recovery itself has no issuer keys.
+	check(before.Identities.Stop(ctx, valid, oit.Revoked))
+	if Reconcile(ctx, stale, name, snapshot, valid.Agent, "receipt") != Conflict {
+		t.Fatal("released after issuer reconciliation")
+	}
+	expect(second, `SELECT released_at IS NULL AND NOT EXISTS(SELECT FROM scheduler_batches)
+ FROM recovery_plans WHERE agent='buyer' AND plan='receipt'`)
+	t.Log("after trusted Stop, plan refused and batch remains isolated")
 }
