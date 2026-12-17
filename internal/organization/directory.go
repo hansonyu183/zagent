@@ -134,14 +134,28 @@ func (r roster) permits(from, to string) bool {
 // CheckDispatch checks only a new edge (including a new subtask). It grants
 // no business permissions and must not be rerun to invalidate existing work.
 func (d *Directory) CheckDispatch(ctx context.Context, from, to string) error {
+	return checkDispatch(ctx, d.db, from, to)
+}
+
+// CheckDispatchIn binds the same relationship check to the trusted host's
+// registration transaction. The shared snapshot lock lasts through commit.
+func CheckDispatchIn(tx pgx.Tx) func(context.Context, string, string) error {
+	return func(ctx context.Context, from, to string) error {
+		return checkDispatch(ctx, tx, from, to)
+	}
+}
+
+func checkDispatch(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, from, to string) error {
 	var people roster
 	var parent, child string
-	err := d.db.QueryRow(ctx, available+`SELECT s.people,a.operator,b.operator FROM org_snapshots s
+	err := db.QueryRow(ctx, available+`SELECT s.people,a.operator,b.operator FROM org_snapshots s
  JOIN oit_bindings a ON a.ledger=s.ledger AND a.agent=$1 AND a.is_primary AND a.state='active'
  JOIN oit_bindings b ON b.ledger=s.ledger AND b.agent=$2 AND b.is_primary AND b.state='active'
  JOIN org_available ga ON ga.id=a.agent
  JOIN org_available gb ON gb.id=b.agent
- WHERE s.problem='' AND s.checked_at>now()-$3::interval`, from, to, interval).Scan(&people, &parent, &child)
+ WHERE s.problem='' AND s.checked_at>clock_timestamp()-$3::interval FOR SHARE OF s`, from, to, interval).Scan(&people, &parent, &child)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !people.permits(parent, child) {
 		return oit.ErrDenied
 	}
