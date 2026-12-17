@@ -290,8 +290,25 @@ B 的临时集成检出可用 `tests/management/employee.sh <验收命令及参�
 
 此处 confirm 是工具对账响应，决定状态以原记录为准。该路径仅验证受信宿主对合成 AB 的一次只读披露，未接真实员工界面或正式决定传输，也未执行单据写入。
 
+### #46 Freehand 及扩展的 AB 按号读取
+
+按 [Freehand 按号调用](oit-tools.md#freehand-按号调用) 准备独占空引擎、za43:freehand 镜像、ZA43_SOCKET 和专用回环 PostgreSQL，设置 PGHOST=127.0.0.1、PGPORT、PGUSER、PGPASSWORD，确保 39434 空闲。在仓库根目录运行 `python3 -B -m tests.management.freehand_ab`。
+
+[D 夹具](../tests/management/freehand_ab.py)固定 oit-go ea08acb，通过临时 Go overlay 复用 TestFreehandAB 的真实绑定、授权、独立 API 和 SQL 基线、角色撤权及清理。使用 `oit_wait` 构建的 `oit-tools -freehand buyer`，同一断网容器中每轮开启新会话。Freehand 0.1.5 的原生 bash、普通脚本、pre_bash Hook 和 stdio MCP 各自调用镜像内的工具客户端，回环模型只给出命令并回显结果。脚本、Hook 和 MCP 另试自报 confirmationId，均为 400/invalid。
+
+[验收进程](../tests/management/testdata/ab_steps_test.go)调用 SaveTemplate 保存操作策略，独立连接只读核对执行记录与确认记录。四条路径分别核对完整回包和退出码。
+
+| 阶段 | 四条路径的实测结果 |
+|---|---|
+| 已获权的 west/worker，平台允许 | 200/ok，仅 AB-1，金额 22.50 与员工 API 及账套 SQL 一致，无等待 |
+| 同一操作改为确认 | 503/confirm，无业务数据或执行键。四次独立请求各有一条关联的 waiting，未决定、未消费 |
+| 平台禁止 | 403/denied，无业务数据，仍只有四条等待 |
+| 撤销 OIT 角色 v_ab 读权 | 独立员工 API 返回 403，SQL 核对角色动作已清空。恢复合成模板原有允许策略后仍为 403/denied，等待无消费 |
+
+**未接通的消费路径**：[Freehand 入口](../cmd/oit-tools/main.go)调用 `dispatch(ctx, line, nil)`，可登记等待，未向受信宿主交接原执行键。[消费](../cmd/oit-tools/management_wait.go)要求宿主持有该键。需 B 在受信侧关联原调用、执行键和结果回送，D 按原确认记录处理决定。沙箱不能提供键或确认 ID，也不能按参数查库选取请求。上节的签发、停机和一次消费证据来自独立宿主入口，未证明 Freehand 收到批准后的结果。
+
 ### #46 整单剩余验收
 
 - 按 #16 验证正式客户端与渠道传输。管理停机热态直达、跨进程重试和回读仅覆盖隔离纯文本，未覆盖 Agent 崩溃或业务结果恢复。
-- 从实际 Agent、脚本及扩展逐步核对允许、确认、禁止及撤权。确认回执不可替代业务提交回执。
+- 补齐受信宿主交接后，验证 Freehand 原调用只收到一次获准的结果。确认回执不可替代业务提交回执。
 - #40 仍开放。与 A2、A3、B4、C3 联验两类 Agent、多用户隔离、业务 1–3、Web 与 CLI 的权限及审计一致性、会话与记忆恢复，纳入 #29 自动化验收后再判定隔离试用。
