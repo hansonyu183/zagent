@@ -26,12 +26,13 @@ func (s Queue) ResumeTransfer(ctx context.Context, recipient string, t Transfer,
 		if _, err := tx.Exec(ctx, "INSERT INTO scheduler_agents(agent) VALUES($1) ON CONFLICT DO NOTHING", recipient); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, "SELECT 1 FROM scheduler_agents WHERE agent=$1 FOR UPDATE", recipient).Scan(nil); err != nil {
+		// Serialize source plan cancellation with admission on the recipient.
+		if _, err := tx.Exec(ctx, "SELECT agent FROM scheduler_agents WHERE agent IN ($1,$2) ORDER BY agent FOR UPDATE", t.Agent, recipient); err != nil {
 			return err
 		}
 		err := tx.QueryRow(ctx, `SELECT 1 FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
  WHERE (b.agent,b.plan,b.occurrence,b.id,b.attempt,b.collaboration_id) = ($1,$2,$3,$4,$5,$6)
- AND p.resource=$7 AND b.state='waiting' FOR UPDATE OF b`, t.Agent, t.Plan, t.Occurrence, t.BatchID, t.Attempt, t.TaskID, Permission).Scan(nil)
+ AND p.resource=$7 AND p.time_target IS NULL FOR UPDATE OF b`, t.Agent, t.Plan, t.Occurrence, t.BatchID, t.Attempt, t.TaskID, Permission).Scan(nil)
 		if err == pgx.ErrNoRows {
 			return conflict
 		}
@@ -67,7 +68,7 @@ func receiver(ctx context.Context, tx pgx.Tx, agent string) error {
 
 // After release accepted_attempt disappears. Pin the actual execution to
 // this transfer, including when a later handover returns to the same person.
-func checkExecution(ctx context.Context, tx pgx.Tx, agent, plan, occurrence, id string) error {
+func checkExecution(ctx context.Context, tx pgx.Tx, agent, _, _, id string) error {
 	var moved bool
 	err := tx.QueryRow(ctx, `SELECT b.executor IS NOT NULL FROM collaboration_current_tasks t
  JOIN scheduler_batches b ON b.id=t.batch_id AND b.collaboration_id=t.id

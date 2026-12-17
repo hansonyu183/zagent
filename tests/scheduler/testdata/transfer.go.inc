@@ -34,6 +34,8 @@ if release() == nil {
 	t.Fatal("repeated release")
 }
 send(q.From, resume, 409)
+send(q.From, scheduler.Request{Action: "cancel", ID: prior.ID}, 409)
+send(q.From, scheduler.Request{Action: "cancel", Plan: ref.Plan}, 409)
 send(q.From, scheduler.Request{Action: "signal", Kind: "event", Plan: ref.Plan, Event: ref.Occurrence}, 409)
 claim := scheduler.Request{Action: "claim"}
 if send(q.From, claim, 200) != nil {
@@ -57,4 +59,16 @@ if release() == nil || send(q.To, claim, 200) != nil {
 }
 check(db.QueryRow(ctx, `SELECT 1 FROM scheduler_batches WHERE id=$1 AND executor=$2 AND execution_transfer=$3
  AND collaboration_id=$4 AND state='done' AND attempt=$5`, b.ID, q.To, next.ID, key.TaskID, b.Attempt).Scan(nil))
+// A second real waiting batch already has evidence. Leave it untouched.
+other := q
+other.Tasks = tasks[1:]
+check(db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&other.ID))
+call(transfer, "transfer", admin, other, 200)
+call(s.confirmTransfer, "accept", recipient, acceptance{Transfer: other.ID, Task: tasks[1]}, 403)
+key.TransferID, key.TaskID, key.Occurrence = other.ID, tasks[1], refs[1].Occurrence
+check(db.QueryRow(ctx, "SELECT id,attempt FROM scheduler_batches WHERE collaboration_id=$1 AND evidence=$2", key.TaskID, evidence).Scan(&key.BatchID, &key.Attempt))
+if !errors.Is(release(), governance.Forbidden) {
+	t.Fatal("existing result released")
+}
+check(db.QueryRow(ctx, "SELECT 1 FROM scheduler_batches WHERE id=$1 AND state='waiting' AND executor IS NULL AND evidence=$2", key.BatchID, evidence).Scan(nil))
 t.Log("transferred batch completed once", b.ID, b.Attempt)
