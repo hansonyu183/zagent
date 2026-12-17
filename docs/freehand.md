@@ -142,6 +142,8 @@ docker image rm za40:load
 
 2026-12-17，在[仓库镜像](../adapters/freehand/Dockerfile)内核对 freehand-ai 0.1.5、Python 3.12.16、Linux arm64。**当前发行包未提供可验证的原生插件加载或子代理委派入口。** 两项的工具撤权、审计、模型限制和身份继承均未验，#40 保持开放。此结论只适用于该版本。以下路径相对于镜像内的 `freehand/` 包目录。
 
+**上游复核（2026-12-17）**：PyPI `freehand-ai` 最新发行仍为 0.1.5（2026-12-09 发布），0.1.5 之后上游 microsoft/FreeHand main 分支截至 f0e2395（2026-12-16）的提交均为修复、界面与安全加固，未新增插件加载或子代理委派入口。main 分支 `src/freehand/runtime/agent.py` 仍为 `VERSION = "0.1.5"` 且 `tool_specs` 仅注册 `bash`；`src/freehand/acp.py` 的 `dispatch` 仅接受 `initialize`、`session/new`、`session/load`、`session/prompt`、`session/cancel`，其余方法返回 -32601；`CHANGELOG.md` 的 `[Unreleased]` 为空。结论适用范围由「0.1.5 发行包」扩展为「0.1.5 及上游 main 截至 2026-12-17 的状态」，维持受限场景标注，待上游提供入口后复验。
+
 | 核查点 | 实测与源码依据 |
 |---|---|
 | 插件发现与加载 | 发行包仅注册 `freehand.cli:main`。CLI、内置斜杠命令、用户配置和 46 个 Python 文件中均未找到原生插件注册或加载接口。`usercommands.available` 发现内置命令、命令文件和 Skill。`hooks.EVENTS` 列出四个生命周期事件。MCP 有独立入口。以上均不算原生插件。 |
