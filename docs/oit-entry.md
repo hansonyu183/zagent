@@ -179,3 +179,11 @@ psql -XAtc 'SELECT request_key,state,decided_at IS NULL,consumed_at IS NULL FROM
 B 在首次调用前持久化原执行键及恢复材料。用原 `Confirmations{DB: pool, Current: current}`，首次调用 `Wait(ctx, key)`，管理停机期间仍可登记。恢复或登记结果未知时调用 `Reconcile(ctx, key)`，重新核验现权与摘要，只读原记录，不补建。每次连接只发送不含业务内容的短执行键（JSON 编码含换行不超过 4096 字节），管理进程按键独立查询，宿主比较两端读数，确认 ID 和状态一致才返回回执。失败保留原键待核，不能换键重投。两者均不授权披露。不要把对账接为 Ready，员工意图证明与消费仍未接通。
 
 在专用本机 PostgreSQL 上执行 `tests/oit/identity.sh reconcile`（oit-go 回环 39468，管理 HTTP 动态端口）。[独立宿主测试](../internal/management/reconcile_test.go)使用真实 Receipts、本人 API 和账套 SQL，保持工具进程运行，停管理、登记、重启管理并按原键对账。工具跨重启的原请求恢复由 B 另验。
+
+### #46 员工明确选择的内部验签
+
+按 [oit-go #245 固定契约](https://github.com/hansonyu183/oit-go/blob/29df54019e8692fb668f0454d8875a0deccf6f7d/docs/employee-confirmation.md)，D 包内调用 `store.decide(ctx, id, proof)`。独立传入原确认 ID，受信配置 `ZAGENT_CONFIRM_PUBLIC_KEY` 只接受该环境专用的 Ed25519 公钥（32 字节，无填充 base64url）。缺失或无效时拒绝。私钥、员工口令和会话留在 OIT，禁止用样本公钥部署。实际分发、轮换及停用待双方协调。
+
+[验签](../internal/management/confirmation_proof.go)先核对原编码签名，再核对受众、用途、原 ID、本人选择和最长 60 秒时效。锁定 waiting 后按原执行键用受信 Current 复核来源现权，重查启用的本人绑定、确认策略、处理人与原摘要，并在决定前复核过期时间。签名不替代绑定或授权。首次有效决定生效。未新增路由，等待和对账接口不接收证明。
+
+将上述固定版本的 `internal/confirmation/testdata/confirmation-v1.json` 路径设为 OIT_CONFIRM_VECTOR，运行 `go test -race -count=1 -run '^TestConfirmationVector$' ./internal/management`。向量只在测试中按样本时钟验签。前述数据库和 AB 验收改用临时测试密钥签发合成选择，额外核对签发后解绑或来源撤权不产生决定。尚无受信员工交互、跨进程证明递交或真实业务消费联验。

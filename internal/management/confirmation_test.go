@@ -44,22 +44,6 @@ func TestOperationConfirmation(t *testing.T) {
 	defer stop()
 	store := Confirmations{DB: db, Ready: live.Err,
 		Current: func(context.Context, string) (OperationEvidence, error) { return current, nil },
-		verify: func(_ context.Context, id, proof string) (oit.Identity, string, error) {
-			switch proof {
-			case id + "/yes":
-				return actor, "approved", nil
-			case id + "/no":
-				return actor, "rejected", nil
-			case id + "/unclear":
-				return actor, "resume", nil
-			case id + "/other":
-				return oit.Identity{Ledger: "trial", Operator: "other"}, "approved", nil
-			case id + "/peer":
-				return oit.Identity{Ledger: "peer", Operator: "worker"}, "approved", nil
-			default:
-				return oit.Identity{}, "", governance.Forbidden
-			}
-		},
 	}
 	if phase == "prepare" {
 		sql(`INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES('alice','test','trial','worker',true);
@@ -106,24 +90,35 @@ INSERT INTO gov_assignments VALUES('agent:alice','trial');`)
 		}
 	}
 	consume := func() error { return store.Consume(ctx, id, "request-1") }
-	approve := func() error { return store.decide(ctx, id, id+"/yes") }
+	sign := testChoices(t)
+	yes := sign(id, actor, "approved")
+	approve := func() error { return store.decide(ctx, id, yes) }
 	current.Operation = "operation:files:list"
 	_, err = store.Wait(ctx, "allowed")
 	denied(err)
 	current = original
 	denied(consume())
-	for _, proof := range []string{"", "worker", "replyTo", id + "/unclear", id + "/other", id + "/peer"} {
+	for _, proof := range []string{"", "worker", "replyTo", sign(id, actor, "resume"),
+		sign(id, oit.Identity{Ledger: "trial", Operator: "other"}, "approved"),
+		sign(id, oit.Identity{Ledger: "peer", Operator: "worker"}, "approved")} {
 		denied(store.decide(ctx, id, proof))
 	}
-	missing := store
-	missing.verify = nil
-	denied(missing.decide(ctx, id, id+"/yes"))
+	t.Run("unconfigured", func(t *testing.T) {
+		t.Setenv("ZAGENT_CONFIRM_PUBLIC_KEY", "")
+		if !errors.Is(approve(), governance.Forbidden) {
+			t.Fatal("missing trust key")
+		}
+	})
+	sql("UPDATE oit_bindings SET state='unbound' WHERE ledger='trial'")
+	denied(approve())
+	sql("UPDATE oit_bindings SET state='active' WHERE ledger='trial'")
 	current.Baseline = sum("changed-before-decision")
 	denied(approve())
 	current = original
 	once(approve)
-	denied(store.decide(ctx, id, id+"/no"))
+	denied(store.decide(ctx, id, sign(id, actor, "rejected")))
 	denied(store.Consume(ctx, id, "request-2"))
+	missing := store
 	missing.Current = nil
 	denied(missing.Consume(ctx, id, "request-1"))
 	blocked := store
@@ -153,14 +148,14 @@ INSERT INTO gov_assignments VALUES('agent:alice','trial');`)
 
 	refused, err := store.Wait(ctx, "request-2")
 	check(err)
-	denied(store.decide(ctx, refused.ID, id+"/yes"))
-	check(store.decide(ctx, refused.ID, refused.ID+"/no"))
-	denied(store.decide(ctx, refused.ID, refused.ID+"/yes"))
+	denied(store.decide(ctx, refused.ID, yes))
+	check(store.decide(ctx, refused.ID, sign(refused.ID, actor, "rejected")))
+	denied(store.decide(ctx, refused.ID, sign(refused.ID, actor, "approved")))
 	denied(store.Consume(ctx, refused.ID, "request-2"))
 
 	revoked, err := store.Wait(ctx, "request-3")
 	check(err)
-	check(store.decide(ctx, revoked.ID, revoked.ID+"/yes"))
+	check(store.decide(ctx, revoked.ID, sign(revoked.ID, actor, "approved")))
 	sql(`UPDATE gov_agents SET enabled=false WHERE id='alice'`)
 	denied(store.Consume(ctx, revoked.ID, "request-3"))
 	sql(`UPDATE gov_agents SET enabled=true WHERE id='alice'`)

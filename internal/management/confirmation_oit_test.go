@@ -51,24 +51,26 @@ func TestABConfirmation(t *testing.T) {
 		// evidence for this read only, never a version for a business write.
 		return OperationEvidence{Binding: b, Operation: "operation:oit:sup.v_ab.by-number", Target: number, Parameters: number, Baseline: projection}, nil
 	}}
+	sign := testChoices(t)
 	approve := func(key string) string {
 		t.Helper()
 		r, err := store.Wait(ctx, key)
 		check(err)
-		// Synthetic explicit decision only. No login is treated as intent.
-		store.verify = func(_ context.Context, id, proof string) (oit.Identity, string, error) {
-			if id != r.ID || proof != "fixture-approval" {
-				return oit.Identity{}, "", oit.ErrDenied
-			}
-			return oit.Identity{Ledger: requests[key], Operator: "worker"}, "approved", nil
-		}
-		check(store.decide(ctx, r.ID, "fixture-approval"))
+		proof := sign(r.ID, oit.Identity{Ledger: requests[key], Operator: "worker"}, "approved")
+		check(store.decide(ctx, r.ID, proof))
 		return r.ID
 	}
 	revoked := approve("revoked")
 	control := approve("control")
 	hidden := approve("hidden")
+	requests["pending"] = "east"
+	pending, err := store.Wait(ctx, "pending")
+	check(err)
+	proof := sign(pending.ID, oit.Identity{Ledger: "east", Operator: "worker"}, "approved")
 	tool.Restrict("east")
+	if err := store.decide(ctx, pending.ID, proof); !errors.Is(err, oit.ErrDenied) {
+		t.Fatal("decision after revocation", err)
+	}
 	if err := store.Consume(ctx, revoked, "revoked"); !errors.Is(err, oit.ErrDenied) {
 		t.Fatal("role revocation", err)
 	}
@@ -81,6 +83,7 @@ func TestABConfirmation(t *testing.T) {
 	observer, err := pgx.Connect(ctx, "dbname="+name)
 	check(err)
 	defer observer.Close(ctx)
+	check(observer.QueryRow(ctx, `SELECT 1 FROM management_confirmations WHERE id=$1 AND state='waiting' AND decided_at IS NULL AND consumed_at IS NULL`, pending.ID).Scan(nil))
 	for key, id := range map[string]string{"revoked": revoked, "control": control, "hidden": hidden} {
 		var state string
 		var consumed bool

@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
@@ -41,8 +43,6 @@ type Confirmations struct {
 	// Resolve the original operation by its stable, unique execution key.
 	// The source must check current permissions and return a fresh revision.
 	Current func(ctx context.Context, request string) (OperationEvidence, error)
-	// Verify current employee eligibility, audience, intent and proof for this ID.
-	verify func(ctx context.Context, id, proof string) (oit.Identity, string, error)
 }
 
 // Confirmation is a receipt. No state authorizes disclosure.
@@ -124,7 +124,8 @@ func (s Confirmations) receipt(ctx context.Context, request string, register boo
 }
 
 func (s Confirmations) decide(ctx context.Context, id, proof string) error {
-	if s.verify == nil || proof == "" {
+	decision, err := verifyChoice(os.Getenv("ZAGENT_CONFIRM_PUBLIC_KEY"), id, proof, time.Now().Unix())
+	if err != nil || s.DB == nil {
 		return governance.Forbidden
 	}
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
@@ -137,21 +138,15 @@ func (s Confirmations) decide(ctx context.Context, id, proof string) error {
 		if err != nil {
 			return err
 		}
-		actor, choice, err := s.verify(ctx, id, proof)
-		if err != nil {
-			return err
-		}
-		if choice != "approved" && choice != "rejected" {
-			return governance.Forbidden
-		}
 		handler, digest, err := s.scope(ctx, tx, request)
 		if err != nil {
 			return err
 		}
-		if actor != handler || !bytes.Equal(digest, saved) {
+		// Waiting for the row lock and rechecking the source can outlast the proof.
+		if decision.Identity != handler || !bytes.Equal(digest, saved) || time.Now().Unix() >= decision.Expires {
 			return governance.Forbidden
 		}
-		_, err = tx.Exec(ctx, `UPDATE management_confirmations SET state=$2,decided_at=clock_timestamp() WHERE id=$1`, id, choice)
+		_, err = tx.Exec(ctx, `UPDATE management_confirmations SET state=$2,decided_at=clock_timestamp() WHERE id=$1`, id, decision.Choice)
 		return err
 	})
 }
