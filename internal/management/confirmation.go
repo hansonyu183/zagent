@@ -176,6 +176,10 @@ func (s Confirmations) Consume(ctx context.Context, id, request string) error {
 		if !bytes.Equal(digest, saved) {
 			return governance.Conflict
 		}
+		// The manager may have stopped while waiting for locks or the source.
+		if err = s.Ready(); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `UPDATE management_confirmations SET state='consumed',consumed_at=clock_timestamp() WHERE id=$1`, id)
 		return err
 	})

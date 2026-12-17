@@ -161,8 +161,8 @@ PGHOST=127.0.0.1 PGPORT=5499 tests/oit/identity.sh confirmation
 
 - B 按次构造 `management.Confirmations{DB: pool, Current: current, Ready: ready}`。`Current(ctx, request)` 按原执行键重核来源身份与可见范围，返回 `management.OperationEvidence` 或错误。各阶段使用一致的摘要口径，同一请求跨重启可核对。AB 测试的临时摘要密钥仅用于该轮验收。
 - `Wait(ctx, request)` 返回 `(management.Confirmation, error)`。管理不可用时，若数据库及现权复核仍可用，可登记或回读。任何状态都不能直接披露。决定方法和处理人证明核验留在 D 包内。
-- `Consume(ctx, id, request)` 在事务前和提交成功后检查 `Ready() error`。仅当返回 nil 且披露时管理仍可用，B 才能返回本次 Consume 内 Current 核验的同一份数据。不得使用 Wait 留存的结果或再查另一份数据。缺少可信可用性信号、拒绝、提交未知等任何错误均丢弃结果。提交后管理不可用时记录可能已消费，只能按原键对账，不能补发。
-- Ready 必须来自受信管理生命周期。数据库连通或请求未取消不能证明管理可用。#69 独立进程的可信信号和真实员工明确意图证明仍缺，未接通工具执行。
+- `Consume(ctx, id, request)` 在事务前、来源复核后写入前和提交成功后检查 `Ready() error`。仅当返回 nil 且披露时管理仍可用，B 才能返回本次 Consume 内 Current 核验的同一份数据。不得使用 Wait 留存的结果或再查另一份数据。缺少可信可用性信号、拒绝、提交未知等任何错误均丢弃结果。提交后管理不可用时记录可能已消费，只能按原键对账，不能补发。
+- Ready 必须来自受信管理生命周期。数据库连通或请求未取消不能证明管理可用。独立进程使用下文的 WatchManager，真实员工操作与 B 的结果披露仍待联验。
 
 [独立包测试](../internal/management/confirmation_host_test.go)使用专用空库、合成摘要及进程内生命周期，未创建批准。2026-12-17 在 PostgreSQL 18.4 上验证缺少 Ready、仍在等待、生命周期结束时消费均失败，同键可回读，摘要变化冲突。独立 SQL 只见一条 waiting，决定和消费时间均为空。未注入提交丢回执或验证真实跨进程停机。
 
@@ -176,7 +176,7 @@ psql -XAtc 'SELECT request_key,state,decided_at IS NULL,consumed_at IS NULL FROM
 
 #69 的受信宿主与 zagent 使用同一平台库及受信系统账号，在受信父目录下为该实例准备独占 0700 目录。两端设置同一个绝对路径 `ZAGENT_CONFIRM_SOCKET`，独立于恢复 AB 套接字。管理进程启动后持有私有监听，正常退出关闭。强杀残留路径须先由宿主确认无人使用再清理。未配置时不启用。不得将路径、连接或凭证交给沙箱。
 
-B 在首次调用前持久化原执行键及恢复材料。用原 `Confirmations{DB: pool, Current: current}`，首次调用 `Wait(ctx, key)`，管理停机期间仍可登记。恢复或登记结果未知时调用 `Reconcile(ctx, key)`，重新核验现权与摘要，只读原记录，不补建。每次连接只发送不含业务内容的短执行键（JSON 编码含换行不超过 4096 字节），管理进程按键独立查询，宿主比较两端读数，确认 ID 和状态一致才返回回执。失败保留原键待核，不能换键重投。两者均不授权披露。不要把对账接为 Ready，员工意图证明与消费仍未接通。
+B 在首次调用前持久化原执行键及恢复材料。用原 `Confirmations{DB: pool, Current: current}`，首次调用 `Wait(ctx, key)`，管理停机期间仍可登记。恢复或登记结果未知时调用 `Reconcile(ctx, key)`，重新核验现权与摘要，只读原记录，不补建。每次对账连接只发送不含业务内容的短执行键（JSON 编码含换行不超过 4096 字节），管理进程按键独立查询，宿主比较两端读数，确认 ID 和状态一致才返回回执。失败保留原键待核，不能换键重投。两者均不授权披露。不要把对账接为 Ready。
 
 在专用本机 PostgreSQL 上执行 `tests/oit/identity.sh reconcile`（oit-go 回环 39468，管理 HTTP 动态端口）。[独立宿主测试](../internal/management/reconcile_test.go)使用真实 Receipts、本人 API 和账套 SQL，保持工具进程运行，停管理、登记、重启管理并按原键对账。工具跨重启的原请求恢复由 B 另验。
 
@@ -187,3 +187,21 @@ B 在首次调用前持久化原执行键及恢复材料。用原 `Confirmations
 [验签](../internal/management/confirmation_proof.go)先核对原编码签名，再核对受众、用途、原 ID、本人选择和最长 60 秒时效。锁定 waiting 后按原执行键用受信 Current 复核来源现权，重查启用的本人绑定、确认策略、处理人与原摘要，并在决定前复核过期时间。签名不替代绑定或授权。首次有效决定生效。未新增路由，等待和对账接口不接收证明。
 
 将上述固定版本的 `internal/confirmation/testdata/confirmation-v1.json` 路径设为 OIT_CONFIRM_VECTOR，运行 `go test -race -count=1 -run '^TestConfirmationVector$' ./internal/management`。向量只在测试中按样本时钟验签。前述数据库和 AB 验收改用临时测试密钥签发合成选择，额外核对签发后解绑或来源撤权不产生决定。尚无受信员工交互、跨进程证明递交或真实业务消费联验。
+
+### #46 消费期间的管理实例核验
+
+受信宿主在每次消费尝试开始时，使用上述专用套接字新建 [ManagerWatch](../internal/management/watch.go)。同一尝试串行使用，禁止复用到另一请求。以下调用只展示检查顺序，失败时调用方必须丢弃当次结果并按原键对账。
+
+```go
+watch, err := management.WatchManager(ctx)
+if err != nil { return err }
+defer watch.Close()
+host.Ready = watch.Ready
+if err := host.Consume(ctx, id, key); err != nil { return err }
+// 在 B 披露同一次 Current 暂存的只读投影前紧邻执行
+if err := watch.Ready(); err != nil { return err }
+```
+
+每次检查在同一已连接的 Unix 流上发送新的 32 字节随机挑战。信任来自专用宿主目录、账号和进程持有的连接。管理生命周期结束时关闭连接，旧连接无法转到重启后的监听者。检查失败即废弃，不重连。挑战不传业务信息，不证明批准。每次成功只能证明对端在该检查时响应，无法把进程存活、数据库提交和最终披露做成一次原子操作。
+
+`tests/oit/identity.sh reconcile` 还使用临时 Ed25519 测试密钥在 D 验收代码内完成签名决定。管理停机、来源复核期间重启均未消费，新连接核对原记录后只成功一次。另一次在独立 SQL 可见消费提交后停止管理，Consume 返回错误，重启回读仍为 consumed。未执行真实员工操作或 B 的数据返回。

@@ -53,7 +53,7 @@ func main() {
 		defer receipts.Close()
 		defer server.Close()
 		failed := make(chan error, 2)
-		go func() { failed <- management.ServeReceipts(receipts, db) }()
+		go func() { failed <- management.ServeReceipts(ctx, receipts, db) }()
 		go func() { failed <- server.Serve(httpListener) }()
 		select {
 		case <-ctx.Done():

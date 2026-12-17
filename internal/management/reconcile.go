@@ -1,6 +1,7 @@
 package management
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,20 +26,9 @@ func (s Confirmations) Reconcile(ctx context.Context, request string) (Confirmat
 	if err != nil {
 		return Confirmation{}, err
 	}
-	path := os.Getenv("ZAGENT_CONFIRM_SOCKET")
-	// abgate.Listen enforces the private host directory on the server.
-	// On the client require the actual socket node of the trusted OS account,
-	// not a symlink or another user's listener.
-	node, err := os.Lstat(path)
-	if err != nil {
-		return Confirmation{}, err
-	}
-	if !filepath.IsAbs(path) || node.Mode()&os.ModeSocket == 0 || node.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return Confirmation{}, errors.New("expected trusted confirmation socket")
-	}
 	ctx, cancel := context.WithTimeout(ctx, reconcileTimeout)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	conn, err := dialManager(ctx)
 	if err != nil {
 		return Confirmation{}, err
 	}
@@ -63,9 +53,24 @@ func (s Confirmations) Reconcile(ctx context.Context, request string) (Confirmat
 	return local, nil
 }
 
-// ServeReceipts runs inside zagent on a dedicated private host listener.
-// Only the opaque execution key crosses the socket. Never accept a decision.
-func ServeReceipts(l net.Listener, db *pgxpool.Pool) error {
+func dialManager(ctx context.Context) (net.Conn, error) {
+	path := os.Getenv("ZAGENT_CONFIRM_SOCKET")
+	// abgate.Listen enforces the private host directory on the server.
+	// On the client require the actual socket node of the trusted OS account,
+	// not a symlink or another user's listener.
+	node, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(path) || node.Mode()&os.ModeSocket == 0 || node.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return nil, errors.New("expected trusted confirmation socket")
+	}
+	return (&net.Dialer{Timeout: reconcileTimeout}).DialContext(ctx, "unix", path)
+}
+
+// ServeReceipts handles read-only reconciliation and lifecycle checks on
+// zagent's private listener. Neither operation accepts employee decisions.
+func ServeReceipts(lifetime context.Context, l net.Listener, db *pgxpool.Pool) error {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -73,11 +78,24 @@ func ServeReceipts(l net.Listener, db *pgxpool.Pool) error {
 		}
 		go func() {
 			defer conn.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), reconcileTimeout)
+			stop := context.AfterFunc(lifetime, func() { conn.Close() })
+			defer stop()
+			if conn.SetDeadline(time.Now().Add(reconcileTimeout)) != nil {
+				return
+			}
+			reader := bufio.NewReader(conn)
+			prefix, err := reader.Peek(1)
+			if err != nil {
+				return
+			}
+			if prefix[0] == watchFrame {
+				serveWatch(conn, reader)
+				return
+			}
+			ctx, cancel := context.WithTimeout(lifetime, reconcileTimeout)
 			defer cancel()
-			deadline, _ := ctx.Deadline()
 			var key string
-			if conn.SetDeadline(deadline) != nil || json.NewDecoder(io.LimitReader(conn, 4096)).Decode(&key) != nil {
+			if json.NewDecoder(io.LimitReader(reader, 4096)).Decode(&key) != nil {
 				return
 			}
 			var receipt Confirmation
