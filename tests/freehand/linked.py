@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import secrets
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -22,7 +23,8 @@ from tests.freehand.acceptance import configure, docker, turn, upload
 from tests.freehand.quota import controls, governance, management
 from tests.tools.acceptance import http, verify_receipt
 
-OIT = "http://127.0.0.1:18737"
+OIT_ADDR = ("127.0.0.1", 18737)
+OIT = f"http://{OIT_ADDR[0]}:{OIT_ADDR[1]}"
 AGENTS = ("alice", "bot")
 
 
@@ -38,7 +40,7 @@ def sql(env, query):
     ).splitlines()
 
 
-def bind(stack, root, env, govern):
+def bind(stack, root, env, govern, *, bot_owner="alice"):
     source = Path(os.getenv("OIT_SRC", "../oit-go")).resolve()
     print("oit-go", subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip())
     subprocess.run(
@@ -65,7 +67,7 @@ def bind(stack, root, env, govern):
     config.write_text(
         json.dumps(
             {
-                "listen": "127.0.0.1:18737",
+                "listen": OIT.removeprefix("http://"),
                 "ledgers": [
                     {
                         "id": "trial",
@@ -77,6 +79,11 @@ def bind(stack, root, env, govern):
             }
         )
     )
+    # TestConnect requires this fixed port. Never reuse a concurrent fixture.
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(OIT_ADDR)
+        probe.listen()
     proc = start(stack, env, root / "oit", "-config", config)
     for _ in range(100):
         assert proc.poll() is None
@@ -100,7 +107,7 @@ def bind(stack, root, env, govern):
         )
         with urlopen(req) as res:
             proofs["ZA41_" + operator.upper()] = json.load(res)["token"]
-        extra = {} if agent == "alice" else {"owner": "alice", "department": "company"}
+        extra = {} if agent == "alice" else {"owner": bot_owner, "department": "company"}
         govern(
             "create",
             id=agent,
@@ -119,6 +126,7 @@ def bind(stack, root, env, govern):
     assert sql(
         env, "SELECT agent,operator,state FROM oit_bindings WHERE ledger='trial' ORDER BY agent"
     ) == ["alice|worker|active", "bot|manager|active"]
+    assert proc.poll() is None
     print("two bindings active", flush=True)
 
 

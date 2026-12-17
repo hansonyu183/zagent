@@ -64,7 +64,11 @@ func (m *manager) inspect(ctx context.Context, id string) (container, int) {
 	if !ValidAgentID(id) {
 		return c, 400
 	}
-	code := m.engine(ctx, "GET", "containers/zagent-"+id+"/json", nil, decode(&c))
+	ref := "zagent-" + id
+	if staged, ok := ctx.Value(stagedContainer{}).(stagedContainer); ok && staged.agent == id {
+		ref = staged.id
+	}
+	code := m.engine(ctx, "GET", "containers/"+ref+"/json", nil, decode(&c))
 	if code == 200 && c.Config.Labels[owner] != id {
 		return container{}, 409
 	}
@@ -218,6 +222,10 @@ func (m *manager) change(ctx context.Context, id string, c container, action str
 	return code
 }
 
+func validLimits(cpus, memoryMiB int64) bool {
+	return cpus >= 1 && cpus <= 128 && memoryMiB >= 16 && memoryMiB <= 1048576
+}
+
 func configuration(w http.ResponseWriter, r *http.Request) (resources, bool) {
 	var config map[string]int64
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
@@ -226,7 +234,7 @@ func configuration(w http.ResponseWriter, r *http.Request) (resources, bool) {
 	disk, present := config["diskMiB"]
 	delete(config, "diskMiB")
 	if err != nil || dec.Decode(new(any)) != io.EOF || len(config) != 2 || (present && disk < 16) ||
-		cpus < 1 || cpus > 128 || memory < 16 || memory > 1048576 {
+		!validLimits(cpus, memory) {
 		w.WriteHeader(400)
 		return resources{}, false
 	}
