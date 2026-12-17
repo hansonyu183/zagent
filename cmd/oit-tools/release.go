@@ -19,6 +19,10 @@ var consumer string
 // One serial stream per host. Cache the verified adapter contract only, never
 // the operator's catalog, token or authorization decision.
 type release struct {
+	Purchase []struct {
+		Tool      string
+		Resources []string
+	}
 	Reads                                                   []struct{ Tool, Module, Resource, Operation string }
 	Payables                                                struct{ Tool, Revision, Route string }
 	Revision, Version, Model, Module, Tool, Object, Voucher string

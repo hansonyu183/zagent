@@ -28,6 +28,9 @@ func TestContractSync(t *testing.T) {
 	if original.Payables.Tool != "" {
 		invalid = append(invalid, "ambiguous-payable", "wrong-init")
 	}
+	if len(original.Purchase) > 0 {
+		invalid = append(invalid, "missing-aa")
+	}
 	if len(original.Reads) > 0 {
 		invalid = append(invalid, "wrong-read")
 	}
