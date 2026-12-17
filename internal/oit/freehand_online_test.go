@@ -29,7 +29,7 @@ func TestFreehandOnline(t *testing.T) {
 	b := Binding{"buyer", Identity{"east", "manager"}}
 	must(t, s.Reserve(ctx, b, User, true))
 	model := browserModel(t)
-	first := browserLogin(t, model, b.Ledger, b.Operator)
+	first := oittest.BrowserLogin(t, model, b.Ledger, b.Operator)
 	token := first["data"].(map[string]any)["token"].(string)
 	must(t, s.Connect(ctx, b, token))
 	cmd, _ := toolCommand(t, db, nil)
@@ -75,7 +75,7 @@ func TestFreehandOnline(t *testing.T) {
 	}
 	sql("DELETE FROM mup_role_priv WHERE role_id='orders' AND priv_obj_id='order_read'")
 	turn("sup", source, args, 403)
-	if signIn(browserLogin(t, model, b.Ledger, b.Operator)).State != "ok" {
+	if signIn(oittest.BrowserLogin(t, model, b.Ledger, b.Operator)).State != "ok" {
 		t.Fatal("re-login")
 	}
 	after := turn("sup", "", nil, 200)
@@ -86,7 +86,7 @@ func TestFreehandOnline(t *testing.T) {
 	if !bytes.Contains(preview.Result, []byte("AB-20260102-001")) {
 		t.Fatal("preview")
 	}
-	if signIn(browserLogin(t, model, b.Ledger, "worker")).State != "denied" {
+	if signIn(oittest.BrowserLogin(t, model, b.Ledger, "worker")).State != "denied" {
 		t.Fatal("foreign operator accepted")
 	}
 	turn("sup", "", nil, 503)

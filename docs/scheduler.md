@@ -34,6 +34,22 @@ JSON
 - 沙箱客户端领取时，宿主随批次轮次记录 Docker 容器 ID 与启动时间。同一 Agent 的同一容器以更晚的启动时间再来领取，原 running 或 checking 轮次提前转 verify，仍按当前权限和名额领取核实。仅断连、容器 ID 改变或缺少启动证据时，保留原租约到期规则。
 - 领到 checking 只能核对原业务结果。带 evidence 报 verified 已完成、absent 已确认未发生且原执行已停止、unresolved 无法确认。只有 absent 会重新排队，按原进度重新规划。无法确认时保持 held，待受信方 recheck 后再查。任务客户端负责独立查证，平台保存证据引用，无法替外部系统证明业务结果。禁止把超时当作未发生。
 
+## 受信宿主登记事件任务（#48、#51）
+
+批次必须关联任务时，使用 [Queue.SignalTask](../internal/scheduler/plan.go)。普通 `Queue.Handle` 的 signal 会独立提交，只适用于无需同事务登记的信号。新入口只供已认证宿主直接调用，未增加 JSON 动作或网络路由。
+
+```go
+err := (scheduler.Queue{DB: db}).SignalTask(ctx, ref.Agent, ref.Plan, ref.Occurrence,
+    func(tx pgx.Tx) (string, error) {
+        task, err := collaboration.RegisterTask(ctx, tx, ref)
+        return task.ID, err
+    })
+```
+
+调度器持有目标 Agent 行锁，复用事件计划的去重与取消规则，核对调度和计划资源权限。回调使用传入事务，不能自行提交或回滚。跨人员子任务按[组织关系核验示例](organization.md#51-受信宿主的人员关系核验)向 RegisterChild 传入 `organization.CheckDispatchIn(tx)`，在同一事务锁定组织快照。回调返回错误或原批次没有绑定返回的 UUID 时整笔回滚。仅在方法成功返回后使用登记结果。提交结果不明时按原三元组核对，不能换事件重发。领取仍须核实当前权限。
+
+2026-12-17，Go 1.26.6、专用 PostgreSQL 18.4。按 [#52 隔离组合](recovery.md) 在含 #122 e293ccd 的临时树装入 task.go，复制 `tests/scheduler/testdata/signal_test.go` 到 internal/scheduler。在独立空库执行 `ZAGENT_QUEUE_TEST=1 go test -tags collaboration -race -count=1 -run '^TestSignalTask$' ./internal/scheduler`。登记拒绝后两表无残留。提交前独立连接核对领取阻塞及数据不可见，提交后两个领取请求仅一个获得原批次，重复事件不调用登记。另与 #72 bb37dda 的 TestPersonnelDispatch 组合，移除临时 export_test.go 和手写调度锁，回调保留组织快照锁。合成组织、隔离 oit-go 7c31386，直属和跨级登记通过，无关系和调岗后的原上级登记回滚。未接真实人员来源或生产派发。
+
 ## #29 自动验收
 
 仅在隔离 PostgreSQL 与空闲的专用 Docker 引擎运行。配置 PG 环境与 ZAGENT_SOCKET，确保 18838 空闲。ROOTFS 使用 [A1](sandbox.md) 的 Alpine minirootfs。数据库测试使用全新库。集成脚本自行建库、销毁测试库和容器。

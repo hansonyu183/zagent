@@ -181,3 +181,25 @@ func RevokeAtIssuer(t *testing.T, ledger, agent, operator string) {
 		t.Fatal("issuer revoke failed")
 	}
 }
+
+// The trusted sign-in adapter alone sees the browser envelope and response header.
+func BrowserLogin(t *testing.T, model, ledger, operator string) map[string]any {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"ledgerId": ledger, "identifier": operator, "password": "abc123"})
+	must(t, err)
+	req, err := http.NewRequest("POST", Server+"/api/v1/_session/signin", bytes.NewReader(body))
+	must(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-OIT-Ledger", ledger)
+	req.Header.Set("X-OIT-Model-Version", model)
+	res, err := http.DefaultClient.Do(req)
+	must(t, err)
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("browser login HTTP %d", res.StatusCode)
+	}
+	var envelope map[string]any
+	must(t, json.NewDecoder(res.Body).Decode(&envelope))
+	envelope["model"] = res.Header.Get("X-OIT-Model-Version")
+	return envelope
+}
