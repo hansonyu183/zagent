@@ -156,7 +156,7 @@ func (s Confirmations) decide(ctx context.Context, id, proof string) error {
 			return err
 		}
 		// Waiting for the row lock and rechecking the source can outlast the proof.
-		if decision.Identity != handler || !bytes.Equal(digest, saved) {
+		if decision.Ledger != handler.Ledger || decision.Operator != handler.Operator || !bytes.Equal(digest, saved) {
 			return governance.Forbidden
 		}
 		if _, err = logOperation(ctx, tx, session{operator: handler.Operator, ledger: handler.Ledger}, "confirmation/"+decision.Choice, 200, id); err != nil {

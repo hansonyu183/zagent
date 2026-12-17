@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${MYSQL_HOME:?path to MySQL 8.0 installation}"
 export PATH="$MYSQL_HOME/bin:$PATH"
-unset OIT_AGENT_DSN OIT_AGENT_KEY MYSQL_PWD MYSQL_HOST MYSQL_TCP_PORT
+unset OIT_DELEGATION_DSN OIT_DELEGATION_KEY MYSQL_PWD MYSQL_HOST MYSQL_TCP_PORT
 umask 077
 tmp=$(mktemp -d /tmp/oit-login.XXXXXXXX)
 cleanup() {
@@ -15,8 +15,8 @@ cleanup() {
 trap cleanup EXIT
 za=$(cd ../.. && pwd)
 OIT_SRC=$(cd "${OIT_SRC:-$za/../oit-go}" && pwd)
-export OIT_SRC GOWORK="$tmp/go.work"
-python3 tests/workspace.py "$tmp" "$OIT_SRC"
+export OIT_SRC GOWORK=off
+(cd "$OIT_SRC" && go build -o "$tmp/oit" ./cmd/oit)
 server=(mysqld --no-defaults --basedir="$MYSQL_HOME" --datadir="$tmp/db" --log-error="$tmp/log")
 "${server[@]}" --initialize-insecure
 "${server[@]}" --skip-networking --mysqlx=OFF --socket="$tmp/mysql.sock" --pid-file="$tmp/mysql.pid" --daemonize

@@ -12,12 +12,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
-	"github.com/hansonyu183/oit-go/cmd/oit/app"
-	"github.com/hansonyu183/oit-go/cmd/oit/httpapi"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
 	"golang.org/x/term"
 )
 
@@ -29,7 +30,15 @@ func main() {
 	socket := flag.String("decision", "", "private decision socket")
 	requests := flag.Int("requests-fd", -1, "trusted parent Unix stream")
 	current := flag.Int("current-fd", -1, "exclusive oit-tools -confirm-current Unix stream")
-	app.Main(func(ctx context.Context, d httpapi.Dependencies) error {
+	addr := flag.String("oit", "", "loopback OIT host:port")
+	flag.Parse()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	client, err := authority.New(*addr)
+	if err != nil || flag.NArg() != 0 {
+		os.Exit(2)
+	}
+	run := func(ctx context.Context, d authority.Client) error {
 		if *requests == *current || !filepath.IsAbs(*binary) || !filepath.IsAbs(*socket) || !term.IsTerminal(int(os.Stdin.Fd())) {
 			return unavailable
 		}
@@ -51,7 +60,10 @@ func main() {
 		defer stop()
 		host := adapter{binary: *binary, socket: *socket, key: key, tool: tool}
 		return host.serve(ctx, d, parent)
-	})
+	}
+	if run(ctx, client) != nil {
+		os.Exit(1)
+	}
 }
 
 func stream(fd int) (*net.UnixConn, error) {
@@ -120,7 +132,7 @@ func (a adapter) resume(q original) (receipt, error) {
 	return got, nil
 }
 
-func (a adapter) serve(ctx context.Context, d httpapi.Dependencies, parent *net.UnixConn) error {
+func (a adapter) serve(ctx context.Context, d authority.Client, parent *net.UnixConn) error {
 	in, out := json.NewDecoder(parent), json.NewEncoder(parent)
 	in.DisallowUnknownFields()
 	for {

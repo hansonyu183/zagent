@@ -59,19 +59,11 @@ func (s *Service) checkBrowser(ctx context.Context, p BrowserSession, csrf bool,
 	if err != nil || !owner.Bound || owner.Agent != p.Agent || owner.Kind != kind {
 		return ErrDenied
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint+"/api/v1/_session", nil)
+	actual, err := s.current(ctx, p.Ledger, Login{Token: p.Token, CSRFToken: p.CSRF})
 	if err != nil {
-		return ErrUnavailable
-	}
-	req.Header.Set("X-CSRF-Token", p.CSRF)
-	var actual struct {
-		Identity
-		CSRFVerified bool
-	}
-	if err := send(req, p.Ledger, p.Token, &actual); err != nil {
 		return err
 	}
-	if actual.Identity != p.Identity || (csrf && !actual.CSRFVerified) {
+	if actual != p.Identity {
 		return ErrDenied
 	}
 	return s.active(ctx, p.Agent, []string{p.Ledger})

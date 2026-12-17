@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run against a dedicated disposable local cluster. Combine #122 only in the archive.
 set -euo pipefail
-source "$(dirname "$0")/integration.bash" f47fd6ebbf638b10aff7b0d1ab69df1a20ae6dc7 7c31386c0200c1d895a436dac12e310b9c5b155e
+source "$(dirname "$0")/integration.bash" f47fd6ebbf638b10aff7b0d1ab69df1a20ae6dc7 505ba02552592f23a21960ee8c9caae500086947
 python3 - <<'PY'
 from pathlib import Path
 

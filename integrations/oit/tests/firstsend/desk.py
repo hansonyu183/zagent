@@ -28,7 +28,7 @@ def encode(raw):
 
 
 def submit(user, resume=False):
-    args = [root / "desk", "-employee", root / "employee", "-config", root / "ledger",
+    args = [root / "desk", "-employee", root / "employee", "-oit", address,
             "-employee-host", root / "host", "-record", record]
     master, slave = pty.openpty()
     transcript = bytearray()
@@ -72,16 +72,21 @@ def mapping():
         FROM oit_channel.first_send"""], text=True).strip().split("|")
 
 
-first = submit("worker")
-row = mapping()
-assert row[:5] == ["east", "worker", "business", "AB-1", "f"], row[:5]
-saved = record.read_bytes()
-assert json.loads(saved)["Input"]["ClientRequestID"] == row[5]
-assert not any(k in saved.lower() for k in (b"token", b"password", b"abc123"))
-other = submit("manager", True)
-assert "原记录不可用" in other and "核对收货" not in other
-again = submit("worker", True)
-assert record.read_bytes() == saved and mapping() == row
-for text in (first, again):
-    assert all(field in text for field in [*row[5:], "核对收货", "回执未确认"])
-print("Real desk and employee: AB reference, same IDs after restart, wrong employee blocked, no delivery.")
+with subprocess.Popen([root / "oit", "-config", root / "ledger"], stderr=subprocess.PIPE) as server:
+    try:
+        address = server.stderr.readline().decode().strip().split("OIT listening on ")[1]
+        first = submit("worker")
+        row = mapping()
+        assert row[:5] == ["east", "worker", "business", "AB-1", "f"], row[:5]
+        saved = record.read_bytes()
+        assert json.loads(saved)["Input"]["ClientRequestID"] == row[5]
+        assert not any(k in saved.lower() for k in (b"token", b"password", b"abc123"))
+        other = submit("manager", True)
+        assert "原记录不可用" in other and "核对收货" not in other
+        again = submit("worker", True)
+        assert record.read_bytes() == saved and mapping() == row
+        for text in (first, again):
+            assert all(field in text for field in [*row[5:], "核对收货", "回执未确认"])
+        print("Real desk and employee: AB reference, same IDs after restart, wrong employee blocked, no delivery.")
+    finally:
+        server.terminate()

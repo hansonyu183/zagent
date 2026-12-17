@@ -72,13 +72,12 @@ def exercise(stack):
     for s in (parent, requests, tool, current):
         stack.callback(s.close)
         s.settimeout(25)
-    console = process(stack, "oit-confirm", ["-config", root/"config", "-seed", root/"seed",
+    upstream = process(stack, "oit", ["-config", root/"config"], dict(PATH=env["PATH"]), stderr=subprocess.PIPE)
+    addr = upstream.stderr.readline().decode().strip().split("OIT listening on ")[1]
+    console = process(stack, "oit-confirm", ["-oit", addr, "-seed", root/"seed",
                       "-confirm", root/"zagent-confirm", "-decision", root/"decision",
                       "-requests-fd", str(requests.fileno()), "-current-fd", str(current.fileno())],
                       dict(PATH=env["PATH"]), stdin=slave, pass_fds=(requests.fileno(), current.fileno()), stderr=subprocess.PIPE)
-    line = console.stderr.readline().decode().strip()
-    assert "OIT listening on " in line, line
-    addr = line.split("OIT listening on ")[1]
     version = json.loads(Path("contracts/manifest.json").read_text())["browserModelVersion"]
     http = HTTPConnection(addr, timeout=5)
     http.request("POST", "/api/v1/_session/signin", json.dumps(dict(ledgerId="east", identifier="manager", password="abc123")),
@@ -89,7 +88,7 @@ def exercise(stack):
     login["Model"] = response.getheader("X-OIT-Model-Version")
     http.close()
     server = process(stack, "oit-tools", ["-confirm-current"], dict(settings, OIT_URL="http://"+addr,
-                     OIT_RELEASE_REPO=os.getcwd(), OIT_AGENT_KEY=secrets.token_hex(32),
+                     OIT_RELEASE_REPO=os.getcwd(), OIT_DELEGATION_KEY=secrets.token_hex(32),
                      ZAGENT_OIT_SEAL_KEY=secrets.token_hex(32)), stdin=tool, stdout=tool)
     wait_socket(server, "current")
     subprocess.run(sql, env=env, input="""

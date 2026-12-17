@@ -2,26 +2,22 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/hansonyu183/zagent/integrations/oit"
 	"github.com/hansonyu183/zagent/integrations/oit/firstsend"
+	"github.com/hansonyu183/zagent/internal/oit"
 	"golang.org/x/term"
 )
 
@@ -30,7 +26,7 @@ type record struct {
 	account
 	Input firstsend.Request
 }
-type session struct{ Token, CSRFToken string }
+type session = oit.Login
 
 var unavailable = errors.New("员工宿主未就绪")
 var denied = errors.New("无法验证在线本人")
@@ -38,7 +34,7 @@ var uncertain = errors.New("回执未确认，请用原记录恢复，勿新建�
 
 func main() {
 	binary := flag.String("employee", "", "absolute path to trusted employee binary")
-	config := flag.String("config", "", "ledger configuration")
+	config := flag.String("oit", "", "loopback OIT host:port")
 	host := flag.String("employee-host", "", "private employee settings")
 	path := flag.String("record", "", "private request file")
 	resume := flag.Bool("resume", false, "reuse a saved request")
@@ -84,33 +80,29 @@ func run(binary, config, host, path string, resume bool) error {
 	syscall.CloseOnExec(pair[0])
 	syscall.CloseOnExec(pair[1])
 	parent, child := os.NewFile(uintptr(pair[0]), "desk"), os.NewFile(uintptr(pair[1]), "employee")
-	cmd := exec.Command(binary, "-config", config, "-employee-host", host)
+	cmd := exec.Command(binary, "-oit", config, "-employee-host", host)
 	cmd.Stdin = child
-	logs, err := cmd.StderrPipe()
-	if err != nil || cmd.Start() != nil {
+	if cmd.Start() != nil {
 		child.Close()
 		parent.Close()
 		return unavailable
 	}
 	child.Close()
 	defer func() { parent.Close(); cmd.Wait() }()
-	line, err := bufio.NewReader(logs).ReadString('\n')
+	client, err := oit.NewEmployee(config)
 	if err != nil {
-		return unavailable
-	}
-	go io.Copy(io.Discard, logs)
-	_, address, ok := strings.Cut(strings.TrimSpace(line), "OIT listening on ")
-	addr, err := netip.ParseAddrPort(address)
-	if !ok || err != nil || !addr.Addr().IsLoopback() {
 		return unavailable
 	}
 	var r record
 	var auth session
 	err = interactive(func() error {
 		var e error
-		if auth, r.account, e = login(addr, ledger, operator, password); e != nil {
-			return e
+		var who oit.Identity
+		auth, who, e = client.Login(context.Background(), ledger, operator, password)
+		if e != nil {
+			return denied
 		}
+		r.account = account(who)
 		if resume {
 			if e = restore(path, &r); e != nil {
 				return e
@@ -184,44 +176,6 @@ func interactive(f func() error) error {
 }
 
 // No proxy, redirects, alternate origin or reconnection after the password prompt.
-func login(addr netip.AddrPort, ledger, operator, password string) (session, account, error) {
-	var s session
-	var who account
-	c, err := net.DialTimeout("tcp", addr.String(), 5*time.Second)
-	if err != nil {
-		return s, who, unavailable
-	}
-	defer c.Close()
-	reader := bufio.NewReader(c)
-	call := func(method, path string, body []byte, target any) bool {
-		req, err := http.NewRequest(method, "http://"+c.RemoteAddr().String()+"/api/v1/_session"+path, bytes.NewReader(body))
-		if err != nil {
-			return false
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-OIT-Client", "service")
-		req.Header.Set("X-OIT-Ledger", ledger)
-		if s.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+s.Token)
-			req.Header.Set("X-CSRF-Token", s.CSRFToken)
-		}
-		if c.SetDeadline(time.Now().Add(10*time.Second)) != nil || req.Write(c) != nil {
-			return false
-		}
-		resp, err := http.ReadResponse(reader, req)
-		if err != nil {
-			return false
-		}
-		defer resp.Body.Close()
-		return resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(target) == nil
-	}
-	body, _ := json.Marshal(map[string]string{"operator": operator, "password": password})
-	if !call("POST", "/signin", body, &s) || s.Token == "" || s.CSRFToken == "" || !call("GET", "", nil, &who) || who.Ledger != ledger || who.Operator == "" {
-		return s, who, denied
-	}
-	return s, who, nil
-}
-
 func compose(t *term.Terminal, ledger string) (firstsend.Request, error) {
 	q := firstsend.Request{ClientRequestID: rand.Text(), Entry: "business"}
 	var err error

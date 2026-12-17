@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 
-	"github.com/hansonyu183/oit-go/authority"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
 	"github.com/hansonyu183/zagent/integrations/oit/firstsend"
 )
 
@@ -24,6 +24,7 @@ func Prepare(h Authority, r *http.Request, db *sql.DB, input firstsend.Request) 
 	}
 	return firstsend.Prepare(r.Context(), db, actor, input, h)
 }
+
 func Sign(h Authority, r *http.Request, db *sql.DB, key ed25519.PrivateKey, purpose string, m firstsend.Message) (string, error) {
 	if db == nil {
 		return "", authority.ErrUnavailable

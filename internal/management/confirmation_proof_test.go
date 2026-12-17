@@ -36,12 +36,9 @@ func testChoices(t *testing.T) func(string, oit.Identity, string) string {
 	}
 }
 
-// Use the upstream fixture directly, without installing its key in management.
+// Use the independent fixture directly, without installing its key in management.
 func TestConfirmationVector(t *testing.T) {
-	path := os.Getenv("OIT_CONFIRM_VECTOR")
-	if path == "" {
-		t.Skip("see docs/management.md")
-	}
+	path := "../../integrations/oit/tests/confirmation-v1.json"
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

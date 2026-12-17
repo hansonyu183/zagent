@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/hansonyu183/oit-go/authority"
-	"github.com/hansonyu183/oit-go/cmd/oit/httpapi"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
+	"github.com/hansonyu183/zagent/internal/endpoint"
+	"github.com/hansonyu183/zagent/internal/oit"
 )
 
 // Original comes only from the owner of the original oit-tools execution.
@@ -29,13 +30,13 @@ var effects = map[string]string{
 
 // ReviewAA only accepts an ID returned by the tool's original-key reconciliation.
 // No request carries a choice, password or confirmation ID.
-func ReviewAA(d httpapi.Dependencies, ctx context.Context, o AAOriginal, key ed25519.PrivateKey,
+func ReviewAA(d authority.Client, ctx context.Context, o AAOriginal, key ed25519.PrivateKey,
 	waiting func() (string, error), choose func(context.Context, string) (string, string, error), submit func(string, string)) error {
 	var login struct {
 		Data struct{ Token, CSRFToken string }
 	}
-	var q httpapi.AAReceiptCheck
-	if json.Unmarshal(o.Login, &login) != nil || json.Unmarshal(o.Check, &q) != nil || q.Phase != "permission" || effects[string(q.Action)] == "" || q.Before != nil {
+	var q oit.AACheck
+	if json.Unmarshal(o.Login, &login) != nil || json.Unmarshal(o.Check, &q) != nil || q.Phase != "permission" || effects[q.Action] == "" || q.Before != nil {
 		return authority.ErrInvalidInput
 	}
 	r := (&http.Request{Method: http.MethodPost, Header: make(http.Header)}).WithContext(ctx)
@@ -43,14 +44,14 @@ func ReviewAA(d httpapi.Dependencies, ctx context.Context, o AAOriginal, key ed2
 	r.Header.Set("Authorization", "Bearer "+login.Data.Token)
 	r.Header.Set("X-CSRF-Token", login.Data.CSRFToken)
 	actor, err := d.OnlineActor(r)
-	if err != nil || string(actor.Operator) != o.Operator {
+	if err != nil || actor.Operator != o.Operator {
 		return authority.ErrForbidden
 	}
 	id, err := waiting()
-	if err != nil || !httpapi.ValidConfirmationID(id) {
+	if err != nil || !endpoint.ConfirmationID.MatchString(id) {
 		return authority.ErrForbidden
 	}
-	view := fmt.Sprintf("\nOIT 员工操作确认 %s\n账套 %q  操作员 %q  Agent %q\n%s (%s)\n来源 AA %q  ID %d  行 %d\n目标 AB %q\n", id, o.Ledger, o.Operator, o.Agent, effects[string(q.Action)], q.Action, q.SourceNumber, q.SourceID, q.SourceItemID, q.Number)
+	view := fmt.Sprintf("\nOIT 员工操作确认 %s\n账套 %q  操作员 %q  Agent %q\n%s (%s)\n来源 AA %q  ID %d  行 %d\n目标 AB %q\n", id, o.Ledger, o.Operator, o.Agent, effects[q.Action], q.Action, q.SourceNumber, q.SourceID, q.SourceItemID, q.Number)
 	if q.ID != 0 {
 		view += fmt.Sprintf("目标 ID %d  原版本 %q\n", q.ID, q.Baseline)
 	}
@@ -68,7 +69,7 @@ func ReviewAA(d httpapi.Dependencies, ctx context.Context, o AAOriginal, key ed2
 	if err != nil || again != id {
 		return authority.ErrForbidden
 	}
-	proof, err := d.SignConfirmation(r, httpapi.EmployeeAction{ID: id, Choice: choice, Password: password}, key)
+	proof, err := d.SignConfirmation(r, authority.EmployeeAction{ID: id, Choice: choice, Password: password}, key)
 	if err != nil {
 		return err
 	}

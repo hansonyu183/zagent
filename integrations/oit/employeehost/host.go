@@ -1,5 +1,4 @@
 // Package employeehost assembles the trusted employee channel outside cmd/oit.
-// Build in a workspace with oit-go and the reviewed ZAgent adapter.
 package employeehost
 
 import (
@@ -7,9 +6,9 @@ import (
 	"net/http"
 	"path/filepath"
 
-	"github.com/hansonyu183/oit-go/authority"
 	"github.com/hansonyu183/zagent/adapters/channel"
 	"github.com/hansonyu183/zagent/integrations/oit"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
 	"github.com/hansonyu183/zagent/integrations/oit/firstsend"
 )
 

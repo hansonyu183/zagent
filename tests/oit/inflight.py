@@ -42,7 +42,7 @@ def verify(stack):
     build_driver(root)
     oit = os.environ["OIT_SRC"]
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=oit, text=True).strip() == (
-        "7c31386c0200c1d895a436dac12e310b9c5b155e")
+        "505ba02552592f23a21960ee8c9caae500086947")
     assert not subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain"], cwd=oit)
     bind(stack, root, env, govern)
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))

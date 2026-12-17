@@ -211,16 +211,14 @@ func main() {
 		log.Fatal("invalid database configuration")
 	}
 	defer db.Close()
-	if *aaCheck || *planCheck || *monitor || *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
+	if *aaCheck || *monitor || *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
 		service, err := oit.New(ctx, db, os.Getenv("OIT_URL"), nil, nil)
 		h := host{agent: flag.Arg(0), db: db, service: service}
 		if err != nil {
 			log.Fatal("online database unavailable")
 		}
 		in := json.NewDecoder(os.Stdin)
-		if *planCheck {
-			err = out.Encode(h.monitorPlan(ctx, flag.Args(), in))
-		} else if *aaCheck {
+		if *aaCheck {
 			err = out.Encode(h.aaCheck(ctx, flag.Arg(1), flag.Arg(2), in))
 		} else if *monitor {
 			err = h.monitorOnline(ctx, flag.Args(), in, out)
@@ -242,11 +240,17 @@ func main() {
 	if err != nil {
 		log.Fatal("invalid encryption key")
 	}
-	service, err := oit.NewToolService(ctx, db, os.Getenv("OIT_URL"), key, os.Getenv("OIT_AGENT_KEY"))
+	service, err := oit.NewToolService(ctx, db, os.Getenv("OIT_URL"), key, os.Getenv("OIT_DELEGATION_KEY"))
 	if err != nil {
 		log.Fatal("authorization unavailable")
 	}
 	h := host{agent: flag.Arg(0), db: db, service: service}
+	if *planCheck {
+		if err := out.Encode(h.monitorPlan(ctx, flag.Args(), json.NewDecoder(os.Stdin))); err != nil {
+			log.Fatal("output failed")
+		}
+		return
+	}
 	if *login {
 		if err := h.loginCatalog(ctx, flag.Arg(1), flag.Arg(2), json.NewDecoder(os.Stdin), out); err != nil {
 			log.Fatal("login catalog failed")

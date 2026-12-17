@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-source tests/rpc/integration.bash c2e7678b16ab77e33be86e31cb7257e554854b28 7c31386c0200c1d895a436dac12e310b9c5b155e
+source tests/rpc/integration.bash c2e7678b16ab77e33be86e31cb7257e554854b28 505ba02552592f23a21960ee8c9caae500086947
 # Use the same #72 setup as tests/management/report.sh and its actual
 # readOwn/send helpers. Leave D's separate permission matrix out of this run.
 python3 - <<'PY'

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/hansonyu183/zagent/internal/oit"
 	"github.com/hansonyu183/zagent/internal/organization"
@@ -57,10 +58,10 @@ func (h *host) prepare(ctx context.Context, args []string, q monitorInput) reply
 	if m.Operator != args[2] || r.Operator != args[5] {
 		return reply{State: "denied"}
 	}
-	return h.assess(ctx, m.Binding, r.Binding, q.Batch, func() (bool, error) { return h.service.OnlineOverdue(ctx, m, r, q.Day) })
+	return h.assess(ctx, m.Binding, r.Binding, q.Batch, false, func() (bool, error) { return h.service.OnlineOverdue(ctx, m, r, q.Day) })
 }
 
-// One invocation per trusted claim. The secret is supplied by the host, never
+// One invocation per trusted claim. The pair and ledger timezone are supplied by the host, never
 // selected by the schedule, model or an operator's login.
 func (h *host) monitorPlan(ctx context.Context, args []string, in *json.Decoder) reply {
 	var batch scheduler.Batch
@@ -68,7 +69,7 @@ func (h *host) monitorPlan(ctx context.Context, args []string, in *json.Decoder)
 	if in.Decode(&batch) != nil || in.Decode(new(any)) != io.EOF || batch.Plan != args[3] {
 		return reply{State: "invalid"}
 	}
-	if h.sync(ctx) != nil || h.HostOperations["payable-monitor-v1"] != "service.agent.payable-monitor" {
+	if h.sync(ctx) != nil {
 		return reply{State: "unavailable"}
 	}
 	if _, err := h.db.Exec(ctx, organization.Schema); err != nil {
@@ -76,15 +77,20 @@ func (h *host) monitorPlan(ctx context.Context, args []string, in *json.Decoder)
 	}
 	m := oit.Binding{Agent: h.agent, Identity: oit.Identity{Ledger: args[1], Operator: args[2]}}
 	r := oit.Binding{Agent: args[4], Identity: oit.Identity{Ledger: args[1], Operator: args[5]}}
-	return h.assess(ctx, m, r, batch, func() (bool, error) {
-		return h.service.PayableMatch(ctx, m, r, batch.Plan, os.Getenv("OIT_AGENT_KEY"), os.Getenv("ZAGENT_MONITOR_CREDENTIAL"))
+	return h.assess(ctx, m, r, batch, true, func() (bool, error) {
+		name := os.Getenv("ZAGENT_LEDGER_TIMEZONE")
+		zone, err := time.LoadLocation(name)
+		if name == "" || err != nil {
+			return false, oit.ErrUnavailable
+		}
+		return h.service.PayableMatch(ctx, m, r, time.Now().In(zone).Format("20060102"))
 	})
 }
 
-func (h *host) assess(ctx context.Context, m, r oit.Binding, batch scheduler.Batch, match func() (bool, error)) reply {
+func (h *host) assess(ctx context.Context, m, r oit.Binding, batch scheduler.Batch, delegated bool, match func() (bool, error)) reply {
 	check := func() error {
 		return pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
-			return organization.CheckReminder(ctx, tx, m, r, batch, "operation:oit:"+billsTool)
+			return organization.CheckReminder(ctx, tx, m, r, batch, "operation:oit:"+billsTool, delegated)
 		})
 	}
 	if err := check(); err != nil {

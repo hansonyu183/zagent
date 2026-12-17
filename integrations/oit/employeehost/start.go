@@ -10,10 +10,9 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/hansonyu183/oit-go/authority"
-	"github.com/hansonyu183/oit-go/cmd/oit/httpapi"
 	"github.com/hansonyu183/zagent/adapters/channel"
 	"github.com/hansonyu183/zagent/integrations/oit"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
 	"github.com/hansonyu183/zagent/integrations/oit/firstsend"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -28,7 +27,7 @@ type settings struct {
 
 // Serve runs only in the trusted employee build. The parent supplies one
 // connected Unix socket, never an address, HTTP listener or management token.
-func Serve(ctx context.Context, deps httpapi.Dependencies, path string) error {
+func Serve(ctx context.Context, deps authority.Client, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return authority.ErrUnavailable
@@ -92,7 +91,7 @@ func Serve(ctx context.Context, deps httpapi.Dependencies, path string) error {
 		r.Header.Set("X-OIT-Ledger", q.Ledger)
 		r.Header.Set("Authorization", "Bearer "+q.Token)
 		r.Header.Set("X-CSRF-Token", q.CSRFToken)
-		receipt, err := dispatch(r, q.Input)
+		receipt, err := dispatch(authority.WithSession(r), q.Input)
 		result := struct {
 			employee.ChannelReceipt
 			Error string `json:"error,omitempty"`
@@ -101,7 +100,7 @@ func Serve(ctx context.Context, deps httpapi.Dependencies, path string) error {
 		case err == nil:
 		case errors.Is(err, employee.ErrEntryPending):
 			result.Error = "pending"
-		case errors.Is(err, channel.ErrDenied) || errors.Is(err, authority.ErrForbidden) || errors.Is(err, authority.ErrUnauthenticated):
+		case errors.Is(err, channel.ErrDenied) || errors.Is(err, authority.ErrForbidden):
 			result.Error = "denied"
 		case errors.Is(err, authority.ErrConflict):
 			result.Error = "conflict"

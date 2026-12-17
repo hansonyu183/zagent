@@ -95,7 +95,7 @@ func TestRatedAB(t *testing.T) {
 			err := sandbox.ServeClient(ctx, socket, id, []string{"sh", "-ec", `cat request; read -r reply; printf '%s\n' "$reply" > tmp-result; mv tmp-result result`}, func(line []byte) (any, error) {
 				calls++
 				tool := exec.CommandContext(ctx, os.Getenv("ZA39_BIN")+"/oit-tools", agent)
-				tool.Env = append(toolEnv(), "OIT_URL="+counter.URL, "OIT_AGENT_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
+				tool.Env = append(toolEnv(), "OIT_URL="+counter.URL, "OIT_DELEGATION_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
 				tool.Stdin = bytes.NewReader(line)
 				data, err := tool.Output()
 				return json.RawMessage(data), err

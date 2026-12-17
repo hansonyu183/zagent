@@ -9,17 +9,17 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
+
 	"unicode/utf8"
 
-	"github.com/hansonyu183/oit-go/authority"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
+	"github.com/hansonyu183/zagent/internal/oit"
 )
 
 // Sources verifies references against the authenticated ledger at each use.
 type Sources interface {
 	ReceiptNumber(context.Context, authority.Actor, string, string) (string, error)
 	CheckPayable(context.Context, authority.Actor) error
-	ValidPayableFilter(string, time.Time) bool
 }
 
 type Request struct {
@@ -54,8 +54,7 @@ func Prepare(ctx context.Context, db *sql.DB, actor authority.Actor, r Request, 
 	}
 	if r.Context.Filters != nil {
 		f := *r.Context.Filters
-		day, err := time.Parse(time.DateOnly, f.DueThrough)
-		if err != nil || !r.Context.validFilters(string(actor.Ledger)) || !sources.ValidPayableFilter(f.Supplier, day) {
+		if !r.Context.validFilters(actor.Ledger) || !(oit.PayableFilters{Supplier: f.Supplier, DueThrough: f.DueThrough}).Valid() {
 			return Prepared{}, authority.ErrInvalidInput
 		}
 		if err := sources.CheckPayable(ctx, actor); err != nil {
@@ -76,7 +75,7 @@ func Prepare(ctx context.Context, db *sql.DB, actor authority.Actor, r Request, 
 	var number *string
 	if r.Context.Document != nil {
 		doc := *r.Context.Document
-		if !doc.valid(string(actor.Ledger)) {
+		if !doc.valid(actor.Ledger) {
 			return Prepared{}, authority.ErrInvalidInput
 		}
 		if _, err := sources.ReceiptNumber(ctx, actor, "", doc.Number); err != nil {
@@ -139,7 +138,7 @@ func Prepare(ctx context.Context, db *sql.DB, actor authority.Actor, r Request, 
 
 func (s Selection) check(ctx context.Context, sources Sources, actor authority.Actor) error {
 	for i, row := range s {
-		if row.Type != "AB" || row.Ledger != string(actor.Ledger) || row.ID == "" {
+		if row.Type != "AB" || row.Ledger != actor.Ledger || row.ID == "" {
 			return authority.ErrInvalidInput
 		}
 		number, err := sources.ReceiptNumber(ctx, actor, row.ID, row.Number)
@@ -148,7 +147,7 @@ func (s Selection) check(ctx context.Context, sources Sources, actor authority.A
 		}
 		s[i].Number = number
 	}
-	if !s.valid(string(actor.Ledger)) {
+	if !s.valid(actor.Ledger) {
 		return authority.ErrInvalidInput
 	}
 	return nil

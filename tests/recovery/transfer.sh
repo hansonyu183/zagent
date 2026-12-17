@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Only the selected-transfer checkpoint. No production routes or shared services.
 set -euo pipefail
-source "$(dirname "$0")/integration.bash" f0be2ce0de19797f5d59e1f02ebdd3dbdda62008 7c31386c0200c1d895a436dac12e310b9c5b155e
+source "$(dirname "$0")/integration.bash" f0be2ce0de19797f5d59e1f02ebdd3dbdda62008 505ba02552592f23a21960ee8c9caae500086947
 cp tests/recovery/testdata/task.go internal/scheduler/task.go
 # Expose the real offline primitives only inside the disposable build.
 cat >internal/recovery/transfer_fixture.go <<'GO'

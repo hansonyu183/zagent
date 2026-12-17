@@ -6,11 +6,10 @@ import (
 	"database/sql"
 	"encoding/json"
 
-	"github.com/hansonyu183/oit-go/authority"
-	"github.com/hansonyu183/oit-go/cmd/oit/httpapi"
 	"github.com/hansonyu183/zagent/adapters/freehand"
 	receiver "github.com/hansonyu183/zagent/adapters/freehand/firstsend"
 	"github.com/hansonyu183/zagent/integrations/oit"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
 	"github.com/hansonyu183/zagent/integrations/oit/firstsend"
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/freehandhost/local"
@@ -20,7 +19,7 @@ import (
 
 // The receiver resolves the active personal binding on every operation.
 // Never reuse the entry or its scope across probes.
-func bindFreehand(deps httpapi.Dependencies, cfg settings, mapping *sql.DB, platform, inbox *pgxpool.Pool) (Dispatch, error) {
+func bindFreehand(deps authority.Client, cfg settings, mapping *sql.DB, platform, inbox *pgxpool.Pool) (Dispatch, error) {
 	msg := ed25519.NewKeyFromSeed(cfg.MessageSeed)
 	presence := ed25519.NewKeyFromSeed(cfg.PresenceSeed)
 	if !msg.Public().(ed25519.PublicKey).Equal(cfg.MessagePublicKey) || msg.Equal(presence) {
@@ -30,10 +29,10 @@ func bindFreehand(deps httpapi.Dependencies, cfg settings, mapping *sql.DB, plat
 	c.Probe = func(ctx context.Context, actor authority.Actor) (employee.AgentEntry, error) {
 		host := local.Host{
 			CheckEntry: func(ctx context.Context, s freehand.Scope) error {
-				if s.Ledger != string(actor.Ledger) || s.Operator != string(actor.Operator) || s.Agent == "" {
+				if s.Ledger != actor.Ledger || s.Operator != actor.Operator || s.Agent == "" {
 					return authority.ErrForbidden
 				}
-				return deps.Authenticator.RequireActive(ctx, actor)
+				return deps.RequireActive(ctx, actor)
 			},
 			// Local Probe checks the same scope and CheckEntry immediately before CheckSource.
 			Receiver: receiver.Receiver{Platform: platform, MessageKey: cfg.MessagePublicKey,
@@ -43,7 +42,7 @@ func bindFreehand(deps httpapi.Dependencies, cfg settings, mapping *sql.DB, plat
 					return firstsend.CheckAttempt(ctx, mapping, actor, id, conversation, deps)
 				}},
 		}
-		r, err := host.Probe(ctx, oit.Identity{Ledger: string(actor.Ledger), Operator: string(actor.Operator)})
+		r, err := host.Probe(ctx, actor)
 		if r == nil {
 			return nil, err
 		}

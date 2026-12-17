@@ -28,6 +28,7 @@ type Person struct {
 	ProfileRetained                bool  // historical comparison only, even if both fields were empty
 	Top                            bool  // explicitly no superior
 	State                          State // operator account only
+	Employed                       bool  // Explicitly active employee in the latest OIT response.
 	ConfirmedDeparture             bool  // employee stop_flag=Y, applied to a primary user only
 }
 

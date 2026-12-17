@@ -127,5 +127,5 @@ cat >"$tmp/config" <<JSON
 {"id":"west","driver":"postgres","schema":"isolated","dsn":"dbname=${db}_west"}]}
 JSON
 fi
-psql -Xq -d "${db}_grants" -v ON_ERROR_STOP=1 -f "${OIT_SRC:-../oit-go}/internal/agentgrant/schema.sql"
+psql -Xq -d "${db}_grants" -v ON_ERROR_STOP=1 -f "${OIT_SRC:-../oit-go}/internal/delegation/schema.sql"
 ZA39_DATABASE="$db" ZA39_BIN="$tmp" go test -count=1 -race -v "${suite[@]}"

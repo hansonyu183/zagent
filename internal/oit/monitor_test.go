@@ -2,43 +2,46 @@ package oit
 
 import (
 	"context"
-	"encoding/json"
-	"maps"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 )
 
-func TestPlanOnly(t *testing.T) {
-	key, secret := strings.Repeat("af", 32), strings.Repeat("be", 32)
-	m := Binding{Agent: "monitor", Identity: Identity{Ledger: "east", Operator: "dedicated"}}
-	r := Binding{Agent: "person", Identity: Identity{Ledger: "east", Operator: "recipient"}}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-		var body map[string]string
-		if q.Method != "POST" || q.URL.RequestURI() != "/api/v1/_agent/payable-monitor" || q.Header.Get("X-OIT-Agent-Key") != key || q.Header.Get("Authorization") != "" || q.Header.Get("X-OIT-Ledger") != "east" || q.Header.Get("X-OIT-Client") != "service" || json.NewDecoder(q.Body).Decode(&body) != nil {
-			t.Error("bad monitor request")
-			w.WriteHeader(400)
+func TestScopedBills(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/ebm/ebm_rep.pay/C/open" || r.Header.Get("X-OIT-Ledger") != "east" || r.Header.Get("X-OIT-Delegation-Key") != "" {
+			t.Error("incorrect business request")
+		}
+		if r.URL.Query().Get("afterId") == "" {
+			fmt.Fprint(w, `{"items":[],"next":{"id":4}}`)
 			return
 		}
-		if body["plan"] == "revoked" {
+		switch r.Header.Get("Authorization") {
+		case "Bearer a", "Bearer b":
+			fmt.Fprint(w, `{"items":[{"billId":5,"partyId":"P","balance":"2","dueDate":"20260101"}]}`)
+		default:
 			w.WriteHeader(403)
-			return
 		}
-		if !maps.Equal(body, map[string]string{"agent": "monitor", "operator": "dedicated", "recipient": "person", "recipientOperator": "recipient", "plan": "due", "credential": secret}) {
-			t.Error("wrong pair")
-		}
-		w.Write([]byte(`{"day":"20260131","match":true}`))
 	}))
 	defer srv.Close()
 	s := Service{endpoint: srv.URL}
-	if match, err := s.PayableMatch(context.Background(), m, r, "due", key, secret); !match || err != nil {
-		t.Fatal(err)
+	a, e := s.openBills(context.Background(), "east", "a")
+	if e != nil {
+		t.Fatal(e)
 	}
-	if match, err := s.PayableMatch(context.Background(), m, r, "revoked", key, secret); match || err == nil {
-		t.Fatal("revoked")
+	b, e := s.openBills(context.Background(), "east", "b")
+	if e != nil {
+		t.Fatal(e)
 	}
-	if _, err := s.PayableMatch(context.Background(), m, r, "due", key, key); err == nil {
-		t.Fatal("reused key")
+	if ok, e := overlap(a, b, "20260102"); !ok || e != nil {
+		t.Fatal("missing overlap")
+	}
+	b[0].BillID++
+	if ok, _ := overlap(a, b, "20260102"); ok {
+		t.Fatal("unshared")
+	}
+	if _, e = s.openBills(context.Background(), "east", "revoked"); e != ErrDenied {
+		t.Fatal(e)
 	}
 }

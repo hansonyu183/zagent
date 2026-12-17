@@ -1,5 +1,7 @@
 # ZAgent
 
+**OIT 接口边界**。以 [#29](https://github.com/hansonyu183/zagent/issues/29) 为准。OIT 提供通用身份、委托、组织、业务权限、业务操作与结果查证。ZAgent 仅消费公开 HTTP 和 OpenAPI，在本仓库实现工具、渠道、员工确认和监控提醒。
+
 ZAgent 是企业内部的 Agent 集群管理与协作平台。平台管理用户、Agent、调度和审批，不转发业务请求。部门树和人员直属关系以 OIT 为准。
 
 ## Language

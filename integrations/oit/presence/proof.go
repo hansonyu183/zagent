@@ -9,7 +9,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/hansonyu183/oit-go/signedproof"
+	"github.com/hansonyu183/zagent/integrations/oit/signedproof"
 )
 
 const (

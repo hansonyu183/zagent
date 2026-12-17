@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 upstream=$(cd "${OIT_SRC:-../oit-go}" && pwd)
-source tests/rpc/integration.bash c2e7678b16ab77e33be86e31cb7257e554854b28 225a0a465a8a6fc81c84e1dda63d3ac1e238560a
+source tests/rpc/integration.bash c2e7678b16ab77e33be86e31cb7257e554854b28 505ba02552592f23a21960ee8c9caae500086947
 # Only the private employee signer uses #263. The tool checks the separate
 # published report revision via git, so it needs a clean checkout.
 python3 tests/management/testdata/collab_overlay.py "$tmp"

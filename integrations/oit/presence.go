@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/hansonyu183/oit-go/authority"
-	"github.com/hansonyu183/oit-go/signedproof"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
 	"github.com/hansonyu183/zagent/integrations/oit/presence"
+	"github.com/hansonyu183/zagent/integrations/oit/signedproof"
 )
 
 // Internal only. The host selects a fixed action and a dedicated channel key.
@@ -25,7 +25,7 @@ func SignPresence(h Authority, r *http.Request, purpose string, key ed25519.Priv
 	}
 	now := time.Now().Unix()
 	return signedproof.Sign(key, presence.Claims{
-		Audience: presence.Audience, Purpose: purpose, Ledger: string(actor.Ledger), Operator: string(actor.Operator),
+		Audience: presence.Audience, Purpose: purpose, Ledger: actor.Ledger, Operator: actor.Operator,
 		Issued: now, Expires: now + presence.Lifetime,
 	})
 }

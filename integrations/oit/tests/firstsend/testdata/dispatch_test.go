@@ -1,4 +1,4 @@
-package httpapi
+package channel_test
 
 import (
 	"context"
@@ -6,15 +6,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/hansonyu183/oit-go/internal/identity"
 	"github.com/hansonyu183/zagent/integrations/oit"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
 	"github.com/hansonyu183/zagent/integrations/oit/firstsend"
 	"github.com/hansonyu183/zagent/integrations/oit/presence"
 )
@@ -63,7 +63,7 @@ func (a *localEntry) Read(_ context.Context, id, conversation, proof string) (em
 
 func selectedReceipts() firstsend.Request {
 	return firstsend.Request{Entry: "business", ClientRequestID: "picked", Text: "核对所选收货", Context: firstsend.Context{Selection: &firstsend.Selection{
-		{ID: "4", Document: firstsend.Document{Ledger: "east", Type: "AB"}},
+		{ID: "4", Document: firstsend.Document{Ledger: "east", Type: "AB", Number: "AB-2"}},
 		{ID: "1", Document: firstsend.Document{Ledger: "east", Type: "AB", Number: "AB-1"}},
 	}}}
 }
@@ -78,44 +78,44 @@ func payableBody(revision string) string {
 	return `{"revision":"` + revision + `","executionId":"test","parameters":{"supplier":{"checked":true,"value":"S1"},"due_through":{"checked":true,"value":"2026-01-31"}}}`
 }
 
-func TestPayableFilterSource(t *testing.T) {
-	_, revision := payableDefinition()
-	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(payableBody(revision)))
-	r.Header.Set("Content-Type", "application/json")
-	q, err := payableInput(httptest.NewRecorder(), r)
-	f := payableRequest().Context.Filters
-	if err != nil || !q.DueOnly || q.AsOf != f.DueThrough || q.Supplier != f.Supplier {
-		t.Fatal(q, err)
-	}
+type browserEnvelope[T any] struct {
+	Code int
+	Data T
 }
 
-func testPayableBrowser(t *testing.T, h api, online *http.Request, priorQuery string) string {
-	router := New(Dependencies{SessionKey: h.sessions.key, Routing: h.routing, Reports: h.reports, PartyLedgers: h.partyLedgers, BrowserDirectories: h.browserDirectories})
+func testPayableBrowser(t *testing.T, base string, online *http.Request, rev, priorQuery string) (string, string) {
 	call := func(method, op, body, csrf string, status int) []byte {
 		t.Helper()
-		req := httptest.NewRequest(method, "/api/v1/rep_ds/ds_ds_012/"+op, strings.NewReader(body))
-		req.Header.Set(browserLedgerHeader, "east")
-		req.Header.Set(browserModelHeader, browserModelVersion)
+		req, _ := http.NewRequest(method, base+"/api/v1/rep_ds/ds_ds_012/"+op, strings.NewReader(body))
+		req.Header.Set("X-OIT-Ledger", "east")
+		req.Header.Set("X-OIT-Model-Version", "oit-application-model-29")
 		req.Header.Set("Authorization", online.Header.Get("Authorization"))
 		req.Header.Set("X-CSRF-Token", csrf)
 		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		if w.Code != status {
-			t.Fatalf("%s: %d %s", op, w.Code, w.Body)
+		res, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return w.Body.Bytes()
+		defer res.Body.Close()
+		if res.StatusCode != status {
+			t.Fatal(op, res.StatusCode)
+		}
+		raw, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
 	}
 	csrf := online.Header.Get("X-CSRF-Token")
-	_, rev := payableDefinition()
+
 	if priorQuery != "" {
 		call("GET", "initialize", "", "", 403)
 		call("POST", "query", payableBody(rev), csrf, 403)
 		call("GET", "results?page=1&queryId="+priorQuery, "", "", 403)
-		return ""
+		return "", ""
 	}
 	var init browserEnvelope[struct{ Revision string }]
-	if json.Unmarshal(call("GET", "initialize", "", "", 200), &init) != nil || init.Data.Revision != rev {
+	if json.Unmarshal(call("GET", "initialize", "", "", 200), &init) != nil || init.Data.Revision == "" {
 		t.Fatal("unexpected revision")
 	}
 	body := payableBody(init.Data.Revision)
@@ -134,18 +134,18 @@ func testPayableBrowser(t *testing.T, h api, online *http.Request, priorQuery st
 		t.Fatal(d)
 	}
 	call("GET", "results?page=1&queryId="+d.QueryID, "", "", 200)
-	return d.QueryID
+	return init.Data.Revision, d.QueryID
 }
 
-func testDispatch(t *testing.T, db *sql.DB, h api, r *http.Request) {
-	deps := testAuthority(h)
+func testDispatch(t *testing.T, db *sql.DB, h authority.Client, r *http.Request) {
+	deps := h
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := &localEntry{t: t, key: pub}
 	ready := true
-	c := employee.Channel{DB: db, MessageKey: key, Probe: func(_ context.Context, actor identity.Actor) (employee.AgentEntry, error) {
+	c := employee.Channel{DB: db, MessageKey: key, Probe: func(_ context.Context, actor authority.Actor) (employee.AgentEntry, error) {
 		if actor.Ledger != "east" || actor.Operator != "worker" {
 			t.Fatal(actor)
 		}

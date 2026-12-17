@@ -77,14 +77,16 @@ func TestPurchaseConsumption(t *testing.T) {
 				return
 			}
 			io.WriteString(w, `{"revision":"`+strings.Repeat("b", 64)+`","receipt":`+row+`}`)
-		case "POST /api/v1/sup/v_ab/aa-check":
+		case "POST /api/v1/sup/v_ab/permissions", "POST /api/v1/sup/v_ab/results":
 			var q oit.AACheck
 			if json.NewDecoder(r.Body).Decode(&q) != nil || q.Baseline != revision || q.ID != 2 {
 				t.Error("wrong check")
 				w.WriteHeader(400)
 				return
 			}
-			if q.Phase == "result" {
+			q.Phase = "permission"
+			if r.URL.Path == "/api/v1/sup/v_ab/results" {
+				q.Phase = "result"
 				if (q.Action == "edit") != (string(q.Before) == `{"id":2,"number":"AB-2"}`) {
 					t.Error("missing edit snapshot")
 				}
@@ -115,7 +117,7 @@ func TestPurchaseConsumption(t *testing.T) {
 	must(err)
 	start := func() (*json.Encoder, *json.Decoder, func()) {
 		cmd := exec.CommandContext(ctx, filepath.Join(dir, "oit-tools"), "-confirm-current")
-		cmd.Env = append(os.Environ(), "OIT_URL="+srv.URL, "OIT_AGENT_KEY="+strings.Repeat("aa", 32), "ZAGENT_OIT_SEAL_KEY="+strings.Repeat("bb", 32))
+		cmd.Env = append(os.Environ(), "OIT_URL="+srv.URL, "OIT_DELEGATION_KEY="+strings.Repeat("aa", 32), "ZAGENT_OIT_SEAL_KEY="+strings.Repeat("bb", 32))
 		cmd.Stderr = os.Stderr
 		w, err := cmd.StdinPipe()
 		must(err)
