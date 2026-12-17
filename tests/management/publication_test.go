@@ -11,6 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func freehandInstaller() sandbox.FreehandInstaller {
+	return sandbox.FreehandInstaller{Socket: os.Getenv("ZAGENT_SOCKET"), Image: os.Getenv("ZAGENT_IMAGE"), Gateway: "https://gateway.test/v1", FrameworkVersion: "0.1.5", Adapter: governance.FreehandAdapter}
+}
+
 // The isolated harness exclusively owns these new, channel-free sandboxes.
 // No message runner is started before or during the publication transaction.
 func TestIsolatedLoad(t *testing.T) {
@@ -23,7 +27,7 @@ func TestIsolatedLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close(ctx)
-	installer := sandbox.FreehandInstaller{Socket: os.Getenv("ZAGENT_SOCKET"), Image: os.Getenv("ZAGENT_IMAGE"), Gateway: "https://gateway.test/v1", FrameworkVersion: "0.1.5", Adapter: governance.FreehandAdapter}
+	installer := freehandInstaller()
 	for _, agent := range []string{"alice", "bot"} {
 		container, code := sandbox.OwnedID(ctx, installer.Socket, agent)
 		if code != 200 {
