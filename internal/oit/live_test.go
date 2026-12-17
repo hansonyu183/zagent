@@ -14,14 +14,21 @@ import (
 
 func TestMain(m *testing.M) { oittest.Run(m) }
 
-func TestLiveGrant(t *testing.T) {
-	ctx := context.Background()
-	if os.Getenv("ZA39_DATABASE") == "" {
+// The two independent processes connect to the test database's default schema.
+func toolDB(t *testing.T) *pgxpool.Pool {
+	name := os.Getenv("ZA39_DATABASE")
+	if name == "" {
 		t.Skip("run tests/oit/identity.sh")
 	}
-	db, err := pgxpool.New(ctx, "dbname="+os.Getenv("ZA39_DATABASE"))
+	db, err := pgxpool.New(context.Background(), "dbname="+name)
 	must(t, err)
 	t.Cleanup(db.Close)
+	return db
+}
+
+func TestLiveGrant(t *testing.T) {
+	ctx := context.Background()
+	db := toolDB(t)
 	key := randomKey(t)
 	restart := func() *Service {
 		s, err := NewToolService(ctx, db, oittest.Server, key, oittest.CallerKey)
@@ -57,7 +64,7 @@ func TestLiveGrant(t *testing.T) {
 	}
 	eg, wg := enroll(east), enroll(west)
 	probe := startTools(t, db, key)
-	if _, err = s.grants.Exchange(ctx, east, wg); err == nil {
+	if _, err := s.grants.Exchange(ctx, east, wg); err == nil {
 		t.Fatal("cross-ledger credential accepted")
 	}
 	checkReceipts(t, s, request, "east", "west")
@@ -128,7 +135,7 @@ func TestLiveGrant(t *testing.T) {
 	probe("west", "catalog", "ok")
 	probe("west", "call", "ok")
 	for _, step := range [][2]string{{"confirm", "confirm"}, {"deny", "denied"}, {"allow", "ok"}} {
-		_, err = db.Exec(ctx, `UPDATE gov_templates SET rules=jsonb_build_object('tool:oit','allow','operation:oit:sup.v_ab.by-number',$1::text)`, step[0])
+		_, err := db.Exec(ctx, `UPDATE gov_templates SET rules=jsonb_build_object('tool:oit','allow','operation:oit:sup.v_ab.by-number',$1::text)`, step[0])
 		must(t, err)
 		probe("west", "call", step[1])
 	}

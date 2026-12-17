@@ -51,8 +51,13 @@ func TestBrowserGuards(t *testing.T) {
 	}
 }
 
-// Use the same running client across shutdown, permission changes and expiry.
-func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string, string) {
+type toolReply struct {
+	State string    `json:"state"`
+	Tools []string  `json:"tools,omitempty"`
+	Rows  []Receipt `json:"rows,omitempty"`
+}
+
+func toolProcesses(t *testing.T, db *pgxpool.Pool, key []byte) (func(any) toolReply, func()) {
 	t.Helper()
 	dir := os.Getenv("ZA39_BIN")
 	env := append(os.Environ(), "PGDATABASE="+os.Getenv("ZA39_DATABASE"), "OIT_URL="+oittest.Server)
@@ -99,6 +104,25 @@ func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string,
 	must(t, cmd.Start())
 	t.Cleanup(func() { in.Close(); must(t, cmd.Wait()) })
 	responses := json.NewDecoder(out)
+	responses.DisallowUnknownFields()
+	return func(q any) toolReply {
+			t.Helper()
+			must(t, json.NewEncoder(in).Encode(q))
+			var r toolReply
+			must(t, responses.Decode(&r))
+			return r
+		}, func() {
+			stop()
+			if conn, err := net.DialTimeout("tcp", address, time.Second); err == nil {
+				conn.Close()
+				t.Fatal("management still reachable")
+			}
+		}
+}
+
+// Use the same running client across shutdown, permission changes and expiry.
+func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string, string) {
+	request, stop := toolProcesses(t, db, key)
 	probe := func(ledger, action, state string) {
 		t.Helper()
 		q := map[string]string{"module": "sup", "ledger": ledger, "action": action}
@@ -114,13 +138,7 @@ func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string,
 			q["tool"] = "script"
 			q["number"] = "AB-1"
 		}
-		must(t, json.NewEncoder(in).Encode(q))
-		var r struct {
-			State string
-			Tools []string
-			Rows  []Receipt
-		}
-		must(t, responses.Decode(&r))
+		r := request(q)
 		if r.State != state {
 			t.Fatalf("%s %s: got %q, want %q", ledger, action, r.State, state)
 		}
@@ -144,10 +162,6 @@ func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string,
 	probe("east", "catalog", "ok")
 	probe("east", "call", "ok")
 	stop()
-	if conn, err := net.DialTimeout("tcp", address, time.Second); err == nil {
-		conn.Close()
-		t.Fatal("management still reachable")
-	}
 	return probe
 }
 
