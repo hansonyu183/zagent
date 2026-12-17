@@ -1,6 +1,6 @@
 //go:build collaboration
 
-// Only in the temporary #122 integration tree. No task queue or channel is emulated.
+// Only in the temporary #120 + #122 integration tree. No task queue or channel is emulated.
 package rpc_test
 
 import (
@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/hansonyu183/zagent/internal/collaboration"
 	"github.com/hansonyu183/zagent/internal/freehandhost"
@@ -79,6 +80,7 @@ func turn(t *testing.T, db *pgxpool.Pool, agent, message string) string {
 
 type trial struct {
 	id, approver, mode string
+	batch              scheduler.Batch
 	ref                collaboration.BatchRef
 	request            collaboration.Request
 }
@@ -98,26 +100,64 @@ func TestHandoff(t *testing.T) {
 		check(t, err)
 		return id
 	}
-	_, err := db.Exec(ctx, scheduler.Schema+collaboration.Schema)
+	_, err := db.Exec(ctx, scheduler.Schema+collaboration.Schema+scheduler.TaskSchema)
 	check(t, err)
 	queue := scheduler.Queue{DB: db}
-	enqueue := func(agent string, q scheduler.Request) {
+	conflict := errors.New("scheduler conflict")
+	call := func(agent string, q scheduler.Request) (any, error) {
 		t.Helper()
 		raw, err := json.Marshal(q)
 		check(t, err)
-		if reply := queue.Handle(ctx, agent, q.Action == "signal", raw); reply.Code != 200 {
-			t.Fatalf("%s: %d", q.Action, reply.Code)
+		host := q.Action == "signal" || q.Action == "resume" || q.Action == "configure"
+		reply := queue.Handle(ctx, agent, host, raw)
+		switch reply.Code {
+		case 200:
+			return reply.Data, nil
+		case 409:
+			return nil, conflict
+		default:
+			return nil, fmt.Errorf("%s %s batch %d/%d: got %d", agent, q.Action, q.ID, q.Attempt, reply.Code)
 		}
+	}
+	must := func(agent string, q scheduler.Request) any {
+		t.Helper()
+		data, err := call(agent, q)
+		check(t, err)
+		return data
+	}
+	claim := func(tc trial, state string) scheduler.Batch {
+		t.Helper()
+		b, ok := must(tc.ref.Agent, scheduler.Request{Action: "claim"}).(scheduler.Batch)
+		if !ok || b.State != state || b.Attempt != tc.batch.Attempt+1 || (tc.batch.ID != 0 && b.ID != tc.batch.ID) {
+			t.Fatalf("unexpected claim for %s: %+v", tc.ref.Occurrence, b)
+		}
+		return b
+	}
+	report := func(tc trial, action string) error {
+		t.Helper()
+		q := scheduler.Request{Action: action, ID: tc.batch.ID, Attempt: tc.batch.Attempt}
+		switch action {
+		case "submit":
+			q.Reference = tc.id
+		case "done":
+			q.Evidence = "received"
+		case "denied":
+			q.Progress = tc.mode
+		case "unresolved":
+			q.Evidence = "delivery unconfirmed"
+		}
+		_, err := call(tc.ref.Agent, q)
+		return err
 	}
 	// Each responder has one plan. Only the occurrence distinguishes its batches.
 	var trials []trial
 	for _, pair := range [][3]string{{"alice", "bob", "bob"}, {"bob", "buyer", "alice"}, {"audit", "alice", "alice"}, {"buyer", "audit", "bob"}} {
 		from, to := pair[0], pair[1]
 		const plan = "echo"
-		enqueue(to, scheduler.Request{Action: "plan", Plan: plan, Kind: "event", Task: "synthetic echo"})
-		for _, mode := range []string{"pause", "revoke", "send"} {
+		must(to, scheduler.Request{Action: "plan", Plan: plan, Kind: "event", Task: "synthetic echo"})
+		for _, mode := range []string{"pause", "revoke", "send", "expire"} {
 			ref := collaboration.BatchRef{Agent: to, Plan: plan, Occurrence: from + "-" + mode}
-			enqueue(to, scheduler.Request{Action: "signal", Plan: ref.Plan, Kind: "event", Event: ref.Occurrence})
+			must(to, scheduler.Request{Action: "signal", Plan: ref.Plan, Kind: "event", Event: ref.Occurrence})
 			scope := collaboration.Scope{Origin: "synthetic", Purpose: "echo", Work: "ping", Data: "synthetic token", Operation: "text only", Expected: "one pong token for this task"}
 			tc := trial{ref: ref, approver: pair[2], mode: mode, request: collaboration.Request{Requester: from, Department: from, Responder: to, Scope: scope}}
 			check(t, commit(func(tx pgx.Tx) error {
@@ -132,6 +172,13 @@ func TestHandoff(t *testing.T) {
 				tc.id, err = collaboration.Ask(ctx, tx, from, to, task.ID, scope)
 				return err
 			}))
+			tc.batch = claim(tc, "running")
+			var taskID string
+			check(t, db.QueryRow(ctx, "SELECT collaboration_id::text FROM scheduler_batches WHERE id=$1", tc.batch.ID).Scan(&taskID))
+			if taskID != tc.request.TaskID {
+				t.Fatal("claimed another task")
+			}
+			check(t, report(tc, "wait"))
 			trials = append(trials, tc)
 		}
 	}
@@ -153,11 +200,17 @@ func TestHandoff(t *testing.T) {
 		if err != nil {
 			return "", err
 		}
+		if err := report(tc, "submit"); err != nil {
+			return "", err
+		}
 		return turn(t, db, r.Responder, "collab:"+tc.ref.Occurrence+":work:"+r.Scope.Work), nil
 	}
 	release := func(tc trial, result string) error {
 		r, err := approved(tc)
 		if err != nil {
+			return err
+		}
+		if err := report(tc, "progress"); err != nil {
 			return err
 		}
 		if turn(t, db, r.Requester, "collab:"+tc.ref.Occurrence+":return:"+result) != "received" {
@@ -181,6 +234,13 @@ func TestHandoff(t *testing.T) {
 	for _, tc := range trials {
 		approver := employee(tc.approver)
 		check(t, commit(func(tx pgx.Tx) error { return collaboration.Decide(ctx, tx, tc.id, approver, "approved") }))
+		_, err := approved(tc)
+		check(t, err)
+		check(t, report(tc, "resume"))
+		if report(tc, "resume") != conflict {
+			t.Fatal("accepted duplicate resume")
+		}
+		tc.batch = claim(tc, "running")
 		result, err := execute(tc)
 		check(t, err)
 		if result != "pong-"+tc.ref.Occurrence {
@@ -188,7 +248,32 @@ func TestHandoff(t *testing.T) {
 		}
 		switch tc.mode {
 		case "send":
+			if _, err := execute(tc); err != conflict {
+				t.Fatal("duplicate submission", err)
+			}
 			check(t, release(tc, result))
+			check(t, report(tc, "done"))
+			continue
+		case "expire":
+			// Keep approval valid. Only the real lease expires.
+			must(tc.ref.Agent, scheduler.Request{Action: "configure", Lease: 1})
+			check(t, report(tc, "progress"))
+			time.Sleep(1100 * time.Millisecond)
+			if err := release(tc, result); err != conflict {
+				t.Fatal("expired release", err)
+			}
+			next := claim(tc, "checking")
+			if next.Reference != tc.id {
+				t.Fatal("lost checkpoint")
+			}
+			if _, err := execute(tc); err != conflict {
+				t.Fatal("expired execution", err)
+			}
+			if err := release(tc, result); err != conflict {
+				t.Fatal("expired release", err)
+			}
+			tc.batch = next
+			check(t, report(tc, "unresolved"))
 			continue
 		case "pause":
 			check(t, commit(func(tx pgx.Tx) error {
@@ -204,5 +289,6 @@ func TestHandoff(t *testing.T) {
 		if _, err := execute(tc); !errors.Is(err, governance.Forbidden) {
 			t.Fatal(tc.mode, "next step", err)
 		}
+		check(t, report(tc, "denied"))
 	}
 }
