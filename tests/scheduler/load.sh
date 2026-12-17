@@ -7,10 +7,6 @@ blocked() {
 gate() {
     while ! test -f "$1"; do sleep 0.2; done
 }
-finish() {
-    echo "$1" >> ledger
-    rpc "{\"action\":\"done\",\"id\":$1,\"attempt\":1,\"evidence\":\"ledger-$1\"}"
-}
 
 claim
 test -n "$id" || exit 0

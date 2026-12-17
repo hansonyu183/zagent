@@ -9,3 +9,7 @@ claim() {
     rpc '{"action":"claim"}'
     id=$(echo "$reply" | sed -n 's/.*"ID":\([0-9]*\).*/\1/p')
 }
+finish() {
+    echo "$1" >> ledger
+    rpc "{\"action\":\"done\",\"id\":$1,\"attempt\":${2:-1},\"evidence\":\"ledger-$1\"}"
+}
