@@ -50,7 +50,7 @@ func (s *Service) CheckOfflineAB(ctx context.Context, agent, ledger, expectedOpe
 			return ABDeny
 		}
 	}
-	if err != nil || len(rows) != 1 || rows[0].Source != id || ctx.Err() != nil {
+	if err != nil || rows[0].Source != id || ctx.Err() != nil {
 		return ABUnverified
 	}
 	return ABAllow

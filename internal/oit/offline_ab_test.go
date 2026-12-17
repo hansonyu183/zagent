@@ -39,6 +39,7 @@ func TestCheckOfflineAB(t *testing.T) {
 	check("", "worker", "AB-1", ABUnverified)
 	check("west", "", "AB-1", ABUnverified)
 	check("west", "worker", "", ABUnverified)
+	check("unknown", "worker", "AB-1", ABDeny)
 	check("west", "manager", "AB-1", ABDeny)
 	check("west", "worker", "AB-missing", ABUnverified)
 	if s.CheckOfflineAB(ctx, "other", "west", "worker", "AB-1") != ABDeny {
