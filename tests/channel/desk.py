@@ -1,4 +1,5 @@
 """Exercise the real employee terminal and its pinned Freehand child in an offline sandbox."""
+import argparse
 import base64
 import json
 import os
@@ -22,9 +23,13 @@ def keys():
     return base64.b64encode(der[-32:]).decode(), public[-32:]
 
 
-def submit(root, host, record, conversation=None, resume=False):
+def submit(root, host, record, conversation=None, *, resume=False, original=None, expected_exit=0):
     args = [root / "desk", "-employee", root / "employee", "-config", root / "ledger",
             "-employee-host", root / "host", "-record", record]
+    if original:
+        args.append("-reconcile")
+    elif resume:
+        args.append("-resume")
     master, slave = pty.openpty()
     transcript = bytearray()
 
@@ -36,20 +41,24 @@ def submit(root, host, record, conversation=None, resume=False):
         os.write(master, (value + "\r").encode())
 
     try:
-        with subprocess.Popen(args + (["-resume"] if resume else []), stdin=slave, env=host) as process:
+        with subprocess.Popen(args, stdin=slave, env=host) as process:
             try:
                 enter("账套", "trial")
                 enter("操作员", "worker")
                 enter("OIT 口令", "abc123")
-                if not resume:
-                    enter("聊天", "1" if conversation else "2")
-                    enter("续聊", conversation or "")
-                    enter("交办内容", "hot-marker" if conversation else "cold-marker")
-                enter("其他输入取消", "发送")
+                if original:
+                    enter("原消息 ID", original[0])
+                    enter("原会话 ID", original[1])
+                else:
+                    if not resume:
+                        enter("聊天", "1" if conversation else "2")
+                        enter("续聊", conversation or "")
+                        enter("交办内容", "hot-marker" if conversation else "cold-marker")
+                    enter("其他输入取消", "发送")
                 code = process.wait(timeout=60)
                 while select.select([master], [], [], .1)[0]:
                     transcript.extend(os.read(master, 4096))
-                assert code == 0, "employee terminal did not complete"
+                assert code == expected_exit, "employee terminal did not complete"
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -59,10 +68,14 @@ def submit(root, host, record, conversation=None, resume=False):
     return transcript.decode()
 
 
-def verify(stack):
-    root, upstream = workspace(stack)
-    desk = root / "terminal"
-    archive_oit(desk, "c2c0a1db25fe802e7c41b6ccffd7c1d7ab25405c")
+def verify(stack, reconcile):
+    if reconcile:
+        root, upstream = workspace(stack, "6bc849fb1b91ef70029fd9c8af1590bcbbae3c6d")
+        desk = upstream
+    else:
+        root, upstream = workspace(stack)
+        desk = root / "terminal"
+        archive_oit(desk, "c2c0a1db25fe802e7c41b6ccffd7c1d7ab25405c")
     subprocess.run(["go", "build", "-o", root / "desk", "./cmd/oit-desk"], cwd=desk,
                    env=dict(os.environ, GOWORK="off", GOPROXY="off"), check=True)
     subprocess.run(["go", "build", "-o", str(root) + "/", "./employeehost/cmd/employee",
@@ -93,17 +106,50 @@ def verify(stack):
     receipts = []
 
     def deliver(phase):
-        cold = phase == "cold"
-        text = submit(root, host, root / phase, None if cold else receipts[0][1])
-        expected = "recorded" if cold else "continued"
+        business = phase != "hot"
+        text = submit(root, host, root / phase, None if business else receipts[0][1])
+        expected = "recorded" if business else "continued"
         request = json.loads((root / phase).read_text())["Input"]["ClientRequestID"]
         row, = sql(mapping, f"""SELECT message_id,conversation_id,client_request_id FROM oit_channel.first_send
-            WHERE attempted AND ledger='trial' AND operator_id='worker' AND entry='{"business" if cold else "chat"}'""")
+            WHERE attempted AND ledger='trial' AND operator_id='worker' AND entry='{"business" if business else "chat"}'""")
         mid, conversation, key = row.split("|")
         assert key == request
         assert f'消息 "{mid}"  会话 "{conversation}"' in text
         assert '状态 "completed"' in text and f'回复 "{expected}"' in text
         receipts.append((mid, conversation, expected))
+
+    if reconcile:
+        # Create one real receipt on the running Agent. Only -reconcile may follow.
+        deliver("business")
+        mid, conversation, reply = receipts[0]
+        record = root / "business"
+
+        def snapshot():
+            return (record.read_bytes(), sql(mapping, "SELECT message_id, xmin FROM oit_channel.first_send"),
+                    sql(inbox, "SELECT message_id, xmin FROM freehand_messages"))
+
+        before = snapshot()
+        row, = sql(inbox, "SELECT native_session,message_id,conversation,reply FROM freehand_messages WHERE turn=1")
+        sid, *stored = row.split("|")
+        assert stored == [mid, conversation, reply]
+        transcript = ("exec", cid, "cat", f"/workspace/.freehand/sessions/{sid}/transcript.json")
+        initial = docker(*transcript)
+        state = ("inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
+        for sleeping in (False, True):
+            if sleeping:
+                docker("stop", "-t", "1", cid)
+            prior = docker(*state)
+            assert prior.split()[0] == ("exited" if sleeping else "running")
+            text = submit(root, host, record, original=(mid, conversation), expected_exit=1 if sleeping else 0)
+            assert f'消息 "{mid}"  会话 "{conversation}"' in text and "cold-marker" not in text
+            if sleeping:
+                assert "入口尚未就绪" in text and "回复" not in text and reply not in text
+            else:
+                assert '状态 "completed"' in text and f'回复 "{reply}"' in text
+                assert docker(*transcript) == initial
+            assert snapshot() == before and docker(*state) == prior
+        assert not sql(manager, "SELECT 1 FROM management_operations WHERE action LIKE 'presence/%'")
+        return
 
     cold_hot(cid, deliver)
     first, second = receipts
@@ -120,5 +166,8 @@ def verify(stack):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--reconcile", action="store_true")
+    args = parser.parse_args()
     with ExitStack() as stack:
-        verify(stack)
+        verify(stack, args.reconcile)

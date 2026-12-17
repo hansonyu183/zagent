@@ -201,6 +201,12 @@ docker image rm za40:native
 
 以业务文本首次交办，冷启动后从聊天入口在同一会话续聊。再次启动 oit-desk 和 employee，重新登录并用首份原件执行 -resume。对照终端回复、渠道库原键和两个 ID、收件库、Freehand transcript 和管理审计。预期两轮回复、一次 status 与一次 wake。推理由本地回环模拟。本项只验终端两个文本入口，未覆盖浏览器选取、单据和筛选的外部核权进程或跨系统恢复。-resume 沿用 Dispatch，不能用于只读扫描。
 
+### 只读对账已完成的终端交办（#46）
+
+沿用上节环境，OIT_SRC 改指向 [oit-go #269 的 6bc849f](https://github.com/hansonyu183/oit-go/blob/6bc849f/docs/employee-desk.md)。执行 `python3 -B -m tests.channel.desk --reconcile`，只运行此分支。终端和员工宿主均从该提交构建。先交付一条业务文本取得真实回执。随后每次重启终端、本人重新登录，以 `-reconcile` 从私有原件取得请求键，输入原消息 ID 和会话 ID。只读路径不提交或展示原文，不使用 `-resume`。
+
+热态须返回原完成回复，原生会话不变。停下同一沙箱后应提示尚未就绪，不披露回复或启动沙箱。逐次比较原件、两库的消息 ID 与 PostgreSQL 行版本、容器状态和启动时间，并核对没有管理状态或唤醒调用。未就绪保留原件，不据此补投、清除未决或放行业务。
+
 ### 员工本人入口（#44）
 
 受信的 **同进程** OIT 渠道宿主在安装后配置 [channel.Freehand](../adapters/channel/freehand.go)，替代自行拼装接收器。沿用 #145 的 Channel.Manage 处理 status/wake。仅在负责 Freehand 本人入口的部署显式打开 PersonalMemory，零值关闭。启动前完成上述私有库升级并配套 #149 热态检查。公钥来自独立受信配置，CheckEntry 和 CheckSource 均由部署方提供，不能从报文或测试常量推导。AB 和应付核权沿用宿主私有套接字。下面的类型来自 oit-go 的 httpapi 包及其内部 firstsend 和 identity 包。
