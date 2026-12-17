@@ -23,7 +23,10 @@ def replay_restart(stack):
     initial = stack.enter_context(Services())
     root, env = environment(initial)
     boxes, control, status = setup(initial, 1, "restart.sh", (root, env))
-    box = boxes["load0"]
+    restart(stack, initial, root, env, boxes["load0"], control, status)
+
+
+def restart(stack, initial, root, env, box, control, status, before_stop=None):
     control("load0", dict(action="plan", plan="pending", task="pending"))
     wait(lambda: sql("SELECT state FROM scheduler_batches") == "waiting")
     started = status()
@@ -36,6 +39,8 @@ def replay_restart(stack):
     scheduler = initial.children[root / "zagent-scheduler"]
     assert management.poll() is None and scheduler.poll() is None
 
+    if before_stop:
+        before_stop()
     trigger = time.monotonic()
     management.terminate()
     scheduler.terminate()
@@ -66,7 +71,7 @@ def replay_restart(stack):
     print(json.dumps(dict(scheduler_only=True, waiting_id=int(batch), attempt=int(attempt), state=state,
                           progress=progress, phases=phases,
                           probe_id=int(probe), management_ms=round(management_ms, 3),
-                          restored_ms=round(elapsed, 3), within_120s=elapsed <= 120000)))
+                          restored_ms=round(elapsed, 3), within_120s=elapsed <= 120000)), flush=True)
     assert elapsed <= 120000
 
 

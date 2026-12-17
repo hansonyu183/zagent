@@ -87,6 +87,7 @@ def attach(stack, size, script, binary, env):
     # Keep management secrets out of scheduler, Docker and SQL subprocesses.
     os.environ.clear()
     os.environ.update({k: env[k] for k in ("PATH", "ZAGENT_SOCKET", "PGHOST", "PGUSER", "PGDATABASE")})
+    os.environ.update({k: env[k] for k in ("PGPORT", "PGPASSWORD") if k in env})
     os.environ["LC_ALL"] = "C"
     api = login(env)
 
