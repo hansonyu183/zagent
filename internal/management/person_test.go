@@ -139,3 +139,15 @@ func TestPerson(t *testing.T) {
 	call("DELETE", "/sessions", local, "", 204)
 	resolve(local, none, 401)
 }
+
+func bindPerson(t *testing.T, db *pgxpool.Pool, b oit.Binding, check func(error)) *oit.Service {
+	t.Helper()
+	ctx := context.Background()
+	_, err := db.Exec(ctx, "INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES($1,'test',$2,$3,true)", b.Agent, b.Ledger, b.Operator)
+	check(err)
+	ids, err := oit.New(ctx, db, oittest.Server, nil, nil)
+	check(err)
+	check(ids.Reserve(ctx, b, oit.User, true))
+	check(ids.Connect(ctx, b, oittest.LoginAs(t, b.Ledger, b.Operator).Token))
+	return ids
+}

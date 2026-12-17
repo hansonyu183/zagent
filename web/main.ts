@@ -59,7 +59,7 @@ function lookup(
   label: string,
   columns: ListCollection["columns"],
   filters: ObjectNode["members"],
-  run: () => Promise<void>,
+  run: (input: { page: number; pageSize: number }) => Promise<void>,
 ): ListCollection {
   return reactive(
     new ListCollection({
@@ -97,6 +97,21 @@ const memory = lookup(
   [memoryAgent],
   queryMemory,
 );
+const searchAgent = input("agent", "历史所属 Agent 编号", true);
+const searchTerm = input("term", "检索词", true);
+const historySearch = lookup(
+  "search",
+  "历史搜索",
+  [
+    { key: "target", label: "Agent" },
+    { key: "conversation", label: "渠道会话编号" },
+    { key: "turn", label: "轮次" },
+    { key: "message", label: "消息编号" },
+    { key: "operation", label: "操作编号" },
+  ],
+  [searchAgent, searchTerm],
+  queryHistory,
+);
 let token = "";
 const platform = governance(() => token, notify, signOut);
 function notify(text: string, success = false) {
@@ -114,6 +129,21 @@ function clearResults(list: ListCollection) {
   list.selected = null;
   list.total = 0;
 }
+function resultRow(
+  list: ListCollection,
+  key: string,
+  id: string,
+  values: string[],
+) {
+  return form(
+    key,
+    "查询结果",
+    list.columns.map(
+      ({ key, label }, i) => new LabelField({ key, label, value: values[i] }),
+    ),
+    id,
+  );
+}
 function showResult(
   list: ListCollection,
   key: string,
@@ -121,16 +151,7 @@ function showResult(
   values: string[],
 ) {
   list.selected = null;
-  list.items = [
-    form(
-      key,
-      "查询结果",
-      list.columns.map(
-        ({ key, label }, i) => new LabelField({ key, label, value: values[i] }),
-      ),
-      id,
-    ),
-  ];
+  list.items = [resultRow(list, key, id, values)];
   list.total = 1;
 }
 async function signOut() {
@@ -140,6 +161,9 @@ async function signOut() {
   model.messages = [];
   clearResults(instances);
   clearResults(memory);
+  clearResults(historySearch);
+  historySearch.page = 1;
+  searchAgent.value = searchTerm.value = "";
   memoryAgent.value = "";
   memory.conditions.members = [memoryAgent];
   platform.clear();
@@ -238,32 +262,78 @@ async function query() {
   showResult(instances, "instance", operation, values);
 }
 
-async function queryMemory() {
-  clearResults(memory);
+async function personal(list: ListCollection, target: string, term?: string) {
+  clearResults(list);
   model.messages = [];
-  const target = memoryAgent.value.trim();
+  const search = term !== undefined;
   if (!target || target === "." || target === "..")
     return notify("请填写有效的 Agent 编号");
+  if (search && !term) return notify("请输入检索词");
   const current = token;
-  const res = await fetch("/memory/" + encodeURIComponent(target), {
-    headers: { Authorization: "Bearer " + current },
-  });
+  const agent = encodeURIComponent(target);
+  const headers = new Headers({ Authorization: "Bearer " + current });
+  if (search) headers.set("Content-Type", "application/json");
+  const res = await fetch(
+    search ? "/history/" + agent + "/search" : "/memory/" + agent,
+    {
+      headers,
+      method: search ? "POST" : "GET",
+      body: search ? JSON.stringify({ term }) : undefined,
+    },
+  );
   const data = res.ok ? await res.json() : null;
   if (current !== token) return;
   const id = res.headers.get("X-Operation-ID") || "";
   if (!res.ok) {
     const message = (
       {
-        400: "请核对 Agent 编号",
+        400: search ? "请核对 Agent 编号和检索词" : "请核对 Agent 编号",
         401: "请重新登录",
-        403: "无权查阅该 Agent 的偏好",
-        409: "无法确定偏好归属",
-        503: "偏好读取服务未接通或暂不可用",
+        403: search ? "无权搜索该 Agent 的历史" : "无权查阅该 Agent 的偏好",
+        409: search ? "无法确定历史归属" : "无法确定偏好归属",
+        503: search
+          ? "历史搜索服务未接通或暂不可用"
+          : "偏好读取服务未接通或暂不可用",
       } as Record<number, string>
     )[res.status];
     if (res.status === 401) await signOut();
-    return notify((message || "偏好查询失败") + " · " + id);
+    return notify((message || "查询失败") + " · " + id);
   }
+  return { id, data };
+}
+async function queryHistory({
+  page,
+  pageSize,
+}: {
+  page: number;
+  pageSize: number;
+}) {
+  const target = searchAgent.value.trim();
+  const out = await personal(historySearch, target, searchTerm.value.trim());
+  if (!out) return;
+  const hits: { messageId: string; conversationId: string; turn: number }[] =
+    out.data.hits;
+  historySearch.total = hits.length;
+  historySearch.page = page;
+  historySearch.pageSize = pageSize;
+  if (!hits.length) return notify("没有匹配的历史记录 · " + out.id, true);
+  historySearch.items = hits
+    .slice((page - 1) * pageSize, page * pageSize)
+    .map((hit) =>
+      resultRow(historySearch, "hit", hit.messageId, [
+        target,
+        hit.conversationId,
+        String(hit.turn),
+        hit.messageId,
+        out.id,
+      ]),
+    );
+}
+async function queryMemory() {
+  const target = memoryAgent.value.trim();
+  const out = await personal(memory, target);
+  if (!out) return;
+  const { data, id } = out;
   const summary = Object.entries(data.preferences)
     .map(([name, value]) => name + "：" + value)
     .join("，");
@@ -296,6 +366,11 @@ const model: BusinessModel = reactive(
           key: "memory",
           label: "个人偏好",
           members: [memory],
+        }),
+        new DomainGroup({
+          key: "history",
+          label: "会话历史",
+          members: [historySearch],
         }),
       ],
       account: {

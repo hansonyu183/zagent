@@ -33,12 +33,14 @@ func main() {
 		path = "/recovery/" + url.PathEscape(args[1])
 	case len(args) == 2 && args[0] == "govern":
 		path = "/governance/" + url.PathEscape(args[1])
+	case len(args) == 2 && args[0] == "search" && args[1] != "":
+		path = "/history/" + url.PathEscape(args[1]) + "/search"
 	case len(args) == 2 && args[0] == "memory" && args[1] != "":
 		path = "/memory/" + url.PathEscape(args[1])
 	case len(args) == 2 && args[0] == "audit":
 		path = "/operations/" + url.PathEscape(args[1])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: zagentctl status [agent] | memory AGENT | audit ID | govern ACTION | recovery ACTION (password on stdin, then JSON for govern/recovery)")
+		fmt.Fprintln(os.Stderr, "usage: zagentctl status [agent] | memory AGENT | search AGENT | audit ID | govern ACTION | recovery ACTION (password on stdin, then JSON for search/govern/recovery)")
 		os.Exit(2)
 	}
 	res := run(path)
@@ -91,7 +93,7 @@ func run(path string) result {
 	}
 	token = session.Token
 	defer call("DELETE", "/sessions", nil)
-	if strings.HasPrefix(path, "/governance/") || strings.HasPrefix(path, "/recovery/") {
+	if strings.HasPrefix(path, "/history/") || strings.HasPrefix(path, "/governance/") || strings.HasPrefix(path, "/recovery/") {
 		if !in.Scan() {
 			return result{}
 		}

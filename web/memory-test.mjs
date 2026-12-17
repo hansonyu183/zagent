@@ -1,6 +1,6 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { person } from "./person-test.mjs";
 import { createInterface } from "node:readline";
 
 const [, , base, cliPath] = process.argv;
@@ -14,38 +14,17 @@ async function advance(event) {
 const browser = await chromium.launch();
 try {
   for (const admin of [false, true]) {
-    const page = await browser.newPage();
-    page.setDefaultTimeout(5000);
     const password = admin ? (await input.next()).value : "abc123";
-    await page.goto(base);
-    await page.getByLabel("登录名").fill(admin ? "admin" : "trial:worker");
-    await page.getByLabel("密码", { exact: true }).fill(password);
-    const status = page.waitForResponse(base + "/status");
-    await page.getByRole("button", { name: "登录" }).click();
-    const initial = await status;
-    assert.equal(initial.status(), admin ? 200 : 403);
-    await page
-      .getByText(admin ? "运行中" : "无管理权限")
-      .first()
-      .waitFor();
-    await page.getByText(initial.headers()["x-operation-id"]).first().waitFor();
-    assert.equal(
-      await page.getByRole("link", { name: "平台治理" }).count(),
-      admin ? 1 : 0,
+    const { page, command } = await person(
+      browser,
+      base,
+      cliPath,
+      admin,
+      password,
     );
     await page.getByRole("link", { name: "个人偏好" }).click();
     async function compare(agent, code, message, version) {
-      const cli = spawnSync(cliPath, ["memory", agent], {
-        env: {
-          ZAGENT_PORT: new URL(base).port,
-          ZAGENT_OPERATOR: admin ? "admin" : "worker",
-          OIT_LEDGER: admin ? "" : "trial",
-        },
-        input: password + "\n",
-      });
-      const result = JSON.parse(cli.stdout);
-      assert.equal(cli.status, code === 200 ? 0 : 1);
-      assert.equal(result.code, code);
+      const result = command(["memory", agent], code);
       await page.getByLabel("偏好所属 Agent 编号").last().fill(agent);
       const pending = page.waitForResponse(base + "/memory/" + agent);
       await page.getByRole("button", { name: "查询", exact: true }).click();

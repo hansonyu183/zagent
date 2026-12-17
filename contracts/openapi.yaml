@@ -70,6 +70,50 @@ paths:
         '403': {description: Caller or host denied access}
         '409': {description: Ambiguous target partition}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /history/{agent}/search:
+    post:
+      summary: Search currently authorized history as the bound employee or system administrator
+      description: Only locators are returned. A match does not grant access to the original content.
+      parameters:
+        - {name: agent, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        description: JSON body up to 4096 bytes. Do not put search terms in the URL.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [term]
+              properties:
+                term: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Authorized locators in host order, empty when no visible matches remain
+          headers:
+            X-Operation-ID: {$ref: '#/components/headers/Operation'}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [hits]
+                properties:
+                  hits:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [messageId, conversationId, turn]
+                      properties:
+                        messageId: {type: string}
+                        conversationId: {type: string}
+                        turn: {type: integer, format: int64}
+        '400': {description: Invalid target, query parameters, or search body}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Caller or host denied access}
+        '409': {description: Ambiguous target partition}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /status:
     get:
       summary: Read the host management instance

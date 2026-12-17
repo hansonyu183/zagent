@@ -31,11 +31,12 @@ type service struct {
 	mu              sync.Mutex
 	sessions        map[string]session
 	readPreferences ReadPreferences
+	searchHistory   SearchHistory
 	organizationSync
 }
 
-func Register(mux *http.ServeMux, db *pgxpool.Pool, password string, read ReadPreferences) error {
-	s := &service{db: db, password: password, readPreferences: read}
+func Register(mux *http.ServeMux, db *pgxpool.Pool, password string, read ReadPreferences, search SearchHistory) error {
+	s := &service{db: db, password: password, readPreferences: read, searchHistory: search}
 	return s.register(mux)
 }
 
@@ -46,7 +47,8 @@ func (s *service) register(mux *http.ServeMux) error {
 	s.started = time.Now().UTC()
 	s.sessions = make(map[string]session)
 	mux.HandleFunc("POST /sessions", s.login)
-	mux.HandleFunc("GET /memory/{agent}", s.memory)
+	mux.HandleFunc("GET /memory/{agent}", s.personal(s.memory))
+	mux.HandleFunc("POST /history/{agent}/search", s.personal(s.search))
 	mux.HandleFunc("GET /status", s.protected(s.status))
 	mux.HandleFunc("GET /operations/{id}", s.protected(s.history))
 	mux.HandleFunc("GET /events/{id}", s.protected(s.history))

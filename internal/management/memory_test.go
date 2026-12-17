@@ -10,7 +10,6 @@ import (
 
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
-	"github.com/hansonyu183/zagent/tests/oit"
 )
 
 // A real management login and binding with a recording host client. No Inbox access.
@@ -30,13 +29,8 @@ func TestMemoryAccess(t *testing.T) {
 		return 2, map[string]string{"语言": "中文"}, nil
 	}
 	mux := http.NewServeMux()
-	check(Register(mux, db, "fixture", read))
-	_, err := db.Exec(ctx, "INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES('alice','test','east','worker',true)")
-	check(err)
-	ids, err := oit.New(ctx, db, oittest.Server, nil, nil)
-	check(err)
-	check(ids.Reserve(ctx, b, oit.User, true))
-	check(ids.Connect(ctx, b, oittest.LoginAs(t, b.Ledger, b.Operator).Token))
+	check(Register(mux, db, "fixture", read, nil))
+	ids := bindPerson(t, db, b, check)
 	call := func(method, path, body, token string, want int) string {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))

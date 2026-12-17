@@ -21,7 +21,7 @@ go run ./cmd/zagent
 
 服务仅监听回环地址，默认打开 http://127.0.0.1:8737/ 。可用 ZAGENT_PORT 同步修改服务和 CLI 端口。宿主机进程从当前目录提供 web/dist、/openapi.yaml 和 /sandbox.yaml，启动时在指定数据库建管理审计表。结束进程后执行 `docker compose down` 保留数据卷。
 
-- 登录名填 admin 或 `账套:操作员`。管理员登录后显示管理实例状态，可输入 Agent 编号查询沙箱，操作编号优先用于回读审计。普通员工登录后只显示个人偏好，管理状态查询仍为 403。
+- 登录名填 admin 或 `账套:操作员`。管理员登录后显示管理实例状态，可输入 Agent 编号查询沙箱，操作编号优先用于回读审计。普通员工登录后只显示个人偏好和会话历史，管理状态查询仍为 403。
 - 接入 OIT 时在服务端设置可信本机 OIT_URL（例如 http://127.0.0.1:8080）。经 oit-go 服务接口登录，再按会话读取账套和操作员编号。每次管理请求都复核该身份。只有显式配置的 OIT_ADMIN（一个 `账套:操作员编号`）获得管理权，默认无人获权。OIT 自身管理员标志无效。授权配置变更后重启。管理服务不接收员工消息，不转发工具调用。
 - 启用[沙箱操作](sandbox.md)时同时设置 ZAGENT_SOCKET 为专用引擎 Unix socket 绝对路径、ZAGENT_IMAGE 为宿主已安装的受信镜像。复用同一管理会话和权限。
 - CLI 从标准输入读取一行密码，输出 JSON，非成功退出码表示查询失败。示例在另一终端执行，OIT 登录还须导出 OIT_LEDGER 并将 ZAGENT_OPERATOR 改为操作员编号。
@@ -74,13 +74,21 @@ if !ok {
 
 管理包保留请求、会话和凭证。不得缓存或从客户端反序列化范围。解析成功只确定身份，不授予内容访问。C 在检索、解析旧引用时仍需独立核验目标和来源现权。既有管理接口仍限管理员。
 
+### 会话历史搜索
+
+Web 打开“会话历史”，输入目标 Agent 编号和检索词。CLI 使用 `zagentctl search "$AGENT"`，标准输入第一行为密码，第二行为单行 JSON，例如 `{"term":"采购"}`。两端共用 [POST /history/{agent}/search](../contracts/openapi.yaml)。请求体最多 4096 字节，检索词不得为空。URL、命令参数和审计不包含检索词。成功返回 hits，按宿主顺序列出 messageId、conversationId 和 turn，不返回正文、摘要或原生会话 ID。每次查询和翻页重新请求，不凭命中授权引用。空数组表示没有可见命中。
+
+`management.Register` 第五参注入 [SearchHistory](../internal/management/search.go)。与当前偏好共用人员、目标核验及脱敏审计。本人传本次核实的账套和操作员，限定当前有效绑定的本人 Agent。系统管理员传空 self 和 admin=true，无需另行审批。受信宿主仍须独立确定唯一目标分区并调用 [#162 的 HistoryIndex.Search](https://github.com/hansonyu183/zagent/blob/6d28ccd/adapters/freehand/sync.go)，逐条复核原消息、偏好版本及来源许可。仅投影 [HistoryHit](../internal/endpoint/history.go)。拒绝返回 403，分区歧义返回 409。宿主客户端由 A 接入，当前标准命令传 nil，授权范围内的有效搜索返回 503。管理服务不持有私库连接。
+
+定向验证沿用下文隔离登录环境，使用合成账套 trial（加载 tests/management/ledger.sql 和 directory.sql）和空管理库 za44search。构建 web/dist，安装 Playwright Chromium 并设置 ZA44_CLI 指向 zagentctl 绝对路径后执行 `PGDATABASE=za44search go test -race -count=1 -run '^TestHistorySearch$' ./internal/management`。使用合成宿主返回，验证员工、管理员两端查阅及审计，不代表私库检索已联通。
+
 ### 当前个人偏好只读入口
 
 Web 打开“个人偏好”，填写 Agent 编号后查询。CLI 使用相同的登录环境和密码输入，运行 `zagentctl memory "$AGENT" < "$PASSWORD_FILE"`。普通员工限本人，系统管理员可指定目标。两端显示或输出操作编号、版本和当前偏好。200 且 preferences 为 {} 表示暂无偏好，503 表示读取服务未接通或暂不可用。CLI 成功时输出 id、code 和 data，失败时退出码非零且不输出偏好。
 
 两端凭管理会话调用 [GET /memory/{agent}](../contracts/openapi.yaml)。请求不带查询参数或正文。成功只返回当前 version 与 preferences，禁止缓存。管理审计使用请求人摘要、路由、状态码，目标核对阶段起在 status 记录目标摘要。审计失败不返回内容。
 
-标准命令在 `management.Register(mux, platform, password, read)` 第四参注入 [ReadPreferences](../internal/management/memory.go) 的[私有客户端](../internal/freehandhost/preferences/socket.go)。未配置或读端不可达时，符合资格的查阅请求返回 503。不得把 Inbox.DB、私有库凭证、收件器或消息交给管理服务。该接口不提供写入、历史对话或历史版本。
+标准命令在 `management.Register(mux, platform, password, read, search)` 第四参注入 [ReadPreferences](../internal/management/memory.go) 的[私有客户端](../internal/freehandhost/preferences/socket.go)。未配置或读端不可达时，符合资格的查阅请求返回 503。不得把 Inbox.DB、私有库凭证、收件器或消息交给管理服务。该接口不提供写入、历史对话或历史版本。
 
 - 普通用户的 target 必须等于本次本人 Agent。仅传经核验的 self 账套和操作员、目标及 admin=false。宿主再次 ResolveSelf 复核目标，按账套、操作员、Agent 三项精确读取。
 - 系统管理员无需另行审批。管理端传 admin=true 和空 self，宿主按指定 Agent 读取，不冒用员工身份。不得猜测多归属分区或拼接不同分区。歧义返回 governance.Conflict（409），越权返回 governance.Forbidden（403）。
