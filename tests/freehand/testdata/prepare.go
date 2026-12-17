@@ -35,6 +35,7 @@ func TestPrepareSigned(t *testing.T) {
 	_, err = rand.Read(h.sessions.key)
 	check(err)
 	ledger := "trial"
+	history := os.Getenv("ZA44_HISTORY") == "1"
 	var ref firstsend.Context
 	if name := os.Getenv("ZA40_WEST"); name != "" {
 		ledger = "west"
@@ -66,24 +67,38 @@ func TestPrepareSigned(t *testing.T) {
 		m := prepared.Message
 		deliver, err := h.signMessage(r, db, key, firstsend.Deliver, m)
 		check(err)
+		if history {
+			return signed{Message: m, Deliver: deliver}
+		}
 		read, err := h.signMessage(r, db, key, firstsend.Read, firstsend.Message{MessageID: m.MessageID, ConversationID: m.ConversationID})
 		check(err)
 		return signed{m, deliver, read}
 	}
-	const first = "首轮 cold-marker"
-	const next = "续聊 hot-marker"
-	m := prepare("one", "chat", first, "")
-	retry := prepare("one", "business", first, "")
-	ref = firstsend.Context{}
-	messages := []signed{m, retry, prepare("two", "business", next, m.Message.ConversationID)}
-	if os.Getenv("ZA40_UPDATE") == "1" {
-		messages = append(messages, prepare("three", "chat", "fresh-marker", ""))
+	var messages []signed
+	if history {
+		rows := *ref.Selection
+		for i, id := range []string{"one", "two"} {
+			ref = firstsend.Context{Document: &rows[i].Document}
+			messages = append(messages, prepare(id, "business", "请归纳此单", ""))
+		}
+		ref = firstsend.Context{}
+		messages = append(messages, prepare("three", "chat", "history-next", messages[1].Message.ConversationID))
 	} else {
-		messages = append(messages, prepare("two", "chat", next, ""))
-	}
-	if os.Getenv("ZA49_HOLD") == "1" {
-		ref.Selection = m.Message.Context.Selection
-		messages = append(messages, prepare("held", "business", "held-marker", ""))
+		const first = "首轮 cold-marker"
+		const next = "续聊 hot-marker"
+		m := prepare("one", "chat", first, "")
+		retry := prepare("one", "business", first, "")
+		ref = firstsend.Context{}
+		messages = []signed{m, retry, prepare("two", "business", next, m.Message.ConversationID)}
+		if os.Getenv("ZA40_UPDATE") == "1" {
+			messages = append(messages, prepare("three", "chat", "fresh-marker", ""))
+		} else {
+			messages = append(messages, prepare("two", "chat", next, ""))
+		}
+		if os.Getenv("ZA49_HOLD") == "1" {
+			ref.Selection = m.Message.Context.Selection
+			messages = append(messages, prepare("held", "business", "held-marker", ""))
+		}
 	}
 	data, err := json.Marshal(messages)
 	check(err)

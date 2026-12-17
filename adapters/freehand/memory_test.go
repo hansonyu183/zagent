@@ -79,19 +79,50 @@ func TestPersonalMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	send("lookup", "first", "/记忆", "格式=表格")
+	sessions := func(want int) {
+		t.Helper()
+		ids, err := b.HistorySessions(ctx, owner)
+		if err != nil || len(ids) != want {
+			t.Fatal("history sessions", len(ids), err)
+		}
+	}
+	sessions(1)
+	if _, err = b.CopyAB(ctx, "lookup", "first"); err == nil {
+		t.Fatal("local preference receipt reusable")
+	}
+	held, err := b.CopyAB(ctx, "d", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAB := b.CheckAB
 	b.CheckAB = nil
 	if _, err = b.Read(ctx, "lookup", "first"); err == nil {
 		t.Fatal("prior source not rechecked")
 	}
+	b.CheckAB = checkAB
 	capture("格式=表格")
 	send("e", "prefs", "/记忆 修改 格式 列表", "已修改格式=列表")
 	send("a", "prefs", "/记忆 记住 格式 表格", "已记住格式=表格")
 	send("f", "second", "two", "recorded")
 	capture("格式=列表")
 	send("g", "prefs", "/记忆 忘记 格式", "已忘记格式")
+	sessions(0)
+	if _, err = b.CopyAB(ctx, "d", "first"); err == nil {
+		t.Fatal("old preference reusable")
+	}
+	if _, err = b.SummarizeAB(ctx, held); err == nil {
+		t.Fatal("held copy reusable")
+	}
+	if _, err = b.HandoffAB(ctx, nil, held); err == nil {
+		t.Fatal("stale handoff")
+	}
+	if got, err := b.Read(ctx, "lookup", "first"); err != nil || got != "格式=表格" {
+		t.Fatal("original receipt unavailable", err)
+	}
 	reject("h", "second", "continue", freehand.ErrMemoryChanged)
 	send("i", "third", "three", "recorded")
 	capture("")
+	sessions(1)
 	current = freehand.Scope{}
 	if _, err = b.Read(ctx, "b", "prefs"); err == nil {
 		t.Fatal("revoked read")

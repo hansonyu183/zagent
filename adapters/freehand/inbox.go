@@ -166,6 +166,9 @@ var ErrUnknown = errors.New("reconcile by original message ID")
 func (b Inbox) scope(ctx context.Context, purpose, id, conversation string) (Scope, error) {
 	if b.Current != nil && strings.TrimSpace(id) != "" && strings.TrimSpace(conversation) != "" {
 		s, err := b.Current(ctx, purpose, id, conversation)
+		if err == errSource {
+			return Scope{}, errSource
+		}
 		if err == nil && s.Ledger != "" && s.Operator != "" && s.Agent != "" {
 			return s, nil
 		}
@@ -185,10 +188,15 @@ func outcome(terminal, done bool) error {
 	return ErrUnknown
 }
 
+// Fingerprint domains are disjoint only for supported entry names.
+func (m Message) supported() bool {
+	return (m.Entry == "chat" || m.Entry == "business") && strings.TrimSpace(m.Text) != "" && m.ReplyTo == ""
+}
+
 // Cancel the delivery context to interrupt a running turn. Reconcile with
 // Read under a fresh authenticated context, never by retrying execution.
 func (b Inbox) Deliver(ctx context.Context, m Message) error {
-	if b.Command == nil || (m.Entry != "chat" && m.Entry != "business") || strings.TrimSpace(m.Text) == "" || m.ReplyTo != "" {
+	if b.Command == nil || !m.supported() {
 		return errors.New("unsupported delivery")
 	}
 	s, err := b.scope(ctx, "deliver", m.MessageID, m.ConversationID)
@@ -319,9 +327,14 @@ func (b Inbox) checkSources(ctx context.Context, s Scope, refs []string, payable
 
 // Read never invokes the runtime. Absence does not establish non-acceptance.
 func (b Inbox) Read(ctx context.Context, id, conversation string) (string, error) {
+	copy, err := b.history(ctx, id, conversation)
+	return copy.text, err
+}
+
+func (b Inbox) history(ctx context.Context, id, conversation string) (HistoryCopy, error) {
 	s, err := b.scope(ctx, "read", id, conversation)
 	if err != nil {
-		return "", err
+		return HistoryCopy{}, err
 	}
 	var reply *string
 	var refs []string
@@ -330,15 +343,15 @@ func (b Inbox) Read(ctx context.Context, id, conversation string) (string, error
  WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND (native_session IS NOT NULL OR reply IS NOT NULL)`,
 		s.Ledger, s.Operator, id, s.Agent, conversation).Scan(&reply, &refs, &payable)
 	if err != nil {
-		return "", ErrUnknown
+		return HistoryCopy{}, ErrUnknown
 	}
 	if err = b.checkSources(ctx, s, refs, payable); err != nil {
-		return "", err
+		return HistoryCopy{}, err
 	}
 	if reply == nil {
-		return "", ErrCancelled
+		return HistoryCopy{}, ErrCancelled
 	}
-	return *reply, nil
+	return HistoryCopy{owner: s, text: *reply, sources: []historySource{{id, conversation, refs, payable}}}, nil
 }
 
 type event struct {

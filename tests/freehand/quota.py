@@ -20,6 +20,7 @@ def postgres(stack, root):
     ctl = ["pg_ctl", "-D", cluster, "-s", "-w"]
     subprocess.run([*ctl, "-l", root / "pg.log", "-o", f"-k {root} -h ''", "start"], check=True)
     stack.callback(subprocess.run, [*ctl, "stop"], check=True)
+    return ctl
 
 
 def management(stack, *, directory="/tmp", **options):

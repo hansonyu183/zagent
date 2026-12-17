@@ -2,6 +2,8 @@
 
 [#40](https://github.com/hansonyu183/zagent/issues/40) 在 [C1](research/frameworks.md) 基础上提供[运行入口](../adapters/freehand/runtime.py)。面向单个已授权的 Agent，每次启动处理一条消息。用户 Agent 与独立 Agent 共用入口，不能从消息指定身份。调用方负责核实渠道、绑定、启用状态及目标容器。管理服务只作配置和审计，不能中转以下报文。
 
+原生会话读取、重启续接和独立记忆限制见 [#44 验收草稿](freehand-history.md)。
+
 ## 部署与调用
 
 构建下述镜像。镜像用 UID 10001 运行，保留 /workspace 私卷，预留 [A2](tools.md) 的 /opt/zagent 工具目录。按 [A1](sandbox.md) 管理启停。受信部署端将无密钥快照安装到容器 /etc/zagent-freehand.json，root 所有，0444。以下为隔离测试网络的示例。
@@ -188,3 +190,21 @@ docker image rm za40:native
 新会话首轮在宿主登记时读取当前偏好，随后由 Freehand 沿用原生上下文。记忆版本改变后旧会话续接返回 ErrMemoryChanged，需要另开会话。已进入执行的请求不追溯取消。模型继续由治理配置指定。运行 `python3 -B -m tests.freehand.memory` 使用真实断网 Freehand 0.1.5、临时 PostgreSQL 和合成身份及授权，独立读取 SQL 与 deepseek-chat 回环请求。未调用供应商，未验管理员读取、自动归纳和恢复。
 
 扩展选型依据（2026-12-17，发行包静态核对）。Freehand 0.1.5 通过 Bash 调用 MCP stdio（2025-06-18），同一用户能直接读写本地文件。[mcp-memory-service 13.4.0](https://pypi.org/project/mcp-memory-service/13.4.0/) 支持本地 sqlite_vec，需新增 Python 依赖和向量扩展，stdio 没有远程 OAuth 范围。[参考服务 2.2.3](https://www.npmjs.com/package/@modelcontextprotocol/server-memory/v/2.2.3) 需要 Node 24 以上，读写整份 JSONL 图。每 Agent 分库可隔离文件，二者均缺少对本人逐次验签及原来源撤权的强制检查。采用私有宿主存储，未安装第三方服务或同步资料。
+
+### 员工本人入口（#44）
+
+受信的 **同进程** OIT 渠道宿主在安装后配置 [channel.Freehand](../adapters/channel/freehand.go)，替代自行拼装接收器。沿用 #145 的 Channel.Manage 处理 status/wake。仅在负责 Freehand 本人入口的部署显式打开 PersonalMemory，零值关闭。启动前完成上述私有库升级并配套 #149 热态检查。公钥来自独立受信配置，CheckEntry 和 CheckSource 均由部署方提供，不能从报文或测试常量推导。AB 和应付核权沿用宿主私有套接字。下面的类型来自 oit-go 的 httpapi 包及其内部 firstsend 和 identity 包。
+
+```go
+host := channel.Freehand[firstsend.Message, ChannelReceipt]{
+    Platform: platform, Inbox: private, MessageKey: messagePublicKey,
+    PersonalMemory: true, CheckEntry: checkEntry, CheckSource: checkSource,
+}
+c.Probe = func(ctx context.Context, a identity.Actor) (AgentEntry, error) {
+    return host.Probe(ctx, string(a.Ledger), string(a.Operator))
+}
+```
+
+每次 Dispatch 用当前员工探测，只有核实休眠才返回空入口。交付使用原签名消息，成功后由 Dispatch 另签 read 回读。重试保持原键。ErrMemoryChanged 需要新会话，渠道已标记 attempted 的旧请求只能按原 ID 对账。此处没有安装上游启动接线、跨进程传输或管理正文接口。按[用户安装验收](freehand-install.md)准备独立引擎、空 za-data-alice 卷、回环 host 镜像及 OIT_SRC，运行 `python3 -B -m tests.freehand.employee`。只在临时归档内运行 oit-go ae86e70 的真实 Dispatch，使用合成员工、策略和模拟推理。
+
+**历史消费**。#89 的 read_delta 对首轮完整原生文本核准，带偏好的输入与签名正文不同。不得去前缀猜原文、扩大许可或把本地命令回执当作原生轮次。受信宿主在静止快照上调用 `Inbox.HistorySessions`，按本人范围选取有完成回执的非空原生会话，复核末轮及其继承的来源。采集、CopyAB 和 SummarizeAB 内部使用 `ForHistory()`，调用方传入原 Inbox。HandoffAB 通过 CopyAB 逐项筛选近期问答及摘要的所有来源，再用 SummarizeAB 复核保留项。控制回执、无首轮或偏好版本过期的内容不进入新执行，原签名 Read 仍按现权回读。
