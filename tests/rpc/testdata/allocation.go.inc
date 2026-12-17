@@ -37,8 +37,10 @@
 			handle(scheduler.Request{Action: "denied", ID: k.BatchID, Attempt: k.Attempt, Progress: event})
 			continue
 		}
-		must(run(k, i, peer.ID, bill, nil))
-		handle(scheduler.Request{Action: "progress", ID: k.BatchID, Attempt: k.Attempt})
+		// Renew before D's final approval and recipient check, never between release and Pi.
+		must(run(k, i, peer.ID, bill, func() {
+			handle(scheduler.Request{Action: "progress", ID: k.BatchID, Attempt: k.Attempt})
+		}))
 		r := sent[0]
 		message := fmt.Sprintf("核销分配 凭证号 %s 行号 %d 发生日 %s 分配金额 %s", r.number, r.item, r.date, r.amount)
 		reply, err := freehand.RunTask(ctx, freehandhost.Command(db)(ctx, r.to), message)
