@@ -85,7 +85,7 @@ err := queue.ResumeTransfer(ctx, recipient, scheduler.Transfer{
 
 锁定原批次并核对 UUID 后，由 D 的锁核对最新交接、接收、归属、原轮次及无进度、提交引用和结果证据的等待点。A 复核接收人活动主绑定和调度权限。任何错误回滚。未核清业务结果禁止调用。接收确认不替代批准。
 
-原 agent、plan、occurrence、批次 ID 及任务 UUID 不变。executor 记录执行人，execution_transfer 固定交接 ID。原等待点变为 queued，原轮不能再回复。按执行人的名额和现权领取，claim 成功才增加 attempt。唤醒、领取、等待回复和运行回报核对当前归属与交接。管理撤回仍可由受信宿主按原批次取消。提交结果未知时按上述绑定和状态回读，禁止补发信号。新执行的汇报路由、历史快照恢复、计划迁移及业务结果核实未接通。
+原 agent、plan、occurrence、批次 ID 及任务 UUID 不变。executor 记录执行人，execution_transfer 固定交接 ID。原等待点变为 queued，原轮不能再回复。按执行人的名额和现权领取，claim 成功才增加 attempt。唤醒、领取、等待回复和运行回报核对当前归属与交接。沙箱取消前逐项核对活动任务，任何一项已失去归属则拒绝整批取消。存在已绑定接收人的活动批次时保留原计划，管理撤回仍可由受信宿主按原批次取消。提交结果未知时按上述绑定和状态回读，禁止补发信号。新执行的汇报路由、历史快照恢复、计划迁移及业务结果核实未接通。
 
 专用空 PostgreSQL 设置 PGHOST=127.0.0.1、PGPORT、PGUSER、PGPASSWORD、空闲回环端口 ZA52_PORT 和只读 OIT_SRC，执行 `tests/scheduler/transfer.sh`。临时组合上述版本和 oit-go 7c31386。实际管理登录、选择性转交与确认后，旧交接、撤权、旧端领取及取消、重复信号及放行均未生效。独立 SQL 核对 bob 的 review/first 原批次由 alice 第 2 轮完成，交接 ID 与最新记录相同。第二批已有回执，保持 waiting。合成任务仅验证调度。
 

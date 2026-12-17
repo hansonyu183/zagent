@@ -18,6 +18,8 @@ send := func(agent string, r scheduler.Request, want int) any {
 resume := scheduler.Request{Action: "resume", ID: prior.ID, Attempt: prior.Attempt}
 send(q.From, resume, 403)
 send(q.To, resume, 409)
+send(q.From, scheduler.Request{Action: "cancel", ID: prior.ID}, 403)
+send(q.From, scheduler.Request{Action: "cancel", Plan: ref.Plan}, 403)
 rules := func(value string) {
 	check(commit(func(tx pgx.Tx) error {
 		_, e := governance.SaveTemplate(ctx, tx, governance.Template{Name: "schedule", Rules: map[string]string{"tool:scheduler": value}})
@@ -35,7 +37,7 @@ if release() == nil {
 }
 send(q.From, resume, 409)
 send(q.From, scheduler.Request{Action: "cancel", ID: prior.ID}, 409)
-send(q.From, scheduler.Request{Action: "cancel", Plan: ref.Plan}, 409)
+send(q.From, scheduler.Request{Action: "cancel", Plan: ref.Plan}, 403)
 send(q.From, scheduler.Request{Action: "signal", Kind: "event", Plan: ref.Plan, Event: ref.Occurrence}, 409)
 claim := scheduler.Request{Action: "claim"}
 if send(q.From, claim, 200) != nil {

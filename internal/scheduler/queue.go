@@ -233,7 +233,7 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 			return nil, err
 		}
 		if job.TaskID != "" {
-			if err := checkExecution(ctx, tx, agent, job.Plan, job.Occurrence, job.TaskID); err != nil {
+			if err := checkExecution(ctx, tx, agent, job.Plan, job.Occurrence, job.TaskID, job.ID); err != nil {
 				if errors.Is(err, governance.Forbidden) {
 					continue
 				}

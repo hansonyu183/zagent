@@ -24,7 +24,7 @@ func report(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) e
 		return err
 	}
 	if taskID != "" {
-		if err = checkExecution(ctx, tx, agent, plan, occurrence, taskID); err != nil {
+		if err = checkExecution(ctx, tx, agent, plan, occurrence, taskID, q.ID); err != nil {
 			return err
 		}
 	}
@@ -116,7 +116,7 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 		return err
 	}
 	if taskID != "" {
-		if err := checkExecution(ctx, tx, agent, plan, occurrence, taskID); err != nil {
+		if err := checkExecution(ctx, tx, agent, plan, occurrence, taskID, q.ID); err != nil {
 			return err
 		}
 	}
@@ -125,7 +125,31 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	return err
 }
 
+const cancelTarget = `WHERE (($2::bigint=0 AND agent=$1 AND plan=$3) OR (id=$2 AND (coalesce(executor,agent)=$1 OR ($4 AND agent=$1)))) AND state IN ('queued','running','waiting','verify','checking','held')`
+
 func cancel(ctx context.Context, tx pgx.Tx, agent string, q Request, host bool) error {
+	// Ownership can change before the receiver is allowed to run. Check
+	// every affected task before cancelling even the first one in the plan.
+	if !host {
+		rows, err := tx.Query(ctx, `SELECT plan,occurrence,collaboration_id::text,id FROM scheduler_batches `+cancelTarget+
+			` AND collaboration_id IS NOT NULL FOR UPDATE`, agent, q.ID, q.Plan, host)
+		if err != nil {
+			return err
+		}
+		type task struct {
+			Plan, Occurrence, ID string
+			BatchID              int64
+		}
+		tasks, err := pgx.CollectRows(rows, pgx.RowToStructByPos[task])
+		if err != nil {
+			return err
+		}
+		for _, t := range tasks {
+			if err := checkExecution(ctx, tx, agent, t.Plan, t.Occurrence, t.ID, t.BatchID); err != nil {
+				return err
+			}
+		}
+	}
 	if q.ID == 0 {
 		if err := changed(tx.Exec(ctx, `UPDATE scheduler_plans SET cancelled=true,next_at=NULL
  WHERE agent=$1 AND plan=$2 AND NOT cancelled AND NOT EXISTS(
@@ -135,7 +159,7 @@ func cancel(ctx context.Context, tx pgx.Tx, agent string, q Request, host bool) 
 		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE scheduler_batches SET state='cancelled',expires=NULL
- WHERE (($2::bigint=0 AND agent=$1 AND plan=$3) OR (id=$2 AND (coalesce(executor,agent)=$1 OR ($4 AND agent=$1)))) AND state IN ('queued','running','waiting','verify','checking','held')`, agent, q.ID, q.Plan, host)
+ `+cancelTarget, agent, q.ID, q.Plan, host)
 	if q.ID != 0 {
 		return changed(tag, err)
 	}

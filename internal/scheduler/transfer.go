@@ -68,12 +68,12 @@ func receiver(ctx context.Context, tx pgx.Tx, agent string) error {
 
 // After release accepted_attempt disappears. Pin the actual execution to
 // this transfer, including when a later handover returns to the same person.
-func checkExecution(ctx context.Context, tx pgx.Tx, agent, _, _, id string) error {
+func checkExecution(ctx context.Context, tx pgx.Tx, agent, _, _, id string, batchID int64) error {
 	var moved bool
 	err := tx.QueryRow(ctx, `SELECT b.executor IS NOT NULL FROM collaboration_current_tasks t
  JOIN scheduler_batches b ON b.id=t.batch_id AND b.collaboration_id=t.id
- WHERE t.id=$1 AND t.owner=$2 AND NOT t.paused
- AND t.transfer_id IS NOT DISTINCT FROM b.execution_transfer FOR SHARE`, id, agent).Scan(&moved)
+ WHERE t.id=$1 AND t.owner=$2 AND t.batch_id=$3 AND NOT t.paused
+ AND t.transfer_id IS NOT DISTINCT FROM b.execution_transfer FOR SHARE`, id, agent, batchID).Scan(&moved)
 	if err == pgx.ErrNoRows {
 		return governance.Forbidden
 	}
