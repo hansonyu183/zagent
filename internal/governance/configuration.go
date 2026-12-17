@@ -78,12 +78,57 @@ type Configuration struct {
 
 const FreehandAdapter = "adapters/freehand/runtime.py"
 
-func (c *Configuration) validate(ctx context.Context) error {
-	gateway := os.Getenv("ZAGENT_FREEHAND_GATEWAY")
+// Deployment selects only host-controlled settings. The framework comes from
+// the locked governance revision, never a channel or sandbox.
+func Deployment(framework string) sandbox.FreehandInstaller {
+	f := sandbox.FreehandInstaller{Socket: os.Getenv("ZAGENT_SOCKET")}
+	switch framework {
+	case "freehand":
+		f.Image = os.Getenv("ZAGENT_IMAGE")
+		f.Adapter = FreehandAdapter
+		f.Gateway = os.Getenv("ZAGENT_FREEHAND_GATEWAY")
+		f.FrameworkVersion = "0.1.5"
+	case "codex", "pi":
+		f.RPC = framework
+		f.Image = os.Getenv("ZAGENT_" + strings.ToUpper(framework) + "_IMAGE")
+		f.Adapter = "adapters/rpc/runtime.py"
+		f.Gateway = os.Getenv("ZAGENT_RPC_GATEWAY")
+		if framework == "codex" {
+			f.FrameworkVersion = "0.177.1"
+		} else {
+			f.FrameworkVersion = "1.10.0"
+		}
+	}
+	return f
+}
+
+func (c *Configuration) validate(ctx context.Context, tx pgx.Tx) error {
+	f := Deployment(c.Framework)
+	gateway := f.Gateway
 	if gateway == "" {
 		return Conflict
 	}
-	snapshot := map[string]any{"model": c.Model, "gateway": gateway, "native": c.Native, "department": ""}
+	snapshot := map[string]any{"model": c.Model, "gateway": gateway, "department": ""}
+	if f.RPC == "" {
+		snapshot["native"] = c.Native
+	} else {
+		var native map[string]json.RawMessage
+		if json.Unmarshal(c.Native, &native) != nil || native == nil || len(native) != 0 {
+			return Invalid
+		}
+		// Keep the policy used for admission stable through the schedule operation.
+		if _, err := tx.Exec(ctx, "LOCK TABLE gov_assignments, gov_templates IN SHARE MODE"); err != nil {
+			return err
+		}
+		policies, err := Policies(ctx, tx, []string{c.Agent})
+		if err != nil {
+			return err
+		}
+		if !policies[c.Agent].AllowsCall("shell") {
+			return Forbidden
+		}
+		snapshot["shell"] = "allow"
+	}
 	for _, i := range c.Instructions {
 		level, _, _ := strings.Cut(i.Scope, ":")
 		snapshot[level] = i.Content
@@ -94,7 +139,7 @@ func (c *Configuration) validate(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "python3", "-I", FreehandAdapter, "--validate", c.Model, gateway)
+	cmd := exec.CommandContext(ctx, "python3", "-I", f.Adapter, "--validate", c.Model, gateway)
 	cmd.Stdin = bytes.NewReader(raw)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 	out, err := cmd.Output()
@@ -104,7 +149,7 @@ func (c *Configuration) validate(ctx context.Context) error {
 		Loaded       *bool
 	}
 	if json.Unmarshal(out, &result) != nil || result.Type != "configuration" {
-		return errors.New("Freehand validator unavailable")
+		return errors.New("framework validator unavailable")
 	}
 	if err != nil || !result.Valid || result.Loaded == nil || *result.Loaded || len(result.Digest) != 64 {
 		return Invalid
@@ -115,7 +160,7 @@ func (c *Configuration) validate(ctx context.Context) error {
 }
 
 func SaveFramework(ctx context.Context, tx pgx.Tx, q FrameworkEdit) (any, error) {
-	if q.Framework != "freehand" || q.Expected == nil || *q.Expected < 0 || len(q.Native) == 0 {
+	if Deployment(q.Framework).Adapter == "" || q.Expected == nil || *q.Expected < 0 || len(q.Native) == 0 {
 		return nil, Invalid
 	}
 	return resolve(ctx, tx, q.Agent, &q)
@@ -140,10 +185,25 @@ func ReadConfiguration(ctx context.Context, tx pgx.Tx, q Target) (any, error) {
 	return c, nil
 }
 
+// The Agent row serializes all frameworks. Older per-framework settings
+// remain stored, but only the newest revision can be installed.
+const currentFramework = `SELECT framework,native,version,digest FROM gov_frameworks
+ WHERE agent=$1 ORDER BY version DESC LIMIT 1`
+
+// DesiredDeployment is called with the Agent locked before any Docker change.
+func DesiredDeployment(ctx context.Context, tx pgx.Tx, agent string, version int64) (sandbox.FreehandInstaller, error) {
+	var framework string
+	err := tx.QueryRow(ctx, "SELECT framework FROM ("+currentFramework+") active WHERE version=$2", agent, version).Scan(&framework)
+	if err != nil {
+		return sandbox.FreehandInstaller{}, err
+	}
+	return Deployment(framework), nil
+}
+
 // Serialize the per-Agent revision. Lock even absent instruction scopes against
 // concurrent insertions until configuration and its audit record commit.
 func resolve(ctx context.Context, tx pgx.Tx, agent string, edit *FrameworkEdit) (Configuration, error) {
-	c := Configuration{Agent: agent, Framework: "freehand"}
+	c := Configuration{Agent: agent}
 	var department string
 	err := tx.QueryRow(ctx, "SELECT department FROM gov_agents WHERE id=$1 FOR NO KEY UPDATE", agent).Scan(&department)
 	if err != nil {
@@ -169,16 +229,17 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, edit *FrameworkEdit) 
 	if err != nil {
 		return c, err
 	}
-	err = tx.QueryRow(ctx, "SELECT native,version,digest FROM gov_frameworks WHERE agent=$1 AND framework=$2", agent, c.Framework).Scan(&c.Native, &c.DesiredVersion, &c.Digest)
+	err = tx.QueryRow(ctx, currentFramework, agent).Scan(&c.Framework, &c.Native, &c.DesiredVersion, &c.Digest)
 	if err != nil && (!errors.Is(err, pgx.ErrNoRows) || edit == nil) {
 		return c, err
 	}
 	if edit != nil && *edit.Expected != c.DesiredVersion {
 		return c, Conflict
 	}
-	if err == nil {
+	// A framework switch always advances the Agent revision, even for identical RPC snapshots.
+	if err == nil && (edit == nil || edit.Framework == c.Framework) {
 		old := c.Digest
-		if err = c.validate(ctx); err != nil {
+		if err = c.validate(ctx, tx); err != nil {
 			return c, err
 		}
 		if c.Digest != old {
@@ -191,12 +252,13 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, edit *FrameworkEdit) 
 		}
 	}
 	if edit != nil {
-		old := c.Digest
+		old, framework := c.Digest, c.Framework
+		c.Framework = edit.Framework
 		c.Native = edit.Native
-		if err = c.validate(ctx); err != nil {
+		if err = c.validate(ctx, tx); err != nil {
 			return c, err
 		}
-		if c.Digest == old {
+		if c.Framework == framework && c.Digest == old {
 			return c, nil
 		}
 		c.DesiredVersion++
