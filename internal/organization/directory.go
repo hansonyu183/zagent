@@ -50,8 +50,12 @@ CREATE TABLE IF NOT EXISTS org_snapshots(
  people jsonb NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS org_events(
  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, created_at timestamptz DEFAULT now(),
- ledger text NOT NULL, operator text NOT NULL, agent text NOT NULL, action text NOT NULL,
- pending_stop boolean NOT NULL DEFAULT false);`
+ ledger text NOT NULL, operator text NOT NULL, agent text NOT NULL, action text NOT NULL);
+`
+
+const available = `WITH org_available AS (
+ SELECT a.id FROM gov_agents a WHERE a.enabled AND NOT EXISTS (
+ SELECT FROM org_events e WHERE e.action='handover' AND e.agent IN (a.id,a.owner_id))) `
 
 func New(ctx context.Context, db *pgxpool.Pool, ids *oit.Service, read Source) (*Directory, error) {
 	if read == nil {
@@ -112,8 +116,8 @@ func normalize(ledger string, s Snapshot) (roster, string) {
 func (r roster) permits(from, to string) bool {
 	found := false
 	for id := to; id != ""; {
-		p, ok := r[id]
-		if !ok || !p.available() {
+		p := r[id]
+		if !p.available() {
 			return false
 		}
 		if id == from && from != to {
@@ -132,11 +136,11 @@ func (r roster) permits(from, to string) bool {
 func (d *Directory) CheckDispatch(ctx context.Context, from, to string) error {
 	var people roster
 	var parent, child string
-	err := d.db.QueryRow(ctx, `SELECT s.people,a.operator,b.operator FROM org_snapshots s
+	err := d.db.QueryRow(ctx, available+`SELECT s.people,a.operator,b.operator FROM org_snapshots s
  JOIN oit_bindings a ON a.ledger=s.ledger AND a.agent=$1 AND a.is_primary AND a.state='active'
  JOIN oit_bindings b ON b.ledger=s.ledger AND b.agent=$2 AND b.is_primary AND b.state='active'
- JOIN gov_agents ga ON ga.id=a.agent AND ga.enabled
- JOIN gov_agents gb ON gb.id=b.agent AND gb.enabled
+ JOIN org_available ga ON ga.id=a.agent
+ JOIN org_available gb ON gb.id=b.agent
  WHERE s.problem='' AND s.checked_at>now()-$3::interval`, from, to, interval).Scan(&people, &parent, &child)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !people.permits(parent, child) {
 		return oit.ErrDenied
@@ -162,11 +166,16 @@ func (d *Directory) Refresh(ctx context.Context, ledger string) error {
 		return err
 	}
 	snapshot, readErr := d.read(ctx, ledger)
-	people, problem := normalize(ledger, snapshot)
-	if readErr != nil {
-		problem = "unavailable"
+	var people roster
+	problem := "unavailable"
+	if readErr == nil && ctx.Err() == nil {
+		people, problem = normalize(ledger, snapshot)
 	}
 	if problem != "" {
+		// The request may have expired during the read. Use the held ledger
+		// lock to persist denial before allowing another refresh.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 		if _, err = tx.Exec(ctx, "UPDATE org_snapshots SET problem=$2 WHERE ledger=$1", ledger, problem); err != nil {
 			return err
 		}
@@ -187,5 +196,31 @@ func (d *Directory) Refresh(ctx context.Context, ledger string) error {
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
-	return d.revoke(ctx, ledger)
+	return d.ids.RevokeDisabled(ctx, ledger)
+}
+
+// PrepareReminder checks platform availability on both sides of the OIT
+// calls. The trusted batch host still owns tool and channel approvals.
+func (d *Directory) PrepareReminder(ctx context.Context, monitor, recipient oit.Proof, day string) ([]oit.Payable, error) {
+	check := func() error {
+		var n int
+		if err := d.db.QueryRow(ctx, available+"SELECT count(*) FROM org_available WHERE id IN ($1,$2)", monitor.Agent, recipient.Agent).Scan(&n); err != nil {
+			return err
+		}
+		if n != 2 {
+			return oit.ErrDenied
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return nil, err
+	}
+	rows, err := d.ids.PayableDetails(ctx, monitor, recipient, day)
+	if err != nil {
+		return nil, err
+	}
+	if err = check(); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
