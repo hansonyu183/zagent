@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,11 +94,33 @@ func handoff(t *testing.T, scenario string) {
 		login := oittest.LoginAs(t, "trial", operator)
 		sessions[agent] = oit.Request{Agent: agent, Sessions: map[string]string{"trial": login.Token}}
 	}
-	// A current session verifies identity only. The fixture directly drives decisions.
-	employee := func(user string) oit.Identity {
-		id, err := service.Organization(ctx, sessions[user])
-		check(t, err)
-		return id
+	decide := func(tc trial, action string) {
+		// Close the display transaction before asking for a fresh proof.
+		if !t.Run(tc.ref.Occurrence+"-"+action, func(t *testing.T) {
+			user, err := service.Organization(ctx, sessions[tc.approver])
+			check(t, err)
+			intent := collaboration.Intent{Employee: user, RequestID: tc.id, Action: action}
+			review := collaboration.Review
+			if action == "revoked" {
+				review = collaboration.ReviewRevocation
+			}
+			check(t, commit(func(tx pgx.Tx) error {
+				var err error
+				intent.Shown, err = review(ctx, tx, tc.id, user)
+				return err
+			}))
+			if intent.Shown != tc.request {
+				t.Fatal("unexpected collaboration display")
+			}
+			t.Setenv("ZA39_BIN", filepath.Join(os.Getenv("ZA39_BIN"), operators[tc.approver]))
+			key, sign := signer(t)
+			proof := sign(intent)
+			check(t, commit(func(tx pgx.Tx) error {
+				return collaboration.ApplySignedIntent(ctx, tx, intent, key, proof)
+			}))
+		}) {
+			t.FailNow()
+		}
 	}
 	_, err := db.Exec(ctx, scheduler.Schema+collaboration.Schema+scheduler.TaskSchema)
 	check(t, err)
@@ -199,9 +223,12 @@ func handoff(t *testing.T, scenario string) {
 		check(t, report(*tc, "wait"))
 	}
 	var trials []trial
+	var modes []string
+	if !withdraw {
+		modes = strings.Split(os.Getenv("ZA49_MODES"), ",")
+	}
 	for _, pair := range pairs {
 		from, to := pair[0], pair[1]
-		modes := []string{"pause", "revoke", "send", "expire"}
 		if withdraw {
 			switch to {
 			case "alice", "bob":
@@ -355,8 +382,7 @@ func handoff(t *testing.T, scenario string) {
 		checkpoint(t, "pending")
 	}
 	for _, tc := range trials {
-		approver := employee(tc.approver)
-		check(t, commit(func(tx pgx.Tx) error { return collaboration.Decide(ctx, tx, tc.id, approver, "approved") }))
+		decide(tc, "approved")
 		_, err := approved(tc)
 		check(t, err)
 		check(t, report(tc, "resume"))
@@ -415,8 +441,7 @@ func handoff(t *testing.T, scenario string) {
 				return collaboration.PauseTask(ctx, tx, tc.request.TaskID, tc.request.Responder)
 			}))
 		case "revoke":
-			approver = employee(tc.approver)
-			check(t, commit(func(tx pgx.Tx) error { return collaboration.Revoke(ctx, tx, tc.id, approver) }))
+			decide(tc, "revoked")
 		}
 		if err := release(tc, result); !errors.Is(err, governance.Forbidden) {
 			t.Fatal(tc.mode, "release", err)
