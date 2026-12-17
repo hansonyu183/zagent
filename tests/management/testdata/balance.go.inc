@@ -33,7 +33,7 @@ func TestBalance(t *testing.T) {
 		return e
 	}))
 	filters := map[string]string{"ledger": "trial", "report": "ds_012", "supplier": "S1", "due_through": "2026-01-31"}
-	scope := collaboration.Scope{Origin: "采购自办", Purpose: "核对应付", Work: "只汇总未结余额", Data: fmt.Sprintf("%s %s %s 到期日不晚于 %s", filters["ledger"], filters["report"], filters["supplier"], filters["due_through"]), Operation: "只读", Expected: "仅未结余额合计"}
+	scope := collaboration.Scope{Origin: "采购自办", Purpose: "核对应付", Work: "只核对 ds_012 报表余额", Data: fmt.Sprintf("%s %s %s 单据日期从 2025-10-01 起，到期日不晚于 %s", filters["ledger"], filters["report"], filters["supplier"], filters["due_through"]), Operation: "只读", Expected: "仅 ds_012 报表余额合计"}
 	ask := func(from, to, event string) (string, collaboration.Request) {
 		ref := batch(to, event)
 		var id string
@@ -177,7 +177,7 @@ func TestBalance(t *testing.T) {
 	}
 	check(perform(id, shown, "procurement", "S1", "ok", nil))
 	denied(commit(func(tx pgx.Tx) error { return scheduler.Allowed(ctx, tx, "procurement", op) }))
-	ledger, err := pgx.Connect(ctx, "dbname="+name+"_ledger")
+	ledger, err := pgx.Connect(ctx, "dbname="+name+"_east")
 	check(err)
 	defer ledger.Close(ctx)
 	var amount string
@@ -227,5 +227,13 @@ func TestBalance(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatal("unexpected disclosure")
 	}
+	var states string
+	check(db.QueryRow(ctx, `SELECT string_agg(b.occurrence||'='||r.state,',' ORDER BY b.occurrence)
+ FROM collaboration_requests r JOIN collaboration_tasks t ON t.id=r.task_id
+ JOIN scheduler_batches b ON b.id=t.batch_id`).Scan(&states))
+	if states != "balance=approved,cancelled=cancelled,lost=approved,new=pending,refused=rejected,revoked=revoked" {
+		t.Fatal("wrong decision records", states)
+	}
+	t.Log(states)
 	t.Log("one approved balance matched API and SQL, revoked in-flight result withheld, finance lost source access")
 }
