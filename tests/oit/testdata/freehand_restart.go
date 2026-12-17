@@ -49,12 +49,12 @@ func TestFreehandRestart(t *testing.T) {
 		must(directory.Refresh(ctx, "east"))
 		_, err = db.Exec(ctx, sandbox.Schema)
 		must(err)
-		vault := make([]byte, 32)
-		_, err = rand.Read(vault)
+		material := make([]byte, 48)
+		_, err = rand.Read(material)
 		must(err)
-		t.Setenv("ZAGENT_VAULT_KEY", hex.EncodeToString(vault))
+		t.Setenv("ZAGENT_VAULT_KEY", hex.EncodeToString(material[:32]))
 		must(pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-			if _, err := governance.SaveKey(ctx, tx, governance.Key{ID: "local", Provider: "script", Account: "test", Secret: rand.Text()}); err != nil {
+			if _, err := governance.SaveKey(ctx, tx, governance.Key{ID: "local", Provider: "script", Account: "test", Secret: hex.EncodeToString(material[32:])}); err != nil {
 				return err
 			}
 			if _, err := governance.Configure(ctx, tx, governance.Model{Agent: "buyer", Key: "local", Model: "probe", Rate: 2}); err != nil {
