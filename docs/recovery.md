@@ -152,3 +152,17 @@ LC_ALL=C GOPROXY=off ZAGENT_IMAGE=za52init:base python3 -B -m tests.recovery.doc
 ```
 
 2026-12-17，Docker 29.5.2、Freehand 0.1.5、PostgreSQL 18.4、restic 0.20.0。原镜像复现手动备份 409。修复后同镜像备份成功，独立恢复快照并从工作区归档读回合成文件。沙箱用户另写 /opt/zagent/untracked 后返回 409，原文件仍可读，仓库未新增快照。
+
+### 独立 Agent 历史归属核对（#52）
+
+使用空白专用 Docker 引擎，设置 ZAGENT_SOCKET 指向该引擎。准备本机缓存的 Go 依赖、PostgreSQL、Python 3、restic 和私有 TMPDIR。脚本创建仅监听临时 Unix 套接字的数据库、回环管理服务、随机密钥和本地仓库。只验证平台数据，不创建工作容器。
+
+```sh
+GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/recovery/owner.py
+```
+
+通过治理 API 创建同属一人的三个独立 Agent，分别通过调度入口生成一个未取消的排队批次。手动加密备份后停止源管理服务。当前没有负责人变更 API，仅在测试权威库通过 SQL 改变 owner_id，保持启用状态和调度策略不变。每次核对期间冻结源库，不启动执行端。用 zagent-recovery 恢复到新库，分开核对身份、启用、计划放行和实际领取。
+
+本项只验证 [#21](https://github.com/hansonyu183/zagent/issues/21) 的恢复端隔离。核对与调度控制命令由受信宿主执行，不代表原负责人登录。未覆盖 [#57](https://github.com/hansonyu183/zagent/issues/57) 的人员转交、旧用户会话授权、任务接收确认、审批权迁移、工作区移交或异机恢复。
+
+2026-12-17 本机 PostgreSQL 18.4、restic 0.20.0、Docker 29.5.2 实测。三批历史记录均为 queued。备份后换负责人，身份核对拒绝，启用返回 409，仍停用且隔离，领取返回 403。另一组先核实身份、启用并重新分配调度权限，再变更权威库负责人，计划放行拒绝，领取为空。两次拒绝后所有放行时间仍为空，在线计划和批次均为零。归属不变的对照经核权放行，只有原批次 3 进入第 2 轮 running。
