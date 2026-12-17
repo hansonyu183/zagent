@@ -14,14 +14,21 @@ import subprocess, sys, threading
 from http.server import HTTPServer
 from pathlib import Path
 from chat import Chat
+from codex_probe import Responses
 
-class Capture(Chat):
+class Capture(Chat, Responses):
     def do_POST(self):
         Path("/tmp/request").write_bytes(self.rfile.read(int(self.headers["Content-Length"])))
-        self.stream(None, "recorded")
+        if self.path == "/v1/responses":
+            self.respond(None, "recorded", 1)
+        elif self.path == "/v1/chat/completions":
+            self.stream(None, "recorded")
+        else:
+            self.send_error(404)
 
+Path("/tmp/request").unlink(missing_ok=True)
 with HTTPServer(("127.0.0.1", 8080), Capture) as server:
-    threading.Thread(target=server.handle_request, daemon=True).start()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     sys.exit(subprocess.call(sys.argv[1:]))
 """
 
@@ -31,7 +38,8 @@ def offline_sandbox(stack, image):
         "run", "-d", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", image
     )
     stack.callback(docker, "rm", "-f", name)
-    upload(name, "/tmp/chat.py", Path("tests/frameworks/chat.py").read_text())
+    for script in ("chat.py", "codex_probe.py"):
+        upload(name, "/tmp/" + script, (Path("tests/frameworks") / script).read_text())
     upload(name, "/tmp/capture.py", CAPTURE)
     return name
 

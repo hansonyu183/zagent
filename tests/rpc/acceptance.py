@@ -15,10 +15,15 @@ HERE = Path(__file__).resolve().parent
 RUN = ["python", "-I", "/opt/agent-runtime.py"]
 
 
+def shell_fixture(govern, agents):
+    govern("template", name="runtime", rules={"tool:shell": "allow"})
+    for agent in agents:
+        govern("assign", scope="agent:" + agent, template="runtime")
+
+
 def gateway(stack, network, framework, model):
     govern, request, settle, secret = setup(stack, model, "test")
-    govern("template", name="runtime", rules={"tool:shell": "allow"})
-    govern("assign", scope="agent:lab", template="runtime")
+    shell_fixture(govern, ["lab"])
     name = network + "-gateway"
     docker(
         "create",
