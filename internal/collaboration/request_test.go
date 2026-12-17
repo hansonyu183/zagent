@@ -116,10 +116,10 @@ func TestCollaboration(t *testing.T) {
 	decide := func(id, user, decision string) error {
 		return commit(func(tx pgx.Tx) error { return collaboration.Decide(ctx, tx, id, users[user], decision) })
 	}
-	inspect := func(id, task, actor string, review bool, want collaboration.Request) {
+	inspect := func(id, task, actor string, review bool, want collaboration.Request) collaboration.Request {
 		t.Helper()
+		var got collaboration.Request
 		check(commit(func(tx pgx.Tx) error {
-			var got collaboration.Request
 			var err error
 			if review {
 				got, err = collaboration.Review(ctx, tx, id, users[actor])
@@ -136,6 +136,7 @@ func TestCollaboration(t *testing.T) {
 			}
 			return nil
 		}))
+		return got
 	}
 	var none collaboration.Request
 	for _, from := range []string{"alice", "buyer"} {
@@ -178,15 +179,7 @@ func TestCollaboration(t *testing.T) {
 		return commit(func(tx pgx.Tx) error { return collaboration.ApplyIntent(ctx, tx, expected, verify) })
 	}
 	review := func(id, employee string, want collaboration.Request) collaboration.Intent {
-		var shown collaboration.Request
-		check(commit(func(tx pgx.Tx) error {
-			var e error
-			shown, e = collaboration.Review(ctx, tx, id, users[employee])
-			return e
-		}))
-		if shown != want {
-			t.Fatal("wrong pending summary")
-		}
+		shown := inspect(id, want.TaskID, employee, true, want)
 		return collaboration.Intent{Employee: users[employee], RequestID: id, Shown: shown, Action: "approved"}
 	}
 	choice := review(id, "bob", want)

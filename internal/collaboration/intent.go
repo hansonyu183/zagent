@@ -29,10 +29,12 @@ func ApplyIntent(ctx context.Context, tx pgx.Tx, expected Intent, verify func() 
 		return governance.Forbidden
 	}
 
-	// Serialize competing replies before checking the displayed snapshot.
+	// Keep task ownership stable before touching the request, matching
+	// withdrawal and transfer lock order. Only the transition writes the row.
 	// Decide/Revoke still enforce the current binding and handler at transition.
-	current, err := read(tx.QueryRow(ctx, `SELECT task_id::text,requester,department,responder,scope
- FROM collaboration_requests WHERE id=$1 FOR UPDATE`, actual.RequestID))
+	current, err := read(tx.QueryRow(ctx, `SELECT r.task_id::text,r.requester,r.department,r.responder,r.scope
+ FROM collaboration_requests r JOIN collaboration_tasks t ON t.id=r.task_id AND t.owner=r.responder
+ WHERE r.id=$1 FOR SHARE OF t`, actual.RequestID))
 	if err != nil {
 		return err
 	}
