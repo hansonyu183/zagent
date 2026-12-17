@@ -1,6 +1,6 @@
 # #45 业务 2 的本地 Excel 独立验收
 
-[工单](https://github.com/hansonyu183/zagent/issues/45)复用 #43 已上线到主线的在线工具和 [合成数据](online_dx.sql)。真实 Freehand 返回两组未结汇总和明细，验收宿主调用本地 Excel 写入器。无新增文件工具、离线授权或云文档操作。
+[工单](https://github.com/hansonyu183/zagent/issues/45)复用 #43 已合入主线的在线工具和 [合成数据](online_dx.sql)。真实 Freehand 返回两组未结汇总和明细，验收宿主调用本地 Excel 写入器。无新增文件工具、离线授权或云文档操作。
 
 ## 已核实的样本边界
 
