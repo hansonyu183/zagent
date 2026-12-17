@@ -3,6 +3,7 @@ package abgate
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -11,7 +12,11 @@ import (
 
 // Exercise the transport only. The live authorization cases use oit-go.
 func TestOneShot(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "ab.sock")
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "ab.sock")
 	t.Setenv("ZAGENT_AB_SOCKET", path)
 	l, err := Listen(path)
 	if err != nil {

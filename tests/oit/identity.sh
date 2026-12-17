@@ -8,9 +8,6 @@ case "${1:-identity}" in
   *) exit 2 ;;
 esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/za39.XXXXXXXX")
-if [[ "${1:-}" == recovery ]]; then
-  go build -race -o "$tmp/ab-check" ./cmd/zagent-ab-check
-fi
 db="za39_$$_$RANDOM"
 created=()
 cleanup() {
@@ -22,6 +19,9 @@ for name in "$db" "${db}_east" "${db}_west" "${db}_grants"; do
   createdb "$name"
   created+=("$name")
 done
+if [[ "${1:-}" == recovery ]]; then
+  go build -race -o "$tmp/ab-check" ./cmd/zagent-ab-check
+fi
 psql -XqAt -d "$db" -c 'SELECT version()'
 psql -Xq -d "${db}_east" -v ON_ERROR_STOP=1 -v amount=11.25 -f tests/oit/identity.sql
 psql -Xq -d "${db}_west" -v ON_ERROR_STOP=1 -v amount=22.50 -f tests/oit/identity.sql
