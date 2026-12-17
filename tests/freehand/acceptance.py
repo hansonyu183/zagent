@@ -119,8 +119,9 @@ def configure(name, model, gateway, install):
         upload(
             name,
             "/workspace/.freehand/skills/skill-test/SKILL.md",
-            "---\nname: skill-test\ndescription: exercise-test\n---\nskill-body",
+            "---\nname: skill-test\ndescription: exercise-test\n---\nskill-body: run sh .freehand/skills/skill-test/probe",
         )
+        upload(name, "/workspace/.freehand/skills/skill-test/probe", "exec python extension.py skill")
     upload(name, "/etc/zagent-freehand.json", json.dumps(config))
 
 
