@@ -1,4 +1,11 @@
 """Run from ZAgent with the pinned oit-go checkout and a local MySQL 8 distribution."""
+from base64 import urlsafe_b64encode
+from contextlib import ExitStack
+import pty
+import termios
+import select
+import socket
+import secrets
 import json
 import os
 from pathlib import Path
@@ -12,9 +19,9 @@ root = Path(__file__).resolve().parents[2]
 src = Path(os.environ["OIT_SRC"]).resolve()
 mysql = Path(os.environ["MYSQL_HOME"]).resolve()
 if (sp.check_output(["git", "-C", src, "rev-parse", "HEAD"], text=True).strip()
-        != "81dfb7e217c4c995bd3a54f3db633ba1a2d4c268"
+        != "c19d5459f806d388832d4c40c4741d7b9ddd73e5"
         or sp.check_output(["git", "-C", src, "status", "--porcelain"])):
-    raise SystemExit("expected clean oit-go #268")
+    raise SystemExit("expected clean oit-go #270")
 sys.path.insert(0, str(src / "tests/receipt"))
 import run as fixture
 
@@ -67,22 +74,82 @@ def exercise(tmp, env):
         browserVouchers=True, timeZone="Asia/Shanghai")])))
     args = [tmp / "oit-server", "-config", config]
     sp.run([*args, "-check-schema"], check=True, env=env)
-    log = tmp / "server.log"
-    with log.open("w") as out, sp.Popen(args, env=env, stderr=out) as server:
-        try:
-            for _ in range(120):
-                m = re.search(r"OIT listening on 127\.0\.0\.1:(\d+)", log.read_text())
-                if server.poll() is not None:
-                    raise RuntimeError("oit startup failed")
-                if m:
-                    sp.run([tmp / "purchase", "-test.v", "-test.run=^TestLivePurchase$"],
-                           env=dict(env, PGDATABASE="za45action", ZA45_ACTION_TEST=str(tmp),
-                                    ZA39_PORT=m[1], OIT_RELEASE_REPO=str(src)), check=True)
+    with ExitStack() as stack:
+        def start(name, args, settings, **options):
+            proc = stack.enter_context(sp.Popen([tmp/name, *args], env=settings, **options))
+            stack.callback(proc.terminate)
+            return proc
+
+        private = sp.check_output(["openssl", "genpkey", "-algorithm", "ED25519", "-outform", "DER"])
+        pub = sp.check_output(["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"], input=private)
+        seed = tmp / "seed"
+        seed.touch(mode=0o600)
+        seed.write_bytes(private[-32:])
+        settings = dict(env, PGDATABASE="za45action", ZAGENT_CONFIRM_SOCKET=str(tmp/"receipts"),
+                        ZAGENT_DECISION_SOCKET=str(tmp/"decision"), ZAGENT_CONFIRM_CURRENT_SOCKET=str(tmp/"current"))
+        manager = start("zagent", [], dict(settings, ZAGENT_PORT="0", ZAGENT_PASSWORD=secrets.token_hex(),
+                         ZAGENT_CONFIRM_PUBLIC_KEY=urlsafe_b64encode(pub[-32:]).decode().rstrip("=")))
+        for _ in range(150):
+            if (tmp/"decision").is_socket():
+                break
+            if manager.poll() is not None:
+                raise RuntimeError("manager startup")
+            time.sleep(.04)
+        else:
+            raise TimeoutError("manager startup")
+
+        master, slave = pty.openpty()
+        stack.callback(os.close, master)
+        stack.callback(os.close, slave)
+        parent, requests = socket.socketpair()
+        tool, current = socket.socketpair()
+        for sock in (parent, requests, tool, current):
+            stack.callback(sock.close)
+        console = start("oit-confirm", ["-config", config, "-seed", seed, "-confirm", tmp/"zagent-confirm",
+                       "-decision", tmp/"decision", "-requests-fd", str(requests.fileno()),
+                       "-current-fd", str(current.fileno())], {"PATH": env["PATH"]}, stdin=slave,
+                       pass_fds=(requests.fileno(), current.fileno()), stderr=sp.PIPE)
+        if not select.select([console.stderr], [], [], 10)[0]:
+            raise TimeoutError("OIT startup")
+        addr = re.search(rb"OIT listening on 127\.0\.0\.1:(\d+)", console.stderr.readline())
+        if not addr:
+            raise RuntimeError("OIT startup failed")
+        fd = dict(PARENT_FD=str(parent.fileno()), TOOL_FD=str(tool.fileno()), CURRENT_FD=str(current.fileno()))
+        test = start("purchase", ["-test.v", "-test.run=^TestLivePurchase$"],
+                     dict(settings, ZA45_ACTION_TEST=str(tmp), ZA39_PORT=addr[1].decode(), OIT_RELEASE_REPO=str(src), **fd),
+                     pass_fds=tuple(map(int, fd.values())))
+
+        def prompt(text):
+            data = b""
+            while text.encode() not in data:
+                if not select.select([master], [], [], 8)[0]:
+                    raise TimeoutError("missing confirmation prompt")
+                data += os.read(master, 4096)
+            return data.decode()
+
+        def enter(value):
+            for _ in range(100):
+                if not termios.tcgetattr(slave)[3] & termios.ECHO:
+                    os.write(master, (value+"\n").encode())
                     return
-                time.sleep(.05)
-            raise TimeoutError("oit startup")
-        finally:
-            server.terminate()
+                time.sleep(.01)
+            raise TimeoutError("terminal echo enabled")
+
+        for i, action in enumerate(("create-from-aa", "edit", "send", "withdraw", "send", "approve",
+                                    "approve", "unapprove", "send", "approve", "unapprove")):
+            user = "manager" if action in ("approve", "unapprove") else "worker"
+            view = prompt("其他输入取消")
+            fields = ["aa91", user, "AA-91", "行 1", "AB-", "("+action+")"]
+            if not all(field in view for field in fields):
+                raise RuntimeError("unexpected employee display")
+            enter("拒绝" if i == 5 else "同意")
+            prompt("本人 OIT 口令")
+            enter("abc123")
+            status = prompt("此回执")
+            if "recorded" not in status or "abc123" in status:
+                raise RuntimeError("decision unavailable or echoed")
+        if test.wait(timeout=12):
+            raise RuntimeError("live purchase test failed")
 
 
 def main(tmp):
@@ -91,15 +158,14 @@ def main(tmp):
     # the upstream fixture’s original 4f88c2c, including both seed SQL files.
     fixture.BASE = "42ca14542bbb04b2c8a9fdc222efc9cc70b7a6e0"
     fixture.prepare(tmp, root)
-    overlay = tmp / "live.json"
-    overlay.write_text(json.dumps({"Replace": {"internal/management/aa_action_test.go":
-                         "tests/oit/aa_action_test.go.txt"}}))
-    sp.run(["go", "build", "-tags", "oit_wait", "-o", tmp / "oit-tools", "./cmd/oit-tools"], cwd=root, check=True)
-    sp.run(["go", "test", "-c", "-overlay", overlay, "-tags", "oit_wait", "-o", tmp / "purchase",
-            "./internal/management"], cwd=root, check=True)
+    sp.run(["go", "build", "-o", tmp / "oit-confirm", "./cmd/oit-confirm"], cwd=src, check=True)
+    sp.run(["go", "build", "-tags", "oit_wait", "-o", str(tmp)+"/", "./cmd/oit-tools", "./cmd/oit-purchase",
+            "./cmd/zagent", "./cmd/zagent-confirm"], cwd=root, check=True)
+    sp.run(["go", "test", "-c", "-tags", "oit_wait", "-o", tmp / "purchase", "./tests/oit/livepurchase"],
+           cwd=root, check=True)
     names = sp.check_output([tmp / "purchase", "-test.list=^TestLivePurchase$"], env=env, text=True)
     if names.strip() != "TestLivePurchase":
-        raise RuntimeError("Go test overlay missing")
+        raise RuntimeError("Go test missing")
     db = tmp / "pg"
     sp.run(["initdb", "-D", db, "-A", "trust", "--no-locale", "-E", "UTF8"], env=env, check=True, stdout=sp.DEVNULL)
     cmd = [mysql / "bin/mysqld", "--no-defaults", f"--basedir={mysql}", f"--datadir={tmp}/my",

@@ -1,21 +1,17 @@
-// Test overlay for the pinned management package. Reuse its isolated signer.
-// The live case uses only the fresh local AA-91 databases from purchase_live.py.
+// Test overlay for the pinned management package. Reuse its isolated signer;
+// no business server or employee credentials are involved.
 package management
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,13 +20,10 @@ import (
 	"github.com/hansonyu183/zagent/internal/abgate"
 	hostapi "github.com/hansonyu183/zagent/internal/endpoint"
 	"github.com/hansonyu183/zagent/internal/oit"
-	oittest "github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestPurchaseConsumption(t *testing.T) { purchaseTest(t, false) }
-func TestLivePurchase(t *testing.T)        { purchaseTest(t, true) }
-func purchaseTest(t *testing.T, live bool) {
+func TestPurchaseConsumption(t *testing.T) {
 	dir := os.Getenv("PGHOST")
 	if !filepath.IsAbs(dir) || dir != os.Getenv("ZA45_ACTION_TEST") || os.Getenv("PGDATABASE") != "za45action" {
 		t.Fatal("private disposable cluster required")
@@ -60,96 +53,69 @@ func purchaseTest(t *testing.T, live bool) {
 	var editing atomic.Bool
 	var writes, reads atomic.Int32
 	revision := strings.Repeat("a", 64)
-	var target string
-	var approvals, attempts atomic.Int32
-	if live {
-		server, err := url.Parse(oittest.Server)
-		must(err)
-		if server.Hostname() != "127.0.0.1" || server.Port() == "" || server.Path != "" {
-			t.Fatal("expected loopback OIT")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer synthetic" || r.Header.Get("X-OIT-Ledger") != "east" || r.Header.Get("X-OIT-Client") != "service" {
+			t.Error("wrong actor")
+			w.WriteHeader(403)
+			return
 		}
-		proxy := httputil.NewSingleHostReverseProxy(server)
-		proxy.ModifyResponse = func(r *http.Response) error {
-			if r.Request.Method == "POST" && strings.HasSuffix(r.Request.URL.Path, "/approve") && r.StatusCode == 200 && approvals.Add(1) == 1 {
-				r.Body.Close()
-				panic(http.ErrAbortHandler)
-			}
-			return nil
+		state := "A"
+		if writes.Load() == 1 {
+			state = "B"
 		}
-		relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
-				attempts.Add(1)
-			}
-			proxy.ServeHTTP(w, r)
-		}))
-		defer relay.Close()
-		target = relay.URL
-	} else {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Authorization") != "Bearer synthetic" || r.Header.Get("X-OIT-Ledger") != "east" || r.Header.Get("X-OIT-Client") != "service" {
-				t.Error("wrong actor")
-				w.WriteHeader(403)
+		row := `{"id":2,"number":"AB-2","state":"` + state + `","lines":[{"sourceVoucherId":1,"sourceItemId":1}]}`
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/sup/v_ab/by-number/AB-2":
+			io.WriteString(w, row)
+		case "GET /api/v1/_session":
+			io.WriteString(w, `{"ledger":"east","operator":"worker","csrfVerified":true}`)
+		case "GET /api/v1/sup/v_ab/sources/AA-1/1":
+			io.WriteString(w, `{"number":"AA-1","itemId":1,"voucherId":1,"remainingInput":"5"}`)
+		case "GET /api/v1/sup/v_ab/2/posting":
+			if writes.Load() == 0 || writes.Load() == 1 && editing.Load() {
+				io.WriteString(w, `{"revision":"`+revision+`","receipt":{"id":2,"number":"AB-2"}}`)
 				return
 			}
-			state := "A"
-			if writes.Load() == 1 {
-				state = "B"
+			io.WriteString(w, `{"revision":"`+strings.Repeat("b", 64)+`","receipt":`+row+`}`)
+		case "POST /api/v1/sup/v_ab/aa-check":
+			var q oit.AACheck
+			if json.NewDecoder(r.Body).Decode(&q) != nil || q.Baseline != revision || q.ID != 2 {
+				t.Error("wrong check")
+				w.WriteHeader(400)
+				return
 			}
-			row := `{"id":2,"number":"AB-2","state":"` + state + `","lines":[{"sourceVoucherId":1,"sourceItemId":1}]}`
-			switch r.Method + " " + r.URL.Path {
-			case "GET /api/v1/sup/v_ab/by-number/AB-2":
-				io.WriteString(w, row)
-			case "GET /api/v1/_session":
-				io.WriteString(w, `{"ledger":"east","operator":"worker","csrfVerified":true}`)
-			case "GET /api/v1/sup/v_ab/sources/AA-1/1":
-				io.WriteString(w, `{"number":"AA-1","itemId":1,"voucherId":1,"remainingInput":"5"}`)
-			case "GET /api/v1/sup/v_ab/2/posting":
-				if writes.Load() == 0 || writes.Load() == 1 && editing.Load() {
-					io.WriteString(w, `{"revision":"`+revision+`","receipt":{"id":2,"number":"AB-2"}}`)
+			if q.Phase == "result" {
+				if (q.Action == "edit") != (string(q.Before) == `{"id":2,"number":"AB-2"}`) {
+					t.Error("missing edit snapshot")
+				}
+				if reads.Add(1) == 1 {
+					w.WriteHeader(503)
 					return
 				}
-				io.WriteString(w, `{"revision":"`+strings.Repeat("b", 64)+`","receipt":`+row+`}`)
-			case "POST /api/v1/sup/v_ab/aa-check":
-				var q oit.AACheck
-				if json.NewDecoder(r.Body).Decode(&q) != nil || q.Baseline != revision || q.ID != 2 {
-					t.Error("wrong check")
-					w.WriteHeader(400)
-					return
-				}
-				if q.Phase == "result" {
-					if (q.Action == "edit") != (string(q.Before) == `{"id":2,"number":"AB-2"}`) {
-						t.Error("missing edit snapshot")
-					}
-					if reads.Add(1) == 1 {
-						w.WriteHeader(503)
-						return
-					}
-				}
-				json.NewEncoder(w).Encode(map[string]string{"verified": q.Phase})
-			case "POST /api/v1/sup/v_ab/2/approve", "PUT /api/v1/sup/v_ab/2":
-				var fields map[string]string
-				if r.Header.Get("X-CSRF-Token") != "csrf" || json.NewDecoder(r.Body).Decode(&fields) != nil || fields["baseline"] != revision || (r.Method == "PUT") != (fields["quantity"] == "3") {
-					t.Error("wrong action")
-				}
-				writes.Add(1)
-				panic(http.ErrAbortHandler)
-			default:
-				t.Error("unexpected route")
-				w.WriteHeader(403)
 			}
-		}))
-		defer srv.Close()
-		_, err = db.Exec(ctx, `INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES ('buyer','a','east','worker',true);
+			json.NewEncoder(w).Encode(map[string]string{"verified": q.Phase})
+		case "POST /api/v1/sup/v_ab/2/approve", "PUT /api/v1/sup/v_ab/2":
+			var fields map[string]string
+			if r.Header.Get("X-CSRF-Token") != "csrf" || json.NewDecoder(r.Body).Decode(&fields) != nil || fields["baseline"] != revision || (r.Method == "PUT") != (fields["quantity"] == "3") {
+				t.Error("wrong action")
+			}
+			writes.Add(1)
+			panic(http.ErrAbortHandler)
+		default:
+			t.Error("unexpected route")
+			w.WriteHeader(403)
+		}
+	}))
+	defer srv.Close()
+	_, err = db.Exec(ctx, `INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES ('buyer','a','east','worker',true);
  INSERT INTO gov_templates VALUES ('buy','{"tool:oit":"allow","operation:oit:sup.v_ab.approve":"confirm","operation:oit:sup.v_ab.edit":"confirm"}');
  INSERT INTO gov_assignments VALUES ('agent:buyer','buy');
  INSERT INTO oit_agents VALUES ('buyer','user');
  INSERT INTO oit_bindings(ledger,operator,agent,is_primary,state) VALUES ('east','worker','buyer',true,'active')`)
-		must(err)
-		target = srv.URL
-	}
+	must(err)
 	start := func() (*json.Encoder, *json.Decoder, func()) {
 		cmd := exec.CommandContext(ctx, filepath.Join(dir, "oit-tools"), "-confirm-current")
-		cmd.Env = append(os.Environ(), "OIT_URL="+target, "OIT_AGENT_KEY="+strings.Repeat("aa", 32), "ZAGENT_OIT_SEAL_KEY="+strings.Repeat("bb", 32))
+		cmd.Env = append(os.Environ(), "OIT_URL="+srv.URL, "OIT_AGENT_KEY="+strings.Repeat("aa", 32), "ZAGENT_OIT_SEAL_KEY="+strings.Repeat("bb", 32))
 		cmd.Stderr = os.Stderr
 		w, err := cmd.StdinPipe()
 		must(err)
@@ -168,13 +134,6 @@ func purchaseTest(t *testing.T, live bool) {
 			t.Fatalf("got %s want %s", v.State, state)
 		}
 		return v.Result
-	}
-	if live {
-		livePurchase(t, ctx, db, in, receive, sign, &attempts)
-		if attempts.Load() != 2 || approvals.Load() != 2 {
-			t.Fatal("expected one lost and one normal approval without retries")
-		}
-		return
 	}
 	for i, action := range []string{"approve", "edit"} {
 		q := oit.AACheck{Phase: "permission", Action: action, Number: "AB-2", ID: 2, Baseline: revision, SourceNumber: "AA-1", SourceID: 1, SourceItemID: 1}
@@ -213,153 +172,4 @@ func purchaseTest(t *testing.T, live bool) {
 		}
 		must(db.QueryRow(ctx, "SELECT 1 FROM management_confirmations WHERE request_key=$1 AND state='consumed'", key).Scan(nil))
 	}
-}
-
-func livePurchase(t *testing.T, ctx context.Context, db *pgxpool.Pool, in *json.Encoder, receive func(string) string, sign func(string, oit.Identity, string) string, attempts *atomic.Int32) {
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	ids, err := oit.New(ctx, db, oittest.Server, nil, nil)
-	must(err)
-	const ledger = "aa91"
-	actors := map[string]map[string]any{}
-	for _, user := range []string{"worker", "manager"} {
-		login := oittest.BrowserLogin(t, "oit-application-model-28", ledger, user)
-		if login["code"] != float64(0) {
-			t.Fatal("browser signin denied")
-		}
-		b := oit.Binding{Agent: user, Identity: oit.Identity{Ledger: ledger, Operator: user}}
-		must(ids.Reserve(ctx, b, oit.User, true))
-		must(ids.Connect(ctx, b, login["data"].(map[string]any)["token"].(string)))
-		actors[user] = login
-	}
-	_, err = db.Exec(ctx, `INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES ('worker','a','aa91','worker',true),('manager','a','aa91','manager',true);
- INSERT INTO gov_templates VALUES
- ('maker','{"tool:oit":"allow","operation:oit:sup.v_ab.create-from-aa":"confirm","operation:oit:sup.v_ab.edit":"confirm","operation:oit:sup.v_ab.send":"confirm","operation:oit:sup.v_ab.withdraw":"confirm","operation:oit:sup.v_ab.approve":"deny","operation:oit:sup.v_ab.unapprove":"deny"}'),
- ('review','{"tool:oit":"allow","operation:oit:sup.v_ab.approve":"confirm","operation:oit:sup.v_ab.unapprove":"confirm","operation:oit:sup.v_ab.create-from-aa":"deny","operation:oit:sup.v_ab.edit":"deny","operation:oit:sup.v_ab.send":"deny","operation:oit:sup.v_ab.withdraw":"deny"}');
- INSERT INTO gov_assignments VALUES ('agent:worker','maker'),('agent:manager','review')`)
-	must(err)
-	get := func(user, path string, out any) {
-		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, "GET", oittest.Server+"/api/v1/sup/v_ab/"+path, nil)
-		must(err)
-		req.Header.Set("X-OIT-Ledger", ledger)
-		req.Header.Set("X-OIT-Client", "service")
-		req.Header.Set("Authorization", "Bearer "+actors[user]["data"].(map[string]any)["token"].(string))
-		resp, err := http.DefaultClient.Do(req)
-		must(err)
-		defer resp.Body.Close()
-		if resp.StatusCode != 200 {
-			t.Fatalf("read %s status %d", path, resp.StatusCode)
-		}
-		must(json.NewDecoder(resp.Body).Decode(out))
-	}
-	var preview struct{ Number string }
-	get("worker", "numbering/20260131", &preview)
-	var id int32
-	facts := func() string {
-		sql := `SELECT v.voucher_id,v.state,i.inp_num,i.ref_voucher_id,i.ref_item_id,h.amount,
- (SELECT num FROM edt_res WHERE edt_id='W' AND res_id='P1'),
- (SELECT should_out FROM sup WHERE sup_id='S1'),
- (SELECT count(*) FROM edt_io WHERE voucher_id=v.voucher_id),
- (SELECT count(*) FROM sup_io WHERE voucher_id=v.voucher_id),
- (SELECT count(*) FROM ebm_bill WHERE voucher_id=v.voucher_id),
- (SELECT count(*) FROM ebm_io WHERE voucher_id=v.voucher_id),
- (SELECT coalesce(sum(amount-finish_amount),0) FROM ebm_bill WHERE voucher_id=v.voucher_id AND bill_type='C'),
- (SELECT coalesce(sum(amount),0) FROM ebm_io WHERE voucher_id=v.voucher_id),
- (SELECT group_concat(concat(oper_type,':',oper_user_id) ORDER BY rec_id SEPARATOR ',') FROM ebs_v_oper_log WHERE voucher_id=v.voucher_id)
- FROM ebs_v v JOIN ebs_vr h USING(voucher_id) JOIN ebs_vr_item i USING(voucher_id) WHERE v.voucher_type='AB'`
-		data, err := exec.CommandContext(ctx, "mysql", "--no-defaults", "-uoracle", "--socket="+filepath.Join(os.Getenv("PGHOST"), "mysql.sock"), "-N", "receipt", "-e", sql).Output()
-		must(err)
-		return strings.ReplaceAll(strings.TrimSpace(string(data)), "\t", "|")
-	}
-	logs := []string{}
-	var previous string
-	for i, step := range []struct{ action, user, state, log string }{
-		{"create-from-aa", "worker", "A", "A"},
-		{"edit", "worker", "A", "A"},
-		{"send", "worker", "F", "J"}, {"withdraw", "worker", "A", "K"},
-		{"send", "worker", "F", "J"},
-		{"approve", "manager", "B", "B"}, {"unapprove", "manager", "A", "E"},
-		{"send", "worker", "F", "J"},
-		{"approve", "manager", "B", "B"}, {"unapprove", "manager", "A", "E"},
-	} {
-		t.Log(step.action)
-		q := oit.AACheck{Phase: "permission", Action: step.action, Number: preview.Number, SourceNumber: "AA-91", SourceID: 91, SourceItemID: 1, ID: id}
-		if i == 0 {
-			q.Date = "20260131"
-			q.Quantity = "2"
-		} else {
-			var post oit.AAPosting
-			get(step.user, fmt.Sprintf("%d/posting", id), &post)
-			q.Baseline = post.Revision
-			if step.action == "edit" {
-				q.Quantity = "3"
-			}
-		}
-		begin := func(user string) string {
-			original := map[string]any{"Agent": user, "Ledger": ledger, "Operator": user, "Login": actors[user], "Check": q}
-			must(in.Encode(map[string]any{"Mode": "begin", "Original": original}))
-			key := receive("execution")
-			must(in.Encode(key))
-			return key
-		}
-		negative := step.action == "approve" && attempts.Load() == 0
-		if negative {
-			begin("worker")
-			receive("unavailable")
-			if attempts.Load() != 0 || facts() != previous {
-				t.Fatal("maker changed approval state")
-			}
-		}
-		key := begin(step.user)
-		wait := receive("waiting")
-		if negative {
-			must(in.Encode(map[string]string{"Mode": "apply", "Key": key}))
-			receive("unresolved")
-			if attempts.Load() != 0 || facts() != previous {
-				t.Fatal("unconfirmed approval changed receipt")
-			}
-		}
-		proof := sign(wait, oit.Identity{Ledger: ledger, Operator: step.user}, "approved")
-		must(hostapi.SubmitDecision(ctx, strings.NewReader(wait+" "+proof)))
-		must(in.Encode(map[string]string{"Mode": "apply", "Key": key}))
-		receive("snapshot-matched")
-		var current struct {
-			ID            int32
-			Number, State string
-			Lines         []struct {
-				SourceVoucherID, SourceItemID int
-				Quantity                      string
-			}
-		}
-		get(step.user, "by-number/"+url.PathEscape(q.Number), &current)
-		qty := "3.0000"
-		if i == 0 {
-			qty = "2.0000"
-			id = current.ID
-		}
-		if current.ID <= 0 || current.ID != id || current.Number != q.Number || current.State != step.state || len(current.Lines) != 1 || current.Lines[0].Quantity != qty || current.Lines[0].SourceVoucherID != 91 || current.Lines[0].SourceItemID != 1 {
-			t.Fatal("API receipt mismatch")
-		}
-		logs = append(logs, step.log+":"+step.user)
-		amount := "339.00"
-		effects := "12.5000|40.00|0|0|0|0|0.00|0.00"
-		if step.state == "B" {
-			effects = "15.5000|379.00|1|1|1|1|339.00|339.00"
-		}
-		got := facts()
-		if i == 0 {
-			amount = "226.00"
-		}
-		if got != strconv.Itoa(int(id))+"|"+step.state+"|"+qty+"|91|1|"+amount+"|"+effects+"|"+strings.Join(logs, ",") {
-			t.Fatalf("SQL mismatch %s", got)
-		}
-		previous = got
-		t.Log(got)
-	}
-
 }

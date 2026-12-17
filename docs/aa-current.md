@@ -22,10 +22,19 @@ printf '{"Replace":{"%s/internal/management/aa_action_test.go":"%s/tests/oit/aa_
 go test -overlay "$PGHOST/overlay.json" -race -count=1 -tags oit_wait -run '^TestPurchaseConsumption$' ./internal/management
 ```
 
+## 员工终端与受信宿主
+
+依照 [oit-go #270](https://github.com/hansonyu183/oit-go/blob/c19d545/docs/employee-confirmation.md) 用专用 oit-confirm 实例承载登录和确认。受信宿主构建 `go build ./cmd/oit-purchase`，建立两对私有 Unix 双向流。
+
+- 第一对分别交给 oit-confirm 的 requests-fd 和 oit-purchase 的文件描述符 3。
+- 第二对一端用作 oit-tools -confirm-current 的标准输入和输出，另一端由 oit-confirm 的 current-fd 与 oit-purchase 的文件描述符 4 共享。只允许这两个读写方按顺序交接。
+- oit-purchase 无参数，私有标准输入每次只收上述 Original 对象。调用方读到 execution 后先持久保存原键，再回写同一键字符串。随后由终端独占工具流，员工看清操作、本人、影响、单号和来源后选择并输入当次 OIT 口令。选择、口令、证明及确认 ID 均不能从宿主输入。
+- recorded 也可能是拒绝。终端交回流后，宿主按原键及原件 resume，核同一确认 ID 和 approved 才调用 apply。拒绝返回 rejected。超时、断流或状态不明保持未决，退出时停用该组流；用原键和原件按上节区分登记对账和办理后核对，禁止重新发起。不要向模型开放任一描述符。
+
 ## 六项真实办理与独立回读
 
-在 ZAgent 根目录设置 OIT_SRC 为干净的 oit-go 81dfb7e 检出、MYSQL_HOME 为 MySQL 8.0.41 发行目录，使用 Go 1.26.6、PostgreSQL 18.4 和 Python 3 运行 `python3 -B tests/oit/purchase_live.py`。合成期初取自主线可达的 42ca145，与上游原引用 4f88c2c 文件树完全相同。无需现有服务、业务 DSN 或个人密钥。
+在 ZAgent 根目录设置 OIT_SRC 为干净的 oit-go c19d545 检出、MYSQL_HOME 为 MySQL 8.0.41 发行目录，使用 Go 1.26.6、PostgreSQL 18.4、OpenSSL 3 和 Python 3 运行 `python3 -B tests/oit/purchase_live.py`。合成期初取自主线可达的 42ca145，与上游原引用 4f88c2c 文件树完全相同。无需现有服务、业务 DSN 或个人密钥。
 
-脚本只使用本轮新建的私有 Unix socket 数据库和回环进程。沿用上游 tests/receipt 原生结构、AA-91、期初流水和 workflow.sql 两个角色。PostgreSQL 的 AA-91 配置不能启用 browserVouchers，直接登录有路由但权限集为空。将本轮生成的合成账套装入独立 MySQL，补齐目录和展示结构，通过 -check-schema 后走真实浏览器登录、本人绑定、工具进程及管理决定。签名使用管理包内临时测试密钥，未接正式员工签发和展示，不能据此验收真人确认、Agent 自主调用或离线办理。
+脚本只使用本轮新建的私有 Unix socket 数据库和回环进程。沿用上游 tests/receipt 原生结构、AA-91、期初流水和 workflow.sql 两个角色。PostgreSQL 的 AA-91 配置不能启用 browserVouchers，直接登录有路由但权限集为空。将本轮生成的合成账套装入独立 MySQL，补齐目录和展示结构，通过 -check-schema 后走真实浏览器登录、本人绑定、工具进程及管理决定。伪终端用合成员工选择和当次口令驱动真实 oit-confirm、zagent-confirm、管理进程及 oit-purchase。专用 Ed25519 种子仅供本轮隔离终端使用。已覆盖正式签发链，未验真人交互、Agent 自主调用或离线办理。
 
-制单人引用第 1 行建单 2 U、修改为 3 U、送审、撤回、再送审。审核人审核及反审核。第一次审核成功后回环代理截断回执，反审核后重新送审，第二次另行确认、正常接收回执。两轮均按原单号独立 GET，并用只读 SQL 逐步核对数量、金额、引用、状态、库存、供应商余额、本单账单和流水、操作日志及操作员。两次审核各新增 339，应付从期初 40 到 379，库存从 12.5 到 15.5，反审核恢复。越权和未批准均不发审核请求，原记录不变。
+制单人引用第 1 行建单 2 U、修改为 3 U、送审、撤回、再送审。审核人审核及反审核。第一次审核成功后回环代理截断回执，反审核后重新送审，第二次另行确认、正常接收回执。两轮均按原单号独立 GET，并用只读 SQL 逐步核对数量、金额、引用、状态、库存、供应商余额、本单账单和流水、操作日志及操作员。两次审核各新增 339，应付从期初 40 到 379，库存从 12.5 到 15.5，反审核恢复。制单人越权和审核人明确拒绝均不发审核请求，原记录不变。
