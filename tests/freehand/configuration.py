@@ -10,7 +10,7 @@ from tests.freehand.linked import AGENTS, OIT, bind
 from tests.freehand.quota import governance, management
 
 CAPTURE = """
-import subprocess, sys, threading
+import subprocess, sys, threading, time
 from http.server import HTTPServer
 from pathlib import Path
 from chat import Chat
@@ -18,24 +18,44 @@ from codex_probe import Responses
 
 class Capture(Chat, Responses):
     def do_POST(self):
-        Path("/tmp/request").write_bytes(self.rfile.read(int(self.headers["Content-Length"])))
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        if sys.argv[1] != "--inbox":
+            Path("/tmp/request").write_bytes(data)
+        if sys.argv[1] == "--gate":
+            for _ in range(500):
+                if Path("/tmp/release").exists():
+                    break
+                time.sleep(0.02)
+            else:
+                return self.send_error(504)
         command, self.server.command = self.server.command, None
+        reply = "recorded"
+        if sys.argv[1] == "--inbox":
+            assert b"cold-marker" in data
+            if len(sys.argv) > 2 and sys.argv[2] == "ab":
+                assert data.index(b"AB-2") < data.index(b"AB-1")
+            if b"hot-marker" in data:
+                assert b"recorded" in data
+                reply = "continued"
+            with Path("/workspace/calls").open("a") as log:
+                print(reply, file=log)
         if self.path == "/v1/responses":
-            self.respond(command, "recorded", 1)
+            self.respond(command, reply, 1)
         elif self.path == "/v1/chat/completions":
-            self.stream(command, "recorded")
+            self.stream(command, reply)
         else:
             self.send_error(404)
 
 Path("/tmp/request").unlink(missing_ok=True)
 with HTTPServer(("127.0.0.1", 8080), Capture) as server:
     server.command = None
-    if sys.argv[1] == "--tool":
-        server.command = sys.argv[2]
+    if sys.argv[1] in ("--tool", "--inbox"):
+        if sys.argv[1] == "--tool":
+            server.command = sys.argv[2]
         Path("/tmp/ready").touch()
         server.serve_forever()
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    sys.exit(subprocess.call(sys.argv[1:]))
+    sys.exit(subprocess.call(sys.argv[2:] if sys.argv[1] == "--gate" else sys.argv[1:]))
 """
 
 
@@ -45,19 +65,23 @@ def upload_capture(name, directory):
     upload(name, directory + "/capture.py", CAPTURE)
 
 
-def offline_sandbox(stack, image):
+def offline_sandbox(stack, image, *, agent=None, cold_command=()):
+    owner = ["--name", "zagent-" + agent, "--label", "com.zagent.agent=" + agent] if agent else []
     name = docker(
-        "run", "-d", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", image
+        *(["create"] if cold_command else ["run", "-d"]),
+        *owner, "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", image, *cold_command
     )
     stack.callback(docker, "rm", "-f", name)
     upload_capture(name, "/tmp")
     return name
 
 
-def configuration_fixture(stack):
+def configuration_fixture(stack, *, bot_owner="alice"):
     root, env = management(stack, OIT_URL=OIT)
     govern = governance(root, env)
-    bind(stack, root, env, govern)
+    if bot_owner != "alice":
+        govern("create", id=bot_owner, kind="user")
+    bind(stack, root, env, govern, bot_owner=bot_owner)
     govern("department", agent="alice", department="sales")
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
     profiles = {row["id"]: row for row in govern("agents")}

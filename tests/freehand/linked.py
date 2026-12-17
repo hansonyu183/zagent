@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import secrets
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -22,7 +23,8 @@ from tests.freehand.acceptance import configure, docker, turn, upload
 from tests.freehand.quota import controls, governance, management
 from tests.tools.acceptance import http, verify_receipt
 
-OIT = "http://127.0.0.1:18737"
+OIT_ADDR = ("127.0.0.1", 18737)
+OIT = f"http://{OIT_ADDR[0]}:{OIT_ADDR[1]}"
 AGENTS = ("alice", "bot")
 
 
@@ -89,7 +91,12 @@ def start_ledger(stack, root, env, url):
         raise TimeoutError("oit-go unavailable")
 
 
-def bind(stack, root, env, govern):
+def bind(stack, root, env, govern, *, bot_owner="alice"):
+    # TestConnect requires this fixed port. Never reuse a concurrent fixture.
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(OIT_ADDR)
+        probe.listen()
     start_ledger(stack, root, env, OIT)
     proofs = {}
     for agent, operator in zip(AGENTS, ("worker", "manager"), strict=True):
@@ -104,7 +111,7 @@ def bind(stack, root, env, govern):
         )
         with urlopen(req) as res:
             proofs["ZA41_" + operator.upper()] = json.load(res)["token"]
-        extra = {} if agent == "alice" else {"owner": "alice", "department": "company"}
+        extra = {} if agent == "alice" else {"owner": bot_owner, "department": "company"}
         govern(
             "create",
             id=agent,
@@ -123,6 +130,7 @@ def bind(stack, root, env, govern):
     assert sql(
         env, "SELECT agent,operator,state FROM oit_bindings WHERE ledger='trial' ORDER BY agent"
     ) == ["alice|worker|active", "bot|manager|active"]
+    assert proc.poll() is None
     print("two bindings active", flush=True)
 
 

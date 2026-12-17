@@ -104,11 +104,14 @@ func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, instance, agent
 	}
 	tag, err := tx.Exec(ctx, `UPDATE recovery_plans SET released_at=now()
  WHERE snapshot=$1 AND agent=$2 AND plan=$3 AND released_at IS NULL AND original-'next_at'=$4::jsonb-'next_at'
- AND (original->>'trigger_kind'='time' OR NOT EXISTS(
-  SELECT FROM (SELECT id,original->>'occurrence' AS occurrence FROM recovery_batches
+ AND NOT EXISTS(
+  SELECT FROM (SELECT id,original->>'occurrence' AS occurrence,original->>'collaboration_id' AS task_id,
+    (original->>'attempt')::integer AS attempt FROM recovery_batches
     WHERE snapshot=$1 AND agent=$2 AND plan=$3) h
   FULL JOIN jsonb_populate_recordset(NULL::scheduler_batches,$5) b USING(id,occurrence)
-  WHERE h.id IS NULL OR b.id IS NULL))`, snapshot, agent, plan, live, batches)
+  WHERE (original->>'trigger_kind'<>'time' AND (h.id IS NULL OR b.id IS NULL))
+     OR h.task_id IS DISTINCT FROM b.collaboration_id::text
+     OR (h.task_id IS NOT NULL AND h.attempt>b.attempt))`, snapshot, agent, plan, live, batches)
 	if err != nil || tag.RowsAffected() != 1 {
 		return Conflict
 	}
@@ -132,26 +135,31 @@ func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, instance, agent
 	if err != nil {
 		return err
 	}
-	if resource == "tool:oit" {
-		var jobs []struct {
-			abgate.Batch
-			State string
-		}
-		if err = json.Unmarshal(prepared, &jobs); err != nil || len(jobs) == 0 {
-			return Conflict
-		}
-		for _, job := range jobs {
-			switch job.State {
-			case "done", "denied", "failed", "cancelled":
-				continue
-			case "queued", "verify", "waiting", "held":
-				job.Attempt++
-				if !abgate.Allow(ctx, instance, snapshot, "release", job.Batch) {
-					return Conflict
-				}
-			default:
+	var jobs []struct {
+		abgate.Batch
+		State  string
+		TaskID string `json:"collaboration_id"`
+	}
+	if err = json.Unmarshal(prepared, &jobs); err != nil || resource == "tool:oit" && len(jobs) == 0 {
+		return Conflict
+	}
+	for _, job := range jobs {
+		switch job.State {
+		case "done", "denied", "failed", "cancelled":
+			continue
+		case "queued", "verify", "waiting", "held":
+			if job.TaskID != "" && scheduler.CheckTask(ctx, read, agent, plan, job.Occurrence, job.TaskID, true) != nil {
 				return Conflict
 			}
+			if resource != "tool:oit" {
+				continue
+			}
+			job.Attempt++
+			if !abgate.Allow(ctx, instance, snapshot, "release", job.Batch) {
+				return Conflict
+			}
+		default:
+			return Conflict
 		}
 	}
 	// An event plan needs the exact deduplication set. For timed plans use the current cursor.

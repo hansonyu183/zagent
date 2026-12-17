@@ -29,9 +29,26 @@ JSON
 - priority 可逐计划设置 urgent、interactive、normal、background，依次代表明确紧急、实时交互、普通业务、后台。指定时间和周期默认后台，其他默认普通。同级按可执行时间、入队次序排列。同一时点按建计划顺序生成。每个时点一批，每轮每计划最多入队 1000 批，剩余继续追补。每秒检查，按各 Agent 名额及当前权限唤醒。单机总名额与每个 Agent 的名额同时约束领取，CPU、内存和磁盘由沙箱限制。
 - configure 仅限宿主。capacity 配置整台宿主的并发名额，默认 10。单 Agent 的 slots 默认 1，可调并发。lease 默认 60 秒。networkLimit、modelLimit 分别默认最多重试 3 次，设为 0 关闭。networkDelay、modelDelay 分别默认 5、30 秒。时长和名额须为正，省略或 0 保持原值。
 - claim 主动领取，data 含 ID、Plan、Task、Scheduled、State、Attempt、Progress、Reference、Evidence。一次领取占一个名额，每个 Agent 同时连接一个客户端，客户端可多次领取并自行并发执行。每次领取、核实和运行反馈重读启用状态、调度权限和计划所列 resource，拒绝时不交付。只有 allow 可执行。平台准入不代替工具、来源系统授权与操作确认。
-- status 按 id 查状态。任务权限不足时返回 Blocked=permission_denied，调度权限不足时返回 403。运行中的反馈须带 id、attempt。progress 写进度并续租。wait 等待批准或协作并释放名额，宿主凭相同 id 和 attempt 发送 resume 或 reject。首次有效，后续冲突返回 409。cancel 指定 id 取消单批，指定 plan 停止计划与未完批次。执行端须检查状态并停止后续动作。已完成的业务效果不会自动回滚。
+- status 按 id 查状态。任务权限不足时返回 Blocked=permission_denied，调度权限不足时返回 403。运行中的反馈须带 id、attempt。progress 写进度并续租。wait 等待批准或协作并释放名额，宿主凭相同 id 和 attempt 发送 resume 或 reject。首次有效，后续冲突返回 409。带协作任务标记的批次在回复或重新核实时复核当前归属和暂停，旧端即使轮次相符也不能改动等待点。未装入[隔离组合适配器](recovery.md)时拒绝已标记批次。cancel 指定 id 取消单批，指定 plan 停止计划与未完批次。执行端须检查状态并停止后续动作。已完成的业务效果不会自动回滚。
 - 非幂等操作前先 submit 保存 reference，收到确认再执行。done 完成，提交后需附 evidence。denied 用 progress 说明业务拒绝原因并终止。无提交记录时 network 和 model 延迟重试，耗尽转 failed。unknown、提交后失联或执行租约到期，原批优先核实。
+- 沙箱客户端领取时，宿主随批次轮次记录 Docker 容器 ID 与启动时间。同一 Agent 的同一容器以更晚的启动时间再来领取，原 running 或 checking 轮次提前转 verify，仍按当前权限和名额领取核实。仅断连、容器 ID 改变或缺少启动证据时，保留原租约到期规则。
 - 领到 checking 只能核对原业务结果。带 evidence 报 verified 已完成、absent 已确认未发生且原执行已停止、unresolved 无法确认。只有 absent 会重新排队，按原进度重新规划。无法确认时保持 held，待受信方 recheck 后再查。任务客户端负责独立查证，平台保存证据引用，无法替外部系统证明业务结果。禁止把超时当作未发生。
+
+## 受信宿主登记事件任务（#48、#51）
+
+批次必须关联任务时，使用 [Queue.SignalTask](../internal/scheduler/plan.go)。普通 `Queue.Handle` 的 signal 会独立提交，只适用于无需同事务登记的信号。新入口只供已认证宿主直接调用，未增加 JSON 动作或网络路由。
+
+```go
+err := (scheduler.Queue{DB: db}).SignalTask(ctx, ref.Agent, ref.Plan, ref.Occurrence,
+    func(tx pgx.Tx) (string, error) {
+        task, err := collaboration.RegisterTask(ctx, tx, ref)
+        return task.ID, err
+    })
+```
+
+调度器持有目标 Agent 行锁，复用事件计划的去重与取消规则，核对调度和计划资源权限。回调使用传入事务，不能自行提交或回滚。跨人员子任务按[组织关系核验示例](organization.md#51-受信宿主的人员关系核验)向 RegisterChild 传入 `organization.CheckDispatchIn(tx)`，在同一事务锁定组织快照。回调返回错误或原批次没有绑定返回的 UUID 时整笔回滚。仅在方法成功返回后使用登记结果。提交结果不明时按原三元组核对，不能换事件重发。领取仍须核实当前权限。
+
+2026-12-17，Go 1.26.6、专用 PostgreSQL 18.4。按 [#52 隔离组合](recovery.md) 在含 #122 e293ccd 的临时树装入 task.go，复制 `tests/scheduler/testdata/signal_test.go` 到 internal/scheduler。在独立空库执行 `ZAGENT_QUEUE_TEST=1 go test -tags collaboration -race -count=1 -run '^TestSignalTask$' ./internal/scheduler`。登记拒绝后两表无残留。提交前独立连接核对领取阻塞及数据不可见，提交后两个领取请求仅一个获得原批次，重复事件不调用登记。另与 #72 bb37dda 的 TestPersonnelDispatch 组合，移除临时 export_test.go 和手写调度锁，回调保留组织快照锁。合成组织、隔离 oit-go 7c31386，直属和跨级登记通过，无关系和调岗后的原上级登记回滚。未接真实人员来源或生产派发。
 
 ## #29 自动验收
 

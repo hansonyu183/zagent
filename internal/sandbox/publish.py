@@ -7,7 +7,7 @@ import select
 import sys
 from pathlib import Path
 
-path = Path("/run/zagent/freehand.json")
+path = Path("/run/zagent") / sys.argv[1]
 
 
 def replace(raw):
