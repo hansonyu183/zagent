@@ -12,10 +12,11 @@ import (
 // One trusted execution, supplied outside the tool payload. A retry must
 // restore the same opaque key, original target and private digest key.
 type abRequest struct {
-	key       string
-	binding   oit.Binding
-	number    string
-	digestKey [32]byte
+	key            string
+	confirmationID *string
+	binding        oit.Binding
+	number         string
+	digestKey      [32]byte
 }
 
 // Only the target (also the sole parameter) and read projection digests

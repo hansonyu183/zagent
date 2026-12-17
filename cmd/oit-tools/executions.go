@@ -35,7 +35,8 @@ func newExecutions(ctx context.Context, db *pgxpool.Pool, key []byte) (*executio
 		return nil, err
 	}
 	_, err = db.Exec(ctx, `CREATE TABLE IF NOT EXISTS oit_ab_requests (
- request_key text PRIMARY KEY, agent text NOT NULL, sealed bytea NOT NULL)`)
+ request_key text PRIMARY KEY, agent text NOT NULL, sealed bytea NOT NULL);
+ALTER TABLE oit_ab_requests ADD COLUMN IF NOT EXISTS confirmation_id uuid`)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +80,8 @@ func (h *host) request(key string, t abTarget) abRequest {
 
 func (h *host) restore(ctx context.Context, key string) (abRequest, error) {
 	var sealed []byte
-	err := h.db.QueryRow(ctx, "SELECT sealed FROM oit_ab_requests WHERE request_key=$1 AND agent=$2", key, h.agent).Scan(&sealed)
+	var id *string
+	err := h.db.QueryRow(ctx, "SELECT sealed,confirmation_id::text FROM oit_ab_requests WHERE request_key=$1 AND agent=$2", key, h.agent).Scan(&sealed, &id)
 	n := h.requests.seal.NonceSize()
 	if err != nil || len(sealed) < n {
 		return abRequest{}, oit.ErrUnavailable
@@ -89,7 +91,9 @@ func (h *host) restore(ctx context.Context, key string) (abRequest, error) {
 	if err != nil || json.Unmarshal(raw, &t) != nil || h.sync(ctx) != nil || !h.validNumber(t.Number) || h.policy(ctx) != "confirm" {
 		return abRequest{}, oit.ErrUnavailable
 	}
-	return h.request(key, t), nil
+	r := h.request(key, t)
+	r.confirmationID = id
+	return r, nil
 }
 
 func (h *host) resume(ctx context.Context, key string) reply {
