@@ -1,4 +1,4 @@
-// Package preferences projects the current personal snapshot on the trusted host.
+// Package preferences projects personal preferences or history locators on the trusted host.
 package preferences
 
 import (
@@ -16,6 +16,7 @@ import (
 
 type Host struct {
 	Platform, Private *pgxpool.Pool
+	History           bool
 }
 
 // The manager authenticates the caller. A former binding remains visible

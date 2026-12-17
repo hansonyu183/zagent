@@ -23,9 +23,14 @@ func TestPreferenceFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if phase == "init" {
+	if phase == "init" || phase == "history" {
 		if _, err = db.Exec(ctx, freehand.Schema); err != nil {
 			t.Fatal(err)
+		}
+		if phase == "history" {
+			if _, err = db.Exec(ctx, freehand.HistorySchema); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return
 	}

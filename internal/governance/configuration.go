@@ -281,3 +281,17 @@ func (i Instruction) AuditStatus() string {
 func (c Configuration) AuditStatus() string {
 	return fmt.Sprintf("agent=%x framework=%s desired=%d digest=%s", sha256.Sum256([]byte(c.Agent)), c.Framework, c.DesiredVersion, c.Digest)
 }
+
+// Applied locks the current governance revision and requires a matching
+// load receipt on the owned container. Also check installation under the schedule lock.
+func Applied(ctx context.Context, tx pgx.Tx, agent string) (Configuration, error) {
+	value, err := ReadConfiguration(ctx, tx, Target{Agent: agent})
+	if err != nil {
+		return Configuration{}, err
+	}
+	c := value.(Configuration)
+	if c.AppliedVersion == 0 {
+		return Configuration{}, Conflict
+	}
+	return c, nil
+}

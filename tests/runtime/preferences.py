@@ -52,6 +52,13 @@ def clients(root, manager, seed, host, *, employee=False):
         print("Web and CLI audit pairs", codes)
 
 
+def lookup_role(manager):
+    sql(manager, """CREATE ROLE lookup LOGIN;
+        GRANT SELECT(agent,ledger,operator,state) ON oit_bindings TO lookup;
+        GRANT SELECT(agent,kind) ON oit_agents TO lookup;
+        GRANT SELECT(id,owner_id,enabled) ON gov_agents TO lookup""")
+
+
 def verify(stack, *, use_clients=False, use_employee=False):
     private, writer = private_database(stack, "/tmp")
     path = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))) / "preferences"
@@ -71,10 +78,7 @@ def verify(stack, *, use_clients=False, use_employee=False):
     seed("init")
     sql(writer, """CREATE ROLE projection LOGIN;
         GRANT SELECT(ledger,operator_id,agent,memory_version,preferences) ON freehand_messages TO projection""")
-    sql(manager, """CREATE ROLE lookup LOGIN;
-        GRANT SELECT(agent,ledger,operator,state) ON oit_bindings TO lookup;
-        GRANT SELECT(agent,kind) ON oit_agents TO lookup;
-        GRANT SELECT(id,owner_id,enabled) ON gov_agents TO lookup""")
+    lookup_role(manager)
     assert sql(manager, "SELECT count(*) FROM management_confirmations") == ["0"]
     def reader():
         env = dict(PGHOST=str(root), PGDATABASE="postgres", PGUSER="lookup",

@@ -78,7 +78,15 @@ if !ok {
 
 Web 打开“会话历史”，输入目标 Agent 编号和检索词。CLI 使用 `zagentctl search "$AGENT"`，标准输入第一行为密码，第二行为单行 JSON，例如 `{"term":"采购"}`。两端共用 [POST /history/{agent}/search](../contracts/openapi.yaml)。请求体最多 4096 字节，检索词不得为空。URL、命令参数和审计不包含检索词。成功返回 hits，按宿主顺序列出 messageId、conversationId 和 turn，不返回正文、摘要或原生会话 ID。每次查询和翻页重新请求，不凭命中授权引用。空数组表示没有可见命中。
 
-`management.Register` 第五参注入 [SearchHistory](../internal/management/search.go)。与当前偏好共用人员、目标核验及脱敏审计。本人传本次核实的账套和操作员，限定当前有效绑定的本人 Agent。系统管理员传空 self 和 admin=true，无需另行审批。受信宿主仍须独立确定唯一目标分区并调用 [#162 的 HistoryIndex.Search](https://github.com/hansonyu183/zagent/blob/6d28ccd/adapters/freehand/sync.go)，逐条复核原消息、偏好版本及来源许可。仅投影 [HistoryHit](../internal/endpoint/history.go)。拒绝返回 403，分区歧义返回 409。宿主客户端由 A 接入，当前标准命令传 nil，授权范围内的有效搜索返回 503。管理服务不持有私库连接。
+`management.Register` 第五参注入 [SearchHistory](../internal/management/search.go)。与当前偏好共用人员、目标核验及脱敏审计。本人传本次核实的账套和操作员，限定当前有效绑定的本人 Agent。系统管理员传空 self 和 admin=true，无需另行审批。受信宿主仍须独立确定唯一目标分区并调用 [#162 的 HistoryIndex.Search](https://github.com/hansonyu183/zagent/blob/6d28ccd/adapters/freehand/sync.go)，逐条复核原消息、偏好版本及来源许可。仅投影 [HistoryHit](../internal/endpoint/history.go)。拒绝返回 403，分区歧义返回 409。标准命令接入[独立搜索客户端](../internal/freehandhost/preferences/socket.go)。未配置、超时或私库不可用时返回 503。管理服务不持有私库连接。
+
+#### 历史搜索只读宿主
+
+单独启动 `zagent-preferences -history`，仅提供历史搜索。沿用下文独立只读宿主的专用目录与平台只读配置，管理端与搜索进程共享独立的 `ZAGENT_HISTORY_SOCKET` 绝对路径。只给搜索进程配置 `ZAGENT_HISTORY_DSN`，指向已安装 [HistorySchema](freehand-history.md) 的私库。不得复用或扩大偏好读端权限。宿主不建表、不采集、不启动模型。单次私有调用限时 3 秒，定位响应超过 1 MiB 则整次失败。
+
+- 搜索身份只需 SELECT。[隔离用例](../tests/runtime/history_search.py)列出收件表和索引所需列。AB 单据和应付查询沿用目标本人范围的 ZAGENT_AB_REFERENCE_SOCKET 和 ZAGENT_PAYABLES_SOCKET 核验，缺少核验时隐藏关联轮次。管理员也不能跳过来源核验。
+- 部署方在私库提供受信只读视图 `public.zagent_history_permits`，仅暴露源消息及此前上下文当前允许读取、且完整正文仍获独立许可的轮次。按 ledger、operator_id、agent、message_id、conversation（均为 text）和 turn（bigint）唯一定位，question_sha256 与 reply_sha256 为两个 32 字节 bytea，来自采集时同一受信内容策略。不得从索引、收件正文或搜索请求自行生成许可。撤权必须从视图移除，读端逐命中重新查询。无许可或正文不符时跳过，视图查询失败、重复或摘要格式错误时整次失败。
+- 运行 `python3 -B -m tests.runtime.history_search`，环境同下文双库联验。标准管理命令、CLI 和独立宿主读取真实 PostgreSQL 私库。索引记录与策略输入为合成样本，不覆盖原生采集、生产许可签发或在途撤权截断。
 
 定向验证沿用下文隔离登录环境，使用合成账套 trial（加载 tests/management/ledger.sql 和 directory.sql）和空管理库 za44search。构建 web/dist，安装 Playwright Chromium 并设置 ZA44_CLI 指向 zagentctl 绝对路径后执行 `PGDATABASE=za44search go test -race -count=1 -run '^TestHistorySearch$' ./internal/management`。使用合成宿主返回，验证员工、管理员两端查阅及审计，不代表私库检索已联通。
 

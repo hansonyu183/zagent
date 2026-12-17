@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5"
@@ -156,7 +155,7 @@ func (s Queue) serveClient(ctx context.Context, socket, agent string, src execut
 }
 
 func taskDeployment(ctx context.Context, tx pgx.Tx, agent string) (sandbox.FreehandInstaller, governance.Configuration, error) {
-	c, err := freehandhost.Applied(ctx, tx, agent)
+	c, err := governance.Applied(ctx, tx, agent)
 	if err == nil && c.Framework != "freehand" {
 		err = conflict
 	}

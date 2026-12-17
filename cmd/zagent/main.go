@@ -29,7 +29,7 @@ func main() {
 	}
 	defer db.Close()
 	mux := http.NewServeMux()
-	if management.Register(mux, db, password, preferences.Read, nil) != nil {
+	if management.Register(mux, db, password, preferences.Read, preferences.Search) != nil {
 		log.Fatal("management database unavailable")
 	}
 	for _, name := range []string{"openapi.yaml", "sandbox.yaml", "governance.yaml"} {

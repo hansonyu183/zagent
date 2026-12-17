@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"os"
 	"os/signal"
@@ -17,9 +18,15 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	dsn := os.Getenv("ZAGENT_PREFERENCES_DSN")
+	history := flag.Bool("history", false, "serve only history locators on the dedicated history socket")
+	flag.Parse()
+	socket, key := preferences.Socket, "ZAGENT_PREFERENCES_DSN"
+	if *history {
+		socket, key = preferences.HistorySocket, "ZAGENT_HISTORY_DSN"
+	}
+	dsn := os.Getenv(key)
 	if dsn == "" {
-		log.Fatal("missing private preferences DSN")
+		log.Fatal("missing private reader DSN")
 	}
 	platform, err := pgxpool.New(ctx, "")
 	if err != nil {
@@ -31,13 +38,13 @@ func main() {
 		log.Fatal("invalid private configuration")
 	}
 	defer private.Close()
-	listener, err := abgate.Listen(os.Getenv(preferences.Socket))
+	listener, err := abgate.Listen(os.Getenv(socket))
 	if err != nil {
-		log.Fatal("private preferences socket unavailable")
+		log.Fatal("private reader socket unavailable")
 	}
 	defer listener.Close()
-	host := preferences.Host{Platform: platform, Private: private}
+	host := preferences.Host{Platform: platform, Private: private, History: *history}
 	if err = host.Serve(ctx, listener); err != nil && ctx.Err() == nil {
-		log.Fatal("preferences listener failed")
+		log.Fatal("private reader listener failed")
 	}
 }

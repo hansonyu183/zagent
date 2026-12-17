@@ -43,7 +43,7 @@ func inspectSelf(ctx context.Context, platform *pgxpool.Pool, id oit.Identity, w
 	if err != nil {
 		return freehand.Scope{}, empty, err
 	}
-	c, err := Applied(ctx, tx, scope.Agent)
+	c, err := governance.Applied(ctx, tx, scope.Agent)
 	if err != nil {
 		return freehand.Scope{}, empty, err
 	}
