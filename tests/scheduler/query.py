@@ -1,10 +1,9 @@
 """Rated AB reads. The independent Go harness owns all OIT credentials."""
-from datetime import datetime
 import json
 import time
 
 from confirmation import launch
-from replay import attach, batches, docker, p95, run, sql, wait
+from replay import attach, batches, cold_starts, docker, p95, run, sql, wait
 
 
 def query(stack):
@@ -20,15 +19,11 @@ def query(stack):
     print(json.dumps(boxes), flush=True)
     wait(lambda: sql("SELECT count(*) FROM scheduler_batches WHERE state='done'") == "10", 30)
     rows = batches(origin)
-    launches = docker("inspect", "-f", "{{.State.StartedAt}}", *boxes.values()).splitlines()
-    starts = dict(zip(boxes, map(datetime.fromisoformat, launches), strict=True))
+    assert all(row["scheduled"] == at and row["plan"] == "rated" for row in rows)
+    cold_starts(boxes, rows)
     assert sorted(r["agent"] for r in rows) == sorted(boxes)
     for row in rows:
         agent = row["agent"]
-        due = datetime.fromisoformat(row.pop("scheduled"))
-        assert due == datetime.fromisoformat(at)
-        row["launch_ms"] = (starts[agent] - due).total_seconds() * 1000
-        assert row["dispatch_ms"] <= row["launch_ms"] <= row["dispatch_ms"] + row["queue_ms"]
         assert docker("exec", boxes[agent], "cat", "ledger") == str(row["id"])
         row["reply"] = json.loads(docker("exec", boxes[agent], "cat", "result"))
     elapsed = p95(r["total_ms"] for r in rows)

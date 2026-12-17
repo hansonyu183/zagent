@@ -1,6 +1,7 @@
 """Bounded #55 scheduler replay on an empty, dedicated engine. No business traffic."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from datetime import datetime
 from functools import partial
 import json
 import math
@@ -39,7 +40,7 @@ def provision(api, size, stack=None, *, receipts=False):
 
     rules = {"tool:scheduler": "allow"}
     if receipts:
-        rules.update({"tool:oit": "allow", "operation:oit:sup.v_ab.by-number": "allow"})
+        rules["tool:oit"] = "allow"
     else:
         govern("create", kind="user", id="owner")
     govern("template", name="schedule", rules=rules)
@@ -227,6 +228,17 @@ def report(boxes, samples, periodic=False):
     return dict(scheduler_only=True, resources=samples, batches=rows,
                 rated_total_p95_ms=p95(r["total_ms"] for r in rows if r["plan"] == "rated"),
                 excess_queue_p95_ms=p95(r["queue_ms"] for r in rows if r["plan"] in ("first", "next")))
+
+
+def cold_starts(boxes, rows):
+    launches = docker("inspect", "-f", "{{.State.StartedAt}}", *boxes.values()).splitlines()
+    starts = dict(zip(boxes, map(datetime.fromisoformat, launches), strict=True))
+    for row in rows:
+        due = datetime.fromisoformat(row.pop("scheduled"))
+        if row["plan"] == "rated":
+            launch = (starts[row["agent"]] - due).total_seconds() * 1000
+            assert row["dispatch_ms"] <= launch <= row["dispatch_ms"] + row["queue_ms"]
+            row["launch_ms"] = round(launch, 3)
 
 
 def p95(values):
