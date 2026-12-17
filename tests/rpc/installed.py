@@ -34,6 +34,8 @@ def verify(stack, framework, agent):
         JOIN sandbox_installations USING(agent,container_id,version,digest) WHERE version=1""") == [
         cid + "|" + current["digest"]
     ]
+    saved = govern("framework", agent=agent, framework=framework, native={}, expectedVersion=1)
+    assert saved["desiredVersion"] == 1
     subprocess.run(["createdb", "inbox"], env=host, check=True)
 
     def deliver(phase):

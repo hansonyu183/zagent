@@ -238,6 +238,12 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, edit *FrameworkEdit) 
 	}
 	// A framework switch always advances the Agent revision, even for identical RPC snapshots.
 	if err == nil && (edit == nil || edit.Framework == c.Framework) {
+		// RPC accepts only an empty native object. Validate the submitted
+		// object in the same pass that checks for external revision drift.
+		rpcEdit := edit != nil && c.Framework != "freehand"
+		if rpcEdit {
+			c.Native = edit.Native
+		}
 		old := c.Digest
 		if err = c.validate(ctx, tx); err != nil {
 			return c, err
@@ -247,7 +253,7 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, edit *FrameworkEdit) 
 				return c, Conflict
 			}
 			c.DesiredVersion++
-		} else if edit == nil {
+		} else if edit == nil || rpcEdit {
 			return c, nil
 		}
 	}

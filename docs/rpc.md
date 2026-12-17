@@ -169,7 +169,7 @@ docker image rm za49:dispatch-pi za49:dispatch-codex
 
 ## 受信宿主安装与唤醒
 
-沿用[管理配置](governance.md#freehand-管理配置40)与[首次安装](freehand-install.md#新建-agent-的首次安装)。管理服务与受信宿主使用同一 ZAGENT_RPC_GATEWAY（HTTPS）。宿主设置 ZAGENT_SOCKET 和对应的 ZAGENT_CODEX_IMAGE、ZAGENT_PI_IMAGE，值为本机不可变镜像 ID。Freehand 仍用原部署变量。下面以 Codex 为例，Pi 替换框架名及镜像变量。
+沿用[管理配置](governance.md#freehand-管理配置40)与[首次安装](freehand-install.md#新建-agent-的首次安装)。[管理服务](management.md)仍须设置 ZAGENT_SOCKET 和 ZAGENT_IMAGE 以初始化沙箱表并回读目标。管理服务与受信宿主使用同一 ZAGENT_RPC_GATEWAY（HTTPS）。宿主设置 ZAGENT_SOCKET 和对应的 ZAGENT_CODEX_IMAGE、ZAGENT_PI_IMAGE，值为本机不可变镜像 ID。Freehand 仍用原部署变量。下面以 Codex 为例，Pi 替换框架名及镜像变量。
 
 ```sh
 f=codex
@@ -188,6 +188,8 @@ export ZAGENT_CODEX_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:install-$f")
 docker build -f tests/runtime/host.Dockerfile --build-arg BASE="za49:install-$f" -t "za49:host-$f" .
 ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:host-$f") python3 -B -m tests.rpc.installed "$f"
 ```
+
+2026-12-17，Docker 29.5.2、隔离 PostgreSQL 和 oit-go ce56d94 合成账套。Codex 0.177.1 和 Pi 1.10.0 各覆盖用户和独立 Agent。首次安装后核对治理回读、安装表及加载表，断网回环完成冷发和同一启动代次热续聊。用户未安装时拒绝探测和唤醒，撤销 shell 后保持停止。独立 Agent 换到相同摘要的另一框架后版本递增、旧安装不可用。未执行跨框架业务交接。
 
 ## 待联验
 

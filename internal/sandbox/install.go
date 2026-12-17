@@ -49,9 +49,11 @@ func (f FreehandInstaller) framework() string {
 	return "freehand"
 }
 
+const rpcRuntime = "/opt/agent-runtime.py"
+
 func (f FreehandInstaller) runtime() string {
 	if f.RPC != "" {
-		return "/opt/agent-runtime.py"
+		return rpcRuntime
 	}
 	return "/opt/freehand-runtime.py"
 }
