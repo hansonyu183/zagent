@@ -169,8 +169,17 @@ def verify(index, docs, report):
                       "Receipt", ("number", "nativeAmount"))
     number = params.pop(("path", "number"))
     require(not params and number["minLength"] == 1 and number["maxLength"] == 20)
-    return dict(version=version, model=index["browserModelVersion"], module=tool["module"],
-                tool=tool["tool"], limit=number["maxLength"])
+    summary = dict(version=version, model=index["browserModelVersion"], module=tool["module"],
+                   tool=tool["tool"], limit=number["maxLength"])
+    if report is None:
+        root = "/api/v1/" + tool["module"] + "/" + tool["object"]
+        reads = {"query": [], "get": []}
+        for suffix, tail in (("list", ""), ("by-id", "/{id}"), ("by-number", "/by-number/{number}")):
+            name = "browser." + tool["module"] + "." + tool["object"] + "." + suffix
+            if name in operations and operations[name][:3] == ("browser", "get", root + tail):
+                reads["query" if suffix == "list" else "get"].append(name)
+        summary.update(object=tool["object"], voucher=tool["voucher"], browserReads=reads)
+    return summary
 
 
 def load(revision, report=None):
