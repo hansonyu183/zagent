@@ -64,12 +64,12 @@ func testWithdrawal(t *testing.T, db *pgxpool.Pool, user oit.Identity, scope col
 		run(agent, scheduler.Request{Action: "wait", ID: b.ID, Attempt: b.Attempt})
 		return b
 	}
-	host := func(q scheduler.Request) {
+	expect := func(want int, q scheduler.Request) {
 		t.Helper()
 		raw, err := json.Marshal(q)
 		check(err)
-		if code := (scheduler.Queue{DB: db}).Handle(ctx, agent, true, raw).Code; code != 200 {
-			t.Fatalf("%s: %d", q.Action, code)
+		if code := (scheduler.Queue{DB: db}).Handle(ctx, agent, q.Action == "resume" || q.Action == "configure", raw).Code; code != want {
+			t.Fatalf("%s: got %d want %d", q.Action, code, want)
 		}
 	}
 	root := create("tree-root", "")
@@ -84,12 +84,12 @@ func testWithdrawal(t *testing.T, db *pgxpool.Pool, user oit.Identity, scope col
 	running := create("tree-running", root.task)
 	check(approve(running))
 	prior := wait()
-	host(scheduler.Request{Action: "resume", ID: prior.ID, Attempt: prior.Attempt})
+	expect(200, scheduler.Request{Action: "resume", ID: prior.ID, Attempt: prior.Attempt})
 	active := take()
 	if active.ID != prior.ID || active.Attempt != prior.Attempt+1 {
 		t.Fatal("wrong resumed turn")
 	}
-	host(scheduler.Request{Action: "configure", Slots: 2})
+	expect(200, scheduler.Request{Action: "configure", Slots: 2})
 	check(approve(create("unrelated", "")))
 	other := take()
 	queued := create("tree-queued", waiting.task)
@@ -118,7 +118,7 @@ func testWithdrawal(t *testing.T, db *pgxpool.Pool, user oit.Identity, scope col
 	}
 	// The concurrent turn on the same Agent was neither notified nor cancelled.
 	run(agent, scheduler.Request{Action: "done", ID: other.ID, Attempt: other.Attempt})
-	host(scheduler.Request{Action: "configure", Slots: 1})
+	expect(200, scheduler.Request{Action: "configure", Slots: 1})
 	db.Reset()
 	check(dispatch.Withdraw(ctx, db, agent, root.task))
 	deny(approve(queued))
@@ -130,16 +130,8 @@ func testWithdrawal(t *testing.T, db *pgxpool.Pool, user oit.Identity, scope col
 		deny(err)
 		return nil
 	}))
-	for _, q := range []scheduler.Request{
-		{Action: "resume", ID: old.ID, Attempt: old.Attempt},
-		{Action: "done", ID: active.ID, Attempt: active.Attempt},
-	} {
-		raw, err := json.Marshal(q)
-		check(err)
-		if (scheduler.Queue{DB: db}).Handle(ctx, agent, q.Action == "resume", raw).Code != 409 {
-			t.Fatal("accepted late response")
-		}
-	}
+	expect(409, scheduler.Request{Action: "resume", ID: old.ID, Attempt: old.Attempt})
+	expect(409, scheduler.Request{Action: "done", ID: active.ID, Attempt: active.Attempt})
 	if run(agent, scheduler.Request{Action: "claim"}) != nil {
 		t.Fatal("replayed withdrawn work")
 	}
