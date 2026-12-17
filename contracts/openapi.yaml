@@ -1,0 +1,109 @@
+openapi: 3.0.3
+info: {title: ZAgent Management, version: 0.1.0}
+security: [{session: []}]
+paths:
+  /sessions:
+    post:
+      security: []
+      summary: Authenticate locally or via oit-go. A session alone grants no management rights.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operator, password]
+              properties:
+                ledger: {type: string, description: Empty for local login}
+                operator: {type: string}
+                password: {type: string, format: password, writeOnly: true}
+      responses:
+        '200':
+          description: Short-lived session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: {type: string}
+        '400': {description: Invalid credentials format}
+        '401': {description: Authentication failed}
+        '503': {description: Dependency unavailable}
+    delete:
+      summary: End the current session
+      responses:
+        '204': {description: Signed out}
+        '401': {description: Invalid session}
+        '503': {description: Dependency unavailable}
+  /status:
+    get:
+      summary: Read the host management instance
+      responses:
+        '200':
+          description: Live management service and database
+          headers:
+            X-Operation-ID: {$ref: '#/components/headers/Operation'}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, startedAt]
+                properties:
+                  status: {type: string, enum: [running]}
+                  startedAt: {type: string, format: date-time}
+        '401': {description: Invalid session}
+        '403': {$ref: '#/components/responses/Denied'}
+        '503': {description: Dependency unavailable}
+  /operations/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Read a redacted operation record
+      responses:
+        '200':
+          description: Operation and outcome
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '401': {description: Invalid session}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {description: Unknown operation}
+        '503': {description: Dependency unavailable}
+  /events/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Stream operation state until completion
+      responses:
+        '200':
+          description: Each operation event carries an Operation JSON object
+          content:
+            text/event-stream:
+              schema: {type: string}
+        '401': {description: Invalid session}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {description: Unknown operation}
+        '503': {description: Dependency unavailable}
+components:
+  securitySchemes:
+    session: {type: http, scheme: bearer}
+  headers:
+    Operation: {schema: {type: string, format: uuid}}
+  responses:
+    Denied:
+      description: No ZAgent management grant
+      headers:
+        X-Operation-ID: {$ref: '#/components/headers/Operation'}
+  schemas:
+    Operation:
+      type: object
+      required: [id, at, actor, action, code, status]
+      properties:
+        id: {type: string, format: uuid}
+        at: {type: string, format: date-time}
+        actor: {type: string, description: Pseudonymous authenticated identity or anonymous}
+        action: {type: string}
+        code: {type: integer, description: HTTP outcome or zero if unconfirmed}
+        status: {type: string, description: Observed instance state if available}

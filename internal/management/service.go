@@ -1,0 +1,132 @@
+package management
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type session struct {
+	operator, ledger, proof string
+	expires                 time.Time
+}
+type service struct {
+	db       *pgxpool.Pool
+	password string
+	started  time.Time
+	mu       sync.Mutex
+	sessions map[string]session
+}
+
+func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
+	if _, err := db.Exec(context.Background(), schema); err != nil {
+		return err
+	}
+	s := &service{db: db, password: password, started: time.Now().UTC(), sessions: make(map[string]session)}
+	mux.HandleFunc("POST /sessions", s.login)
+	mux.HandleFunc("GET /status", s.protected(s.status))
+	mux.HandleFunc("GET /operations/{id}", s.protected(s.history))
+	mux.HandleFunc("GET /events/{id}", s.protected(s.history))
+	mux.HandleFunc("DELETE /sessions", s.protected(s.logout))
+	if socket, image := os.Getenv("ZAGENT_SOCKET"), os.Getenv("ZAGENT_IMAGE"); socket != "" && image != "" {
+		mux.HandleFunc("/sandboxes/", s.protected(s.sandboxes(socket, image)))
+	}
+	return nil
+}
+
+func reply(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(v)
+}
+
+func (s *service) login(w http.ResponseWriter, r *http.Request) {
+	var c struct{ Operator, Password, Ledger string }
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&c) != nil || dec.Decode(new(any)) != io.EOF || c.Password == "" || c.Operator == "" {
+		s.record(w, r, session{}, 400, "")
+		return
+	}
+	user := session{operator: c.Operator, ledger: c.Ledger, expires: time.Now().Add(15 * time.Minute)}
+	if c.Ledger != "" {
+		if code := user.signIn(r.Context(), c.Password); code != 200 {
+			s.record(w, r, session{}, code, "")
+			return
+		}
+	} else if c.Operator != "admin" || subtle.ConstantTimeCompare([]byte(c.Password), []byte(s.password)) != 1 {
+		s.record(w, r, session{}, 401, "")
+		return
+	}
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	if !s.record(w, r, user, 200, "") {
+		return
+	}
+	token := hex.EncodeToString(buf[:])
+	s.mu.Lock()
+	for k, v := range s.sessions {
+		if !time.Now().Before(v.expires) {
+			delete(s.sessions, k)
+		}
+	}
+	s.sessions[token] = user
+	s.mu.Unlock()
+	reply(w, map[string]string{"token": token})
+}
+
+func (s *service) logout(w http.ResponseWriter, r *http.Request, user session) {
+	s.record(w, r, user, 204, "")
+}
+
+type endpoint func(http.ResponseWriter, *http.Request, session)
+
+func (s *service) protected(next endpoint) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		s.mu.Lock()
+		user := s.sessions[token]
+		logout := r.Pattern == "DELETE /sessions"
+		if ok && logout {
+			delete(s.sessions, token)
+		}
+		s.mu.Unlock()
+		if !ok || !time.Now().Before(user.expires) {
+			s.record(w, r, session{}, 401, "")
+			return
+		}
+		if !logout && user.ledger != "" {
+			if code := user.verify(r.Context()); code != 200 {
+				s.record(w, r, user, code, "")
+				return
+			}
+			if os.Getenv("OIT_ADMIN") != user.ledger+":"+user.operator {
+				s.record(w, r, user, 403, "")
+				return
+			}
+		}
+		if r.Pattern == "/sandboxes/" {
+			r = r.WithContext(context.WithValue(r.Context(), adminKey{}, true))
+		}
+		next(w, r, user)
+	}
+}
+
+func (s *service) status(w http.ResponseWriter, r *http.Request, user session) {
+	if s.record(w, r, user, 200, "running") {
+		reply(w, map[string]any{"status": "running", "startedAt": s.started})
+	}
+}
