@@ -28,7 +28,6 @@ def management(root, socket, db, image):
     with service(
         root / "zagent",
         PGDATABASE=db,
-        ZAGENT_OPERATOR="admin",
         ZAGENT_PASSWORD=password,
         ZAGENT_PORT=str(api),
         ZAGENT_SOCKET=socket,
