@@ -2,6 +2,8 @@
 
 [#40](https://github.com/hansonyu183/zagent/issues/40) 在 [C1](research/frameworks.md) 基础上提供[运行入口](../adapters/freehand/runtime.py)。面向单个已授权的 Agent，每次启动处理一条消息。用户 Agent 与独立 Agent 共用入口，不能从消息指定身份。调用方负责核实渠道、绑定、启用状态及目标容器。管理服务只作配置和审计，不能中转以下报文。
 
+原生会话读取、重启续接和独立记忆限制见 [#44 验收草稿](freehand-history.md)。
+
 ## 部署与调用
 
 构建下述镜像。镜像用 UID 10001 运行，保留 /workspace 私卷，预留 [A2](tools.md) 的 /opt/zagent 工具目录。按 [A1](sandbox.md) 管理启停。受信部署端将无密钥快照安装到容器 /etc/zagent-freehand.json，root 所有，0444。以下为隔离测试网络的示例。
