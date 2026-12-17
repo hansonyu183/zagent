@@ -54,6 +54,12 @@ class ReceiptContract(unittest.TestCase):
         def response(op):
             return op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
 
+        # Mode B needs submission before approval. Registration alone
+        # supplies neither a request contract nor authority to send.
+        send = operation("post", "/{id}/send")
+        self.assertEqual(send["x-registration"], "fixed")
+        self.assertEqual(send["x-mapping"], "unmapped")
+
         by_number = response(operation("get", "/by-number/{number}"))
         posting = response(operation("get", "/{id}/posting"))
         self.assertEqual(by_number, "#/components/schemas/Receipt")
