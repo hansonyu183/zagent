@@ -52,7 +52,7 @@ def verify_revocation(sql, ask, sync, search, alice):
     )
 
     def cite(n):
-        raw = sql(f"SELECT body FROM readable WHERE {SCOPE} AND n=:'n';", agent="alice", sid=sid, n=n)
+        raw = sql("SELECT body FROM readable WHERE n=:'n';", n=n)
         return json.loads(raw) if raw else None
 
     assert sync("alice", sid) == 2
