@@ -28,6 +28,8 @@ prefix = prefix.replace('q.Action == "signal"', 'q.Action == "signal" || q.Actio
 prefix = prefix.replace("key, sign := signer(t)", 'checkpoint(t, "bound")\n key, sign := signer(t)')
 proof = src[src.index("ledger, err := pgx.Connect"):src.index("api(oittest.BrowserLogin")]
 proof = proof.replace('name+"_east"', 'name+"_trial"')
+# The pinned API probe uses Go 1.24 rand.Text. Keep this module on Go 1.23.
+proof = proof.replace("rand.Text()[:16]", "nonce[:]")
 rpc = Path("tests/rpc/testdata/collaboration.go").read_text()
 checkpoint = rpc[rpc.index("func checkpoint("):rpc.index("type trial struct")]
 body = Path("tests/rpc/testdata/balance.go.inc").read_text()
