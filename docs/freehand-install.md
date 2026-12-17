@@ -24,6 +24,16 @@ D 每次核实在线员工证明、受众及对应动作后，以已认证的 `o
 
 在首次安装的隔离条件下改用空白 256 MiB 的 za-data-alice 卷，执行 `python3 -B -m tests.runtime.wake`。唤醒验收夹具独占新建用户沙箱并调用 InstallPaused。
 
+## 受信宿主的本地入口探测
+
+[local.Host](../internal/freehandhost/local/probe.go) 由宿主配置 C 的 firstsend.Receiver 和入口现权检查 CheckEntry。Receiver 使用独立的 Inbox 库、同一平台池的 freehandhost.Command、消息公钥及 CheckSource。对每次已认证身份调用 `entry, err := host.Probe(ctx, id)`。与 [oit-go Channel.Probe](https://github.com/hansonyu183/oit-go/blob/a3693f011fc3feaf6fbbdce72f756dbafdf294d8/docs/channel-dispatch.md) 对接时保留以下区别。
+
+- 错误时不可用或拒绝，不能推断冷态。仅核实本人、入口策略和安装后，已停止容器返回两个 nil。由渠道按原规则处理唤醒，之后重新探测。
+- 返回接收器时仅证明本地检查通过。探测复用 Status 的安装与运行检查，并在私有库核对收件表访问、写权限及去重索引。宿主可立即使用返回副本上的 DeliverPrepared 或 Read，各自仍须相应证明、同一身份与目标、入口现权和来源复核。不得缓存或将接收器及连接池交给渠道。
+- 管理进程可停机，平台库、私有库和沙箱引擎仍须可用。此处未接跨进程传输，不能据此宣称渠道可达或推理成功。
+
+沿用用户首次安装隔离条件，在新卷运行 `python3 -B -m tests.runtime.probe`。验收使用合成入口策略和临时读证明，仅在探测后独立回读不存在的消息 ID。
+
 ## 给 D 的调用顺序
 
 1. 先完成唤醒，暂停该目标的新消息并等在途轮次退出。发布事务锁定目标、当前 desiredVersion 和授权，核实本人或负责人、启用状态、框架、#41 有效模型和未撤销的密钥。独立取得部署配置中的 HTTPS 网关、同版受信适配器路径、允许的框架版本和不可变本地镜像 ID。不得从发布对象反推这些值。发布方须审查指令、命令与参数中的秘密，结构校验无法识别自由文本中的密钥。
