@@ -8,10 +8,13 @@ case "${1:-identity}" in
   dx) export ZA39_PORT=39498 ZA43_DX=1; suite=(-run '^TestOnlineDX$' ./internal/oit) ;;
   login) export ZA39_PORT=39496; suite=(-run '^TestLoginCatalog$' ./internal/oit) ;;
   contracts) export ZA39_PORT=39435; suite=(-run '^(TestLiveGrant|TestBrowserGuards|TestContractSync)$' ./internal/oit ./cmd/oit-tools) ;;
-  agent|freehand)
+  agent|freehand|handoff)
     export ZA39_PORT=39434
     suite=(-run '^TestFreehandAB$' ./internal/oit)
-    if [[ $1 == agent ]]; then
+    if [[ $1 == handoff ]]; then
+      export ZA39_PORT=39501 ZA43_HANDOFF=1
+      suite=(-run '^TestFreehandHandoff$' ./internal/oit)
+    elif [[ $1 == agent ]]; then
       export ZA39_PORT=39499
       suite=(-run '^TestFreehandOnline$' ./internal/oit)
     fi
@@ -43,7 +46,7 @@ cleanup() {
   rm -r "$tmp"
 }
 trap cleanup EXIT
-if [[ ${1:-identity} == freehand || ${1:-} == agent || ${2:-} == freehand ]]; then
+if [[ ${1:-identity} == freehand || ${1:-} == handoff || ${1:-} == agent || ${2:-} == freehand ]]; then
   export DOCKER_HOST="unix://${ZA43_SOCKET:?set a dedicated test Docker socket}"
   unset DOCKER_CONTEXT
   engine=(docker -H "unix://$ZA43_SOCKET")
@@ -72,9 +75,9 @@ if [[ "${1:-}" == recovery ]]; then
 fi
 psql -XqAt -d "$db" -c 'SELECT version()'
 case "${1:-identity}" in
-  identity|sandbox|agent|freehand|contracts|dx|login|payables|wait|employee-ab|reference)
+  identity|sandbox|agent|handoff|freehand|contracts|dx|login|payables|wait|employee-ab|reference)
     export OIT_RELEASE_REPO="$(cd "${OIT_SRC:-../oit-go}" && pwd)"
-    if [[ ${1:-} == wait || ${1:-} == employee-ab ]]; then
+    if [[ ${1:-} == wait || ${1:-} == handoff || ${1:-} == employee-ab ]]; then
       go build -race -tags oit_wait -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
     elif [[ ${1:-} == reference || -n $container ]]; then
       go build -race -o "$tmp/" ./cmd/oit-tools ./cmd/zagent

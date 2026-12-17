@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"time"
 
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
@@ -26,6 +27,7 @@ type host struct {
 	db       *pgxpool.Pool
 	service  *oit.Service
 	requests *executions
+	handoff  *abHandoff
 }
 
 type reply struct {
@@ -86,7 +88,11 @@ func (h *host) dispatch(ctx context.Context, line []byte, started *string) reply
 		if started != nil {
 			*started = r.key
 		}
-		if h.confirm(ctx, r, managementWait, nil) != nil {
+		err = h.confirm(ctx, r, managementWait, nil)
+		if h.handoff != nil {
+			return h.handoff.finish(ctx, h, r.key, err == nil)
+		}
+		if err != nil {
 			return reply{State: "unavailable"}
 		}
 	}
@@ -120,7 +126,15 @@ func failure(err error) reply {
 // Freehand's tool client uses a code/data envelope and a private stdio pipe.
 // Bind only the host-selected sandbox, never a command or identity from a request.
 func (h *host) freehand(ctx context.Context) error {
-	return h.sandboxClient(ctx, func(line []byte) reply { return h.dispatch(ctx, line, nil) })
+	return h.sandboxClient(ctx, func(line []byte) reply {
+		if h.handoff != nil {
+			// Keep the call inside the sandbox client's 30-second read timeout.
+			call, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			return h.dispatch(call, line, nil)
+		}
+		return h.dispatch(ctx, line, nil)
+	})
 }
 func (h *host) sandboxClient(ctx context.Context, handle func([]byte) reply) error {
 	socket := os.Getenv("ZAGENT_SOCKET")
@@ -143,7 +157,7 @@ func (h *host) sandboxClient(ctx context.Context, handle func([]byte) reply) err
 	})
 }
 
-var managementDeliver func(*host, context.Context, string, *json.Encoder) error
+var managementDeliver func(*host, context.Context, string) reply
 
 func main() {
 	agentOnline := flag.Bool("freehand-online", false, "private browser logins for a running sandbox: agent ledger operator")
@@ -154,6 +168,7 @@ func main() {
 	deliver := flag.Bool("deliver", false, "consume one approved AB read on private host stdout: agent request-key")
 	begin := flag.Bool("begin", false, "start one confirmation on private host stdin and return its execution key")
 	resume := flag.Bool("resume", false, "reconcile one trusted AB execution: agent request-key")
+	handoff := flag.Bool("freehand-handoff", false, "Freehand with trusted AB host on inherited Unix socket FD 3")
 	freehand := flag.Bool("freehand", false, "serve the Freehand client in this Agent's sandbox")
 	inspect := flag.Bool("contracts", false, "verify the trusted release without credentials")
 	flag.Parse()
@@ -193,6 +208,18 @@ func main() {
 			log.Fatal("output failed")
 		}
 		return
+	}
+	var link *abHandoff
+	if *handoff {
+		if managementDeliver == nil {
+			log.Fatal("missing confirmation adapter")
+		}
+		var err error
+		link, err = inheritedHandoff()
+		if err != nil {
+			log.Fatal("invalid handoff socket")
+		}
+		defer link.conn.Close()
 	}
 	db, err := pgxpool.New(ctx, "")
 	if err != nil {
@@ -249,7 +276,7 @@ func main() {
 	}
 	if byKey {
 		if *deliver {
-			err = managementDeliver(&h, ctx, flag.Arg(1), out)
+			err = out.Encode(managementDeliver(&h, ctx, flag.Arg(1)))
 		} else {
 			err = out.Encode(h.resume(ctx, flag.Arg(1)))
 		}
@@ -258,7 +285,8 @@ func main() {
 		}
 		return
 	}
-	if *freehand {
+	if *freehand || *handoff {
+		h.handoff = link
 		if h.freehand(ctx) != nil {
 			log.Fatal("Freehand client failed")
 		}
