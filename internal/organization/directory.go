@@ -23,10 +23,12 @@ const (
 
 type Person struct {
 	Operator, Department, Superior string
+	Employee, Post                 string
+	EmployeeKnown                  bool
+	ProfileRetained                bool  // historical comparison only, even if both fields were empty
 	Top                            bool  // explicitly no superior
 	State                          State // operator account only
-	EmployeeStopped                bool  // personnel file flag, never a departure
-	ConfirmedDeparture             bool  // separate authoritative personnel fact, not available in oit-go
+	ConfirmedDeparture             bool  // employee stop_flag=Y, applied to a primary user only
 }
 
 func (p Person) available() bool { return p.State == Active && !p.ConfirmedDeparture }
@@ -67,8 +69,8 @@ func New(ctx context.Context, db *pgxpool.Pool, ids *oit.Service, read Source) (
 	return &Directory{db, ids, read}, nil
 }
 
-// Run is owned by the trusted host. Connection and admin triggers use Refresh directly.
-func (d *Directory) Run(ctx context.Context, ledger string, report func(error)) {
+// Run is owned by the trusted host. Connections coalesce while a refresh is running.
+func (d *Directory) Run(ctx context.Context, ledger string, connections <-chan struct{}, report func(error)) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
@@ -79,6 +81,7 @@ func (d *Directory) Run(ctx context.Context, ledger string, report func(error)) 
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-connections:
 		}
 	}
 }
@@ -165,6 +168,11 @@ func checkDispatch(ctx context.Context, db interface {
 // Serialize fetch and publication per ledger. Never overwrite a good snapshot
 // on transport failure or a cycle, but block dispatch immediately.
 func (d *Directory) Refresh(ctx context.Context, ledger string) error {
+	return d.Sync(ctx, ledger, nil)
+}
+
+// Sync lets the management host audit a manual refresh in the publication transaction.
+func (d *Directory) Sync(ctx context.Context, ledger string, record func(pgx.Tx, any) error) error {
 	if ledger == "" {
 		return oit.ErrDenied
 	}
@@ -199,16 +207,28 @@ func (d *Directory) Refresh(ctx context.Context, ledger string) error {
 		if err = tx.Commit(ctx); err != nil {
 			return err
 		}
+		if errors.Is(readErr, oit.ErrDenied) {
+			return oit.ErrDenied
+		}
 		return oit.ErrUnavailable
 	}
-	if err = d.apply(ctx, tx, ledger, old, people); err != nil {
+	result, err := d.apply(ctx, tx, ledger, old, people)
+	if err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE org_snapshots SET people=$2,checked_at=clock_timestamp() WHERE ledger=$1`, ledger, people); err != nil {
 		return err
 	}
+	if record != nil {
+		if err = record(tx, result); err != nil {
+			return err
+		}
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
-	return d.ids.RevokeDisabled(ctx, ledger)
+	if err = d.ids.RevokeDisabled(ctx, ledger); err != nil {
+		return errors.Join(oit.ErrOffline, err)
+	}
+	return nil
 }
