@@ -1,0 +1,21 @@
+claim
+test -n "$id" || exit 0
+case "$reply" in
+    *'"Plan":"pending"'*'"Attempt":1,'*)
+        echo "$id" >> checkpoint
+        rpc "{\"action\":\"wait\",\"id\":$id,\"attempt\":1,\"progress\":\"awaiting\"}"
+        ;;
+    *'"Plan":"probe"'*'"Attempt":1,'*)
+        pending=$(cat checkpoint)
+        rpc "{\"action\":\"status\",\"id\":$pending}"
+        case "$reply" in
+            *'"State":"waiting"'*'"Attempt":1,'*'"Progress":"awaiting"'*) ;;
+            *) exit 1 ;;
+        esac
+        finish "$id"
+        claim
+        test -z "$id"
+        touch empty
+        ;;
+    *) exit 1 ;;
+esac

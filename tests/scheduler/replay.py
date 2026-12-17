@@ -13,21 +13,36 @@ from freehand.quota import management
 from scheduler.acceptance import client, command, docker, http, sql, wait
 
 
-def setup(stack, size, script):
+def environment(stack):
     assert not docker("ps", "-aq"), "requires empty engine"
-    root, env = management(stack, ZAGENT_SOCKET=os.environ["ZAGENT_SOCKET"],
-                           ZAGENT_IMAGE=os.environ["ZAGENT_IMAGE"])
+    return management(stack, ZAGENT_SOCKET=os.environ["ZAGENT_SOCKET"],
+                      ZAGENT_IMAGE=os.environ["ZAGENT_IMAGE"])
+
+
+def login(env):
+    api = partial(http, port=int(env["ZAGENT_PORT"]))
+    token = api("/sessions", dict(operator="admin", password=env["ZAGENT_PASSWORD"]))["token"]
+    return partial(api, token=token)
+
+
+def start(stack, args, env=None):
+    proc = stack.enter_context(subprocess.Popen(args, env=env))
+    stack.callback(proc.terminate)
+    return proc
+
+
+def setup(stack, size, script, instance=None):
+    root, env = instance or environment(stack)
     binary = root / "zagent-scheduler"
     command("go", "build", "-o", binary, "./cmd/zagent-scheduler")
     # Keep management secrets out of scheduler, Docker and SQL subprocesses.
     os.environ.clear()
     os.environ.update({k: env[k] for k in ("PATH", "ZAGENT_SOCKET", "PGHOST", "PGUSER", "PGDATABASE")})
     os.environ["LC_ALL"] = "C"
-    api = partial(http, port=int(env["ZAGENT_PORT"]))
-    token = api("/sessions", dict(operator="admin", password=env["ZAGENT_PASSWORD"]))["token"]
+    api = login(env)
 
     def govern(action, **body):
-        api("/governance/" + action, body, token)
+        api("/governance/" + action, body)
 
     govern("create", kind="user", id="owner")
     govern("template", name="schedule", rules={"tool:scheduler": "allow"})
@@ -38,12 +53,11 @@ def setup(stack, size, script):
         govern("activate", agent=agent, enabled=True)
         govern("assign", scope="agent:" + agent, template="schedule")
         path = "/sandboxes/" + agent
-        api(path, dict(cpus=1, memoryMiB=128), token, 201)
-        boxes[agent] = api(path, token=token)["id"]
+        api(path, dict(cpus=1, memoryMiB=128), want=201)
+        boxes[agent] = api(path)["id"]
         stack.callback(docker, "rm", "-fv", boxes[agent])
 
-    proc = stack.enter_context(subprocess.Popen([binary, *client(script)]))
-    stack.callback(proc.terminate)
+    proc = start(stack, [binary, *client(script)])
     wait(lambda: sql("SELECT to_regclass('scheduler_agents')") == "scheduler_agents")
     # Observe transitions in the private database without changing queue rows.
     sql("""
@@ -67,7 +81,7 @@ def setup(stack, size, script):
 
     def services():
         assert proc.poll() is None
-        return api("/status", token=token)["startedAt"]
+        return api("/status")["startedAt"]
 
     return boxes, control, services
 
