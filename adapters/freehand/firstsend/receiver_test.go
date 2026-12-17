@@ -86,13 +86,36 @@ func TestFirstSend(t *testing.T) {
 			b.DeliverPrepared(ctx, bytes.Replace(first.Message, []byte("cold-marker"), []byte("changed"), 1), first.Deliver) == nil {
 			t.Fatal("accepted wrong purpose, IDs or text")
 		}
+	case "updated":
+		var first, next freehand.Message
+		if json.Unmarshal(messages[0].Message, &first) != nil || json.Unmarshal(messages[2].Message, &next) != nil || first.ConversationID != next.ConversationID {
+			t.Fatal("wrong conversation")
+		}
+		read := func() (string, error) { return b.Read(ctx, first.MessageID, first.ConversationID, messages[0].Read) }
+		allowed = false
+		if reply, err := read(); err == nil || reply != "" {
+			t.Fatal("read bypassed current authorization")
+		}
+		allowed = true
+		if reply, err := read(); err != nil || reply != "recorded" || calls != 0 {
+			t.Fatal("completed read invoked model or lost reply", err)
+		}
+		if err := b.DeliverPrepared(ctx, messages[2].Message, messages[2].Deliver); !errors.Is(err, freehand.ErrUnknown) || calls != 0 {
+			t.Fatal("old session continued", err)
+		}
+		pair, want = messages[3:], "fresh-v2"
+		allowed = false
+		if b.DeliverPrepared(ctx, pair[0].Message, pair[0].Deliver) == nil {
+			t.Fatal("delivery bypassed current authorization")
+		}
+		allowed = true
 	case "hot":
 		pair, entry, want = messages[2:], "business", "continued"
 	default:
 		t.Fatal("missing delivery phase")
 	}
 	var original freehand.Message
-	if json.Unmarshal(pair[0].Message, &original) != nil || original.Entry != entry || !bytes.Equal(pair[0].Message, pair[1].Message) {
+	if json.Unmarshal(pair[0].Message, &original) != nil || original.Entry != entry || (len(pair) == 2 && !bytes.Equal(pair[0].Message, pair[1].Message)) {
 		t.Fatal("cross-entry retry changed original delivery")
 	}
 	for _, data := range pair {
@@ -103,7 +126,7 @@ func TestFirstSend(t *testing.T) {
 			t.Fatal("unexpected native model call count", calls)
 		}
 	}
-	reply, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[1].Read)
+	reply, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[len(pair)-1].Read)
 	if err != nil || reply != want {
 		t.Fatal("original ID read failed", err)
 	}
