@@ -13,7 +13,7 @@ import (
 type adminKey struct{}
 
 func (s *service) sandboxes(socket, image string) endpoint {
-	handler := sandbox.New(socket, image, func(r *http.Request) bool {
+	handler := sandbox.Managed(s.db, socket, image, func(r *http.Request) bool {
 		return r.Context().Value(adminKey{}) == true
 	})
 	return func(w http.ResponseWriter, r *http.Request, user session) {

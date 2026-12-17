@@ -10,8 +10,8 @@ mux.Handle("/sandboxes/", sandbox.New(socketPath, trustedImage, isSystemAdmin))
 ```
 
 - 宿主使用本机 Linux Docker Engine 的 Unix socket，支持 API v1.45。镜像由宿主预装并固定，须有前台启动命令，工作目录为 /workspace。仅受信管理员可以控制引擎。保留 zagent- 名称前缀和 com.zagent.agent 标签。
-- POST 创建、PUT 调整整核与 MiB 上限。P0 空白网络许可集用 none，隔离 PID、文件系统、网络和 IPC，禁提权、移除 capabilities，不挂载宿主目录或套接字。软件包可离线安装。外网白名单、磁盘配额和调度由后续任务处理。
-- 工作目录使用每个容器独占的 Docker 匿名卷，软件和系统配置写入容器可写层。stop 保留两者，start 恢复原实例，restart 重启。管理进程重启后按名称和归属标签定位，以容器 ID 操作。删除容器会丢失可写层，归档恢复另行交付。
+- POST 创建、PUT 调整整核与 MiB 上限。P0 空白网络许可集用 none，隔离 PID、文件系统、网络和 IPC，禁提权、移除 capabilities，不挂载宿主目录或套接字。软件包可离线安装。独立出口、磁盘配额和调度见 [A3 使用与验收](runtime.md)。
+- 未指定 diskMiB 时，工作目录使用每个容器独占的 Docker 匿名卷，软件和系统配置写入容器可写层。stop 保留两者，start 恢复原实例，restart 重启。管理进程重启后按名称和归属标签定位，以容器 ID 操作。删除容器会丢失可写层，归档恢复另行交付。
 - 启动操作返回 204 表示引擎接受操作。GET 读取实际进程状态、退出码、OOM、引擎错误标记、累计 CPU 纳秒和内存字节。停止时用量返回零。logs 返回引擎近期生命周期事件与最近启停结果，事件受引擎缓存限制。原始输出、命令、标签、引擎报错可能含敏感内容，只保留在受控宿主。长期审计由 D 管理。
 
 ## #29 自动化验收
