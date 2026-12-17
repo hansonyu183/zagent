@@ -85,7 +85,8 @@ func materialize(ctx context.Context, tx pgx.Tx, agent string) error {
 	_, err := tx.Exec(ctx, `WITH due AS (
  SELECT created_order,plan,next_at,period_seconds,CASE WHEN period_seconds=0 THEN 0
  ELSE least(999,floor(extract(epoch FROM now()-next_at)/period_seconds))::int END AS last
- FROM scheduler_plans WHERE agent=$1 AND NOT cancelled AND next_at<=now()
+ FROM scheduler_plans p WHERE agent=$1 AND NOT cancelled AND next_at<=now()
+ AND NOT EXISTS(SELECT FROM scheduler_ab_scope g WHERE (g.agent,g.plan)=(p.agent,p.plan))
  ), times AS (
  SELECT created_order,plan,next_at+i*period_seconds::bigint*interval '1 second' AS t
  FROM due CROSS JOIN LATERAL generate_series(0,last) i
@@ -108,6 +109,6 @@ func signal(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO scheduler_batches(agent,plan,occurrence,scheduled,available)
  SELECT agent,plan,$3,now(),now() FROM scheduler_plans
- WHERE agent=$1 AND plan=$2 AND trigger_kind=$4 AND NOT cancelled ON CONFLICT DO NOTHING`, agent, q.Plan, q.Event, q.Kind)
+ WHERE agent=$1 AND plan=$2 AND trigger_kind=$4 AND NOT cancelled AND NOT EXISTS(SELECT FROM scheduler_ab_scope WHERE agent=$1 AND plan=$2) ON CONFLICT DO NOTHING`, agent, q.Plan, q.Event, q.Kind)
 	return changed(tag, err)
 }

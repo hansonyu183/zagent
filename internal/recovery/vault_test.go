@@ -27,7 +27,7 @@ func TestDurable(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := durable(&in, &out); err != nil {
+	if err := copyWorkspace(&in, &out, excluded); err != nil {
 		t.Fatal(err)
 	}
 	r := tar.NewReader(&out)
@@ -44,7 +44,7 @@ func TestDurable(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer.Close()
-	if durable(&bad, io.Discard) == nil {
+	if copyWorkspace(&bad, io.Discard, excluded) == nil {
 		t.Fatal("unsafe tar path")
 	}
 }

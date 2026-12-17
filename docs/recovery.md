@@ -58,7 +58,7 @@ go run ./cmd/zagent-recovery -target 0 -snapshot "$SNAPSHOT" -dir "$NEW_DIR" -db
 
 恢复库使用原始快照 ID 作为核对依据。必须先隔离旧执行端，确保任务不会双跑。另备一份同一 PostgreSQL 实例上的权威当前状态库，使用只读事务核对，不能拿旧快照自证当前授权。缺少可信当前状态时继续隔离，不执行以下命令。恢复操作由受信宿主管理员完成。
 
-**OIT 计划放行前**，由[受信工具服务](oit-identity.md)核对当前账套、操作员及所需授权。冻结当前库前先核对已有离线授权，确认上游 revoked 时通过 Stop 清理失效绑定。仅在线绑定不代表可离线执行。即使 GrantStatus 返回 active，仍需针对具体业务操作核实当前权限。拒绝、缺失、状态不一致或无法核实时，相关步骤保持暂停，不执行对应放行命令。不得以重放业务写入核实权限，不向恢复命令交付工具密钥。
+**OIT 计划放行前**，先部署下述[离线 AB 门禁](#恢复后的离线-ab-门禁)，由[受信工具服务](oit-identity.md)核对当前账套、操作员及所需授权。冻结当前库前先核对已有离线授权，确认上游 revoked 时通过 Stop 清理失效绑定。仅在线绑定不代表可离线执行。即使 GrantStatus 返回 active，仍需针对具体业务操作核实当前权限。拒绝、缺失、状态不一致或无法核实时，相关步骤保持暂停，不执行对应放行命令。不得以重放业务写入核实权限，不向恢复命令交付工具密钥。
 
 ```sh
 go run ./cmd/zagent-recovery -db za_restore_trial -snapshot "$SNAPSHOT" -current "$CURRENT_DB" -agent alpha
@@ -94,4 +94,36 @@ ZAGENT_IMAGE=za52:alpine python3 -B tests/recovery/acceptance.py
 - 合法对照核对身份后仅重新关联仍不能启用。本人重新登录后完成绑定和显式授权，随后启用成功，缺少当前策略时放行失败。重新配置与原来相同的测试权限后，在线计划和批次仍为零，领取为空。独立登录 API、west 账套 SQL 和工具离线查询的 AB-1 金额一致。逐计划核对放行后仅领取一个原批次，轮次为 2，其余三者仍隔离。
 - 单独收回 east 的 AB 读权，GrantStatus 仍为 active，工具返回 ErrDenied 且无数据。另对合法对照直接调用 oit-go 撤销，状态 API 和授权库均确认撤销，源库和首次恢复库仍为 active 且有密文，两端离线读取均返回 ErrOffline。再次导入同一历史库，身份核对能通过，本人仅在线绑定并启用后仍不能离线读取。由受信工具执行 Stop 再核对，计划放行被拒，放行时间为空，在线批次为零。
 
-**未通过的反例**。在隔离副本上跳过上述工具核对，直接执行计划放行，实际返回成功，SQL 回读原批次为 queued。未启动执行端，未发生业务写入。Reconcile 仅读取冻结的当前平台库，无法独立证明上游授权和业务权限。受信工具核对后的拒绝不计为自动拦截通过。未覆盖真实异机、跨人移交、真实审批或业务写入，#52 保持开放。
+**#79 当时未通过的反例**。在隔离副本上跳过上述工具核对，直接执行计划放行，实际返回成功，SQL 回读原批次为 queued。未启动执行端，未发生业务写入。当时 Reconcile 仅读取冻结的当前平台库，无法独立证明上游授权和业务权限。受信工具核对后的拒绝不计为自动拦截通过。未覆盖真实异机、跨人移交、真实审批或业务写入，#52 保持开放。
+
+### 恢复后的离线 AB 门禁
+
+仅覆盖恢复的 `tool:oit` 计划，操作固定为 [#80 的 identity-ab-v1 离线 AB 按号只读](oit-offline-ab.md)。授权单位是本次恢复、计划、批次、发生标识和下一领取轮次。OIT 身份下未声明资源或仅声明调度权限的历史计划、未支持的 `operation:oit:*` 均不放行。不可改写资源名来绕过核验。其他资源仍走原平台策略。工具、数据库及宿主账号仅供受信运维使用，不能授予渠道、沙箱或任务作者。
+
+1. 隔离恢复并核实身份，在恢复库重新绑定和显式授权。为每个恢复库使用一个独立的宿主私有目录（同一受信系统账号所有、0700，受信父目录）。恢复、调度和工具进程分别配置同一个绝对 Unix 套接字路径 `ZAGENT_AB_SOCKET`。三个进程不要共享密钥环境。只在独立工具进程中按原绑定服务配置 `OIT_URL`（受信本机 oit-go）、`OIT_AGENT_KEY` 和 `ZAGENT_OIT_SEAL_KEY`（恢复库当前 32 字节密封密钥的十六进制表示）。工具进程的 PGDATABASE 指向恢复库，启动 `go run ./cmd/zagent-ab-check`。不向恢复或调度进程传入工具密钥、会话或单据内容。
+2. 仅受信管理员根据当前权威业务记录逐项核实操作、账套、操作员及单号。在恢复库登记下面的目标。禁止从任务正文、主账套、旧快照或在线会话推断。每次导入会生成独立的 recovery_source.instance，旧登记不随备份导入。核对快照、计划、批次 ID 与 occurrence，确认未取消、转出或完成。第一次可领取轮次为历史和当前 attempt 较大值加 2（恢复隔离加 1，领取再加 1）。后续重试按当时的 attempt 加 1 独立核实登记。不能复用旧轮次或更换原业务目标。冻结登记和管理变更，撤销及状态变化仍以工具实时校验为准。
+
+```sql
+-- 在专用恢复库使用 psql 绑定经独立核对的参数，核实恰好插入一行。
+INSERT INTO recovery_ab_targets(instance,agent,plan,id,occurrence,attempt,ledger,operator,number)
+SELECT s.instance,h.agent,h.plan,h.id,h.original->>'occurrence',
+       :'next_attempt'::integer,:'ledger',:'operator',:'number'
+FROM recovery_source s JOIN recovery_batches h USING(snapshot)
+WHERE s.instance=:'instance'::uuid AND s.snapshot=:'snapshot'
+  AND h.agent=:'agent' AND h.plan=:'plan' AND h.id=:'batch'::bigint
+  AND h.original->>'occurrence'=:'occurrence';
+```
+
+3. 用上文逐计划命令放行。每个未终结的对应批次均须核实，缺少目标、服务异常、状态不明或任一非 allow 结果都会回滚整次放行。计划未放行时没有在线批次。已放行后，调度器在候选唤醒和领取时分别发起新请求。只有私有通道返回与本次随机挑战、阶段和全部标识一致的明确 allow 才可继续。没有可转交的许可，领取不会复用放行结论。撤权后未领取的批次保持原状态，不发给客户端。新周期和新事件缺少本次历史核对依据，保持暂停。已交付的工作无法通过领取检查追回，实际执行仍须实时核权。
+
+**#79 复验**。同一隔离命令 `GOPROXY=off tests/oit/identity.sh recovery` 增加独立工具进程。2026-12-17 使用本机未修改的 oit-go d323679、PostgreSQL 18.4、Go 1.26.6。仅上游撤销时授权库记录已撤销，本地仍 active 且保留密文，放行被拒，released_at 为空且在线计划和批次均为零。另一副本先放行再撤权，领取为空，SQL 仍为 queued、attempt 1、无租约。合法对照独立 API、SQL 和工具金额一致，原批次领取为第 2 轮。重试缺少第 3 轮登记时未交付。错恢复实例、轮次、操作员、账套、单号、服务缺失、业务撤权和仅在线绑定均拒绝。另用 `go test -race ./internal/abgate` 验证旧响应及标识错配被拒，仅作传输层测试。未验证其他单据、写入、真实异机或跨人移交，#52 保持开放。
+
+### 历史快照与 Freehand 生效登记（#52）
+
+历史归档保留原生派生文件供离线核对。恢复到容器时跳过由适配器生成的 `.freehand/config.json` 和 `.freehand/AGENTS.md`，避免原生框架在发布前读到旧模型、设置和指令。工作区根目录的 AGENTS.md 等普通工作文件仍恢复。平台库白名单不导入模型密钥、模型选择、指令、框架配置、安装与加载登记。清单中的容器 ID 仅供历史核对。
+
+恢复期间保持渠道、任务和模型调用隔离。重新核实身份、绑定和启用后，唤醒仅用于维护。按当前授权配置模型、指令和框架，执行[受信发布](freehand-install.md)，核对新容器、摘要和加载回执，等待治理事务提交并回读当前生效版本后再开放业务。仅凭启用、模型预留或相同版本号均不能判定已生效。
+
+在一次性空白引擎上按[安装验收](freehand-install.md#定向验收)准备镜像和专用 PostgreSQL，卷改用 `tests/runtime/volume.sh a52cfg 256`，同样初始化卷根属主。另需 restic、本机只读 oit-go 源码和空闲的本机 39526 端口。执行 `ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' za40:install) tests/oit/identity.sh configuration`。用例创建临时密钥、仓库和合成账套，清空本次生成的源文件后复用专用卷。结束后丢弃测试卷。
+
+2026-12-17 本机隔离实测使用 PostgreSQL 18.4、restic 0.20.0、Docker 29.5.2、Freehand 0.1.5 和 oit-go d323679。整机快照后撤销旧模型密钥，导入新库并恢复工作区。重新绑定和启用仍无法沿用旧授权预留模型或加载旧配置。新旧期望版本均为 1，旧容器发布被拒绝，当前发布前未确认，成功后核对原生文件与两张回执表。未接入在线流量、付费模型或异机。

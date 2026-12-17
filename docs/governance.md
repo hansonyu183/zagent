@@ -67,3 +67,27 @@ ZA40_LOAD=1 ZAGENT_FREEHAND_GATEWAY=https://gateway.test/v1 tests/management/run
 ```
 
 2026-12-17 在 macOS arm64、Docker 29.5.2、PostgreSQL 18.4、Go 1.26.6、Node 26.5.0、oit-go d323679、Freehand 0.1.5 实测。Web 与 CLI 查询操作前缀 9e90b152 和 252400c1。用户 Agent 版本 4、独立 Agent 版本 2 分别加载，独立 SQL 和容器文件核对一致。未发起模型请求，未验证在线排空或自动恢复。
+
+### #82 发布故障对照
+
+[定向测试](../tests/management/publication_faults_test.go)只调用受信宿主入口。按[安装验收](freehand-install.md#定向验收)准备独占引擎、镜像、专用 PostgreSQL 端口和预建空数据库 `za40fault`，配额卷换为 `d40fault`，256 MiB，属主 10001:10001。使用无账套的合成独立 Agent，不启动渠道、任务客户端或模型推理。在仓库根目录运行，完成后销毁专用数据库和测试卷。
+
+```sh
+export DOCKER_HOST="unix://$ZAGENT_SOCKET"
+export ZAGENT_IMAGE="$(docker image inspect -f '{{.Id}}' za40:install)"
+export PGDATABASE=za40fault
+bin="$(mktemp -d)"
+go test -race -c -o "$bin/fault" ./tests/management
+ZA40_FAULTS=1 "$bin/fault" -test.run '^TestPublicationFaults$' -test.v -test.timeout=90s
+rm "$bin/fault" && rmdir "$bin"
+```
+
+2026-12-17，Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2、Linux arm64、Freehand 0.1.5。目标版本 1，容器前缀 `d03aea9fcea4`。另一数据库连接核对治理查询与两张表。每次先读容器内已有原生配置，再执行会重写配置的 `--load`。三次模型和输出上限均符合预期，实际加载摘要前缀均为 `b16ed117e45a`。
+
+| 故障窗口 | sandbox_installations 与 gov_loads | 治理查询 | 证据边界 |
+|---|---|---|---|
+| InstallPaused 返回后回滚外层事务 | 均无记录 | 无 appliedVersion | 数据库回滚未撤销已经完成的卷替换。加载成功无法证明提交 |
+| 同版本再次安装，发送 COMMIT 后不读取响应 | 均匹配目标、版本和摘要 | appliedVersion 为 1 | 独立回读确认本次已提交。发布方缺少回执时不能推定回滚 |
+| 同一容器重启，StartedAt 从 07:50:29.965 UTC 变为 07:50:30.825 UTC | 仍匹配 | 重新加载前仍为 1 | 旧记录未区分启动代次，随后探测成功只证明当次可加载 |
+
+以上证据均不能单独授权恢复。未验证在线暂停、在途排空、消息接收或业务副作用，不据此重投消息或开放发布。
