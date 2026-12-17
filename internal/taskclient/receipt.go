@@ -26,7 +26,7 @@ type Client struct {
 	Runs      *freehandhost.TaskRuns
 	// Returns is a private freehand.Schema database reserved for task returns.
 	Returns *pgxpool.Pool
-	// Tool starts the trusted oit-tools command for the host-selected agent.
+	// Tool constructs the trusted oit-tools command for the host-selected agent.
 	Tool func(context.Context, string) *exec.Cmd
 }
 
@@ -77,10 +77,14 @@ func (c Client) Run(ctx context.Context, agent string, batch int64, attempt int)
 			return "", oit.ErrDenied
 		}
 		current := func(ctx context.Context, _, _, _ string) (freehand.Scope, error) {
-			if err := c.Directory.CheckAttempt(ctx, key); err != nil {
-				return freehand.Scope{}, err
-			}
 			return self(ctx)
+		}
+		// The source check may block on OIT. Fence the return after it.
+		authorize := func(ctx context.Context, s freehand.Scope, number string) error {
+			if err := check(ctx, s, number); err != nil {
+				return err
+			}
+			return c.Directory.CheckAttempt(ctx, key)
 		}
 		if _, err = self(ctx); err != nil {
 			return "", err
@@ -89,7 +93,7 @@ func (c Client) Run(ctx context.Context, agent string, batch int64, attempt int)
 		if err != nil {
 			return "", err
 		}
-		box := freehand.Inbox{DB: c.Returns, Current: current, CheckAB: check, Command: freehandhost.Command(c.Queue.DB)}
+		box := freehand.Inbox{DB: c.Returns, Current: current, CheckAB: authorize, Command: freehandhost.Command(c.Queue.DB)}
 		err = box.Deliver(ctx, freehand.Message{Entry: "business", MessageID: ref, ConversationID: ref, Text: text,
 			Context: freehand.References{Document: &freehand.Document{Ledger: owner.Ledger, Type: "AB", Number: target.Number}}})
 		if err != nil {
@@ -134,7 +138,13 @@ func (c Client) read(ctx context.Context, agent string, owner oit.Identity, numb
 		State string
 		Rows  []oit.Receipt
 	}
-	if json.Unmarshal(output, &result) != nil || result.State != "ok" || len(result.Rows) != 1 {
+	if json.Unmarshal(output, &result) != nil {
+		return "", freehand.ErrUnknown
+	}
+	if result.State == "denied" {
+		return "", oit.ErrDenied
+	}
+	if result.State != "ok" || len(result.Rows) != 1 {
 		return "", freehand.ErrUnknown
 	}
 	row := result.Rows[0]

@@ -53,7 +53,7 @@ def verify(stack):
     with subprocess.Popen([root / "driver", "-test.timeout=90s"], env=host, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         line = proc.stdout.readline().strip()
-        assert line == "bound", line + (proc.stdout.read() if line != "bound" else "")
+        assert line == "bound", line + proc.stdout.read()
         govern("activate", agent="buyer", enabled=True)
         govern("template", name="read", rules={"tool:scheduler": "allow", "tool:oit": "allow"})
         govern("assign", scope="agent:buyer", template="read")

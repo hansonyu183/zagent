@@ -99,12 +99,18 @@ func TestTimeReceipt(t *testing.T) {
 		}
 		return reply.Data
 	}
-	must(q.PlanTask(ctx, b.Agent, scheduler.Request{Plan: "read", Task: "west AB-2", Resource: taskclient.Resource}, scheduler.TimeTarget{Ledger: b.Ledger, Operator: b.Operator, Number: "AB-1"}))
+	must(q.PlanTask(ctx, b.Agent,
+		scheduler.Request{Plan: "read", Task: "west AB-2", Resource: taskclient.Resource},
+		scheduler.TimeTarget{Ledger: b.Ledger, Operator: b.Operator, Number: "AB-1"}))
 	call(scheduler.Request{Action: "tick"})
 	claim := scheduler.Request{Action: "claim"}
 	first := call(claim).(scheduler.Batch)
 	calls := 0
-	client := taskclient.Client{Queue: q, Directory: d, Runs: &freehandhost.TaskRuns{}, Returns: inbox, Tool: func(ctx context.Context, agent string) *exec.Cmd { calls++; return tool(ctx, agent) }}
+	client := taskclient.Client{Queue: q, Directory: d, Runs: &freehandhost.TaskRuns{}, Returns: inbox,
+		Tool: func(ctx context.Context, agent string) *exec.Cmd {
+			calls++
+			return tool(ctx, agent)
+		}}
 	ref, err := client.Run(ctx, b.Agent, first.ID, first.Attempt)
 	must(err)
 	call(scheduler.Request{Action: "unknown", ID: first.ID, Attempt: first.Attempt})
