@@ -1,6 +1,8 @@
 # #49 四种组合的宿主联验草稿
 
-2026-12-17 在 #121 主线 f338ee9 的临时检出组合 [#120 f4bc87c](https://github.com/hansonyu183/zagent/commit/f4bc87ce13e6cac70cbc458ccaed1ba92aa07d3e) 和 [#122 固定候选 7c2cafc](https://github.com/hansonyu183/zagent/commit/7c2cafc5118fc98b41baf72e9e564dc3877b44ce)，按 docs/recovery.md 末节和 docs/collaboration.md 调用内部接口。C 草稿只带验收代码。单独检出时缺少审批包，不启用 collaboration 构建标签。
+## 历史四组合基准 5939fc9
+
+2026-12-17 在 #121 主线 f338ee9 的临时检出组合 [#120 f4bc87c](https://github.com/hansonyu183/zagent/commit/f4bc87ce13e6cac70cbc458ccaed1ba92aa07d3e) 和 [#122 固定候选 7c2cafc](https://github.com/hansonyu183/zagent/commit/7c2cafc5118fc98b41baf72e9e564dc3877b44ce)，按 docs/recovery.md 末节和 docs/collaboration.md 调用内部接口。该基准只带验收代码。单独检出时缺少审批包，不启用 collaboration 构建标签。
 
 | 请求方 | 被请求方 | 审批身份 | 正常回送 | 执行后暂停 | 执行后撤销 |
 |---|---|---|---|---|---|
@@ -19,9 +21,20 @@
 - 独立回读审批、任务、批次对应关系及轮次、决定人、暂停、提交引用、回执和租约释放。4 条 done、8 条 denied、4 条 held。逐容器核对共 16 次执行，仅 4 次正常回送。框架真实，推理为断网沙箱内 TLS 回环模拟。
 - 仅验证受信测试宿主显式调用队列与审批接口。两次复核和实际投递分开，未证明原子性、在途取消或故障下恰好一次。未验自动调度服务、恢复库、人员转交、真实员工意图和渠道、父任务级联、业务及记忆披露。#49 和 #51 保持开放。
 
-## 复验
+## 父任务撤回和在途执行
 
-macOS arm64、Docker 29.5.2、Go 1.26.6（-race）、PostgreSQL 18.4。OIT_SRC 指向只读 oit-go 7c31386。旧版文本标识验收保留在 f2a5266 与 f47fd6e，不迁移旧库。用临时树将 f4bc87c、7c2cafc 与本草稿组合，设置 ZAGENT_SOCKET 和对应 DOCKER_HOST，专用空引擎按 [#121](../../docs/rpc.md#受信宿主安装与唤醒)准备表内四个 Agent 各自全新 256 MiB 配额卷。卷根属主 10001:10001。按该节构建 Codex 0.177.1、Pi 1.10.0 的 za49:install-codex 和 za49:install-pi，按 [Freehand 安装](../../docs/freehand-install.md)构建 0.1.5 的 za40:install。仅验收镜像含临时回环证书。
+2026-12-17，主线 aedd833 与 [#122 e293ccd](https://github.com/hansonyu183/zagent/commit/e293ccd70a4298d515257c0bfe58afe54ac45ecc) 在独立临时树联验。三个执行方各自用 RegisterChild 做本地拆分，另一框架的 Agent 用 Ask 请求协助。沿用上文审批、领取及提交链，真实框架配合断网回环推理。固定组合没有跨 Agent 派发所需的可信目录 CheckDispatch，未用合成放行函数代替。父子任务属于同一 Agent，跨框架的是协作双方。
+
+- alice 请求 bob（Pi），audit 请求 alice（Codex）。长命令先写 running，等待 45 秒后才会写 late。执行方撤回父 UUID 后，独立 SQL 已见子批次 cancelled，docker top 仍见原适配器、框架、shell 和 sleep 的相同 PID。
+- 受信测试宿主持有该轮上下文，复核 Approved 被拒后取消上下文。[RunTask](../../adapters/freehand/inbox.go) 复用 Inbox 单轮流和私有标准输入 ETX。[RPC 适配器](../../adapters/rpc/runtime.py) 将 ETX 送入原有 turn/interrupt 或 abort 路径，EOF 不触发中断。两轮均在 10 秒内收到匹配会话的 cancelled 和退出码 130。独立复查进程清单恢复到执行前，running 保留，late 不存在。仅证明这两条命令停止，已写入的副作用不会回滚。
+- bob 请求 buyer（Freehand）。故意不发送中断，独立进程查到取消后才放行回环响应。宿主收到完整回声，但回送前复核被拒。这里验证迟到回复，不计作 Freehand 中断。
+- 三组父子批次均 cancelled，三条审批均 revoked。子批次保留第 2 轮和原提交引用，迟到 done 返回 409，不能再领。容器记录各一次工作，零回送。未验业务操作、跨进程通知、转交、重启或任意派生进程排空。
+
+当前 Withdraw 不通知执行进程。本项只验证同宿主持有该轮取消句柄时的中断。正式接线至少需要在撤回提交后让持有执行的宿主获知受影响的任务 UUID，按原批次、执行方及轮次定位并复核现权，仅中断匹配的在途上下文。未收到原生终态时保留未知并核实原结果。调度取消不能充当中断回执。
+
+## 撤回复验
+
+macOS arm64、Docker 29.5.2、Go 1.26.6（-race）、PostgreSQL 18.4。OIT_SRC 指向只读 oit-go 7c31386。旧版文本标识验收保留在 f2a5266 与 f47fd6e，不迁移旧库。用临时树将本草稿与 e293ccd 组合，按主线 docs/recovery.md 的说明在临时树执行 `cp tests/recovery/testdata/task.go internal/scheduler/`，设置 ZAGENT_SOCKET 和对应 DOCKER_HOST，专用空引擎按 [#121](../../docs/rpc.md#受信宿主安装与唤醒)准备表内四个 Agent 各自全新 256 MiB 配额卷。卷根属主 10001:10001。按该节构建 Codex 0.177.1、Pi 1.10.0 的 za49:install-codex 和 za49:install-pi，按 [Freehand 安装](../../docs/freehand-install.md)构建 0.1.5 的 za40:install。仅验收镜像含临时回环证书。
 
 ```sh
 for f in codex pi freehand; do
@@ -30,7 +43,7 @@ for f in codex pi freehand; do
   docker build -f tests/runtime/host.Dockerfile --build-arg BASE="$base" -t "za49:host-$f" .
 done
 go vet -tags collaboration ./tests/rpc
-python3 -B -m tests.rpc.collaboration
+python3 -B -m tests.rpc.collaboration --withdraw
 ```
 
 结束后回收专用镜像、配额卷及底层测试盘。不得复用已有工作区。

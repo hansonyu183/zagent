@@ -4,7 +4,6 @@
 package rpc_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hansonyu183/zagent/adapters/freehand"
 	"github.com/hansonyu183/zagent/internal/collaboration"
+	"github.com/hansonyu183/zagent/internal/dispatch"
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
@@ -55,37 +56,26 @@ func TestBindings(t *testing.T) {
 	}
 }
 
-// Only a single synthetic turn. Never supply an employee identity for a dedicated Agent.
-func turn(t *testing.T, db *pgxpool.Pool, agent, message string) string {
+func checkpoint(t *testing.T, phase string) {
 	t.Helper()
-	cmd := freehandhost.Command(db)(context.Background(), agent)
-	if cmd == nil {
-		t.Fatal("no installed command", agent)
+	fmt.Println(phase)
+	var resume string
+	if _, err := fmt.Scanln(&resume); err != nil || resume != "continue" {
+		t.Fatal("missing independent check", phase)
 	}
-	raw, err := json.Marshal(map[string]string{"message": message})
-	check(t, err)
-	cmd.Stdin = bytes.NewReader(append(raw, '\n'))
-	out, err := cmd.Output()
-	check(t, err)
-	var event struct{ Type, Reply string }
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for dec.More() {
-		check(t, dec.Decode(&event))
-	}
-	if event.Type != "completed" {
-		t.Fatal("turn not completed", agent)
-	}
-	return event.Reply
 }
 
 type trial struct {
-	id, approver, mode string
-	batch              scheduler.Batch
-	ref                collaboration.BatchRef
-	request            collaboration.Request
+	id, approver, mode, parent string
+	batch                      scheduler.Batch
+	ref                        collaboration.BatchRef
+	request                    collaboration.Request
 }
 
-func TestHandoff(t *testing.T) {
+func TestHandoff(t *testing.T)  { handoff(t, false) }
+func TestWithdraw(t *testing.T) { handoff(t, true) }
+
+func handoff(t *testing.T, withdraw bool) {
 	db, service := platform(t)
 	ctx := context.Background()
 	commit := func(fn func(pgx.Tx) error) error { return pgx.BeginFunc(ctx, db, fn) }
@@ -154,14 +144,47 @@ func TestHandoff(t *testing.T) {
 	for _, pair := range [][3]string{{"alice", "bob", "bob"}, {"bob", "buyer", "alice"}, {"audit", "alice", "alice"}, {"buyer", "audit", "bob"}} {
 		from, to := pair[0], pair[1]
 		const plan = "echo"
+		modes := []string{"pause", "revoke", "send", "expire"}
+		if withdraw {
+			switch to {
+			case "alice", "bob":
+				modes = []string{"interrupt"}
+			case "buyer":
+				modes = []string{"late"}
+			default:
+				continue
+			}
+		}
 		must(to, scheduler.Request{Action: "plan", Plan: plan, Kind: "event", Task: "synthetic echo"})
-		for _, mode := range []string{"pause", "revoke", "send", "expire"} {
+		var parent string
+		if withdraw {
+			ref := collaboration.BatchRef{Agent: to, Plan: plan, Occurrence: "parent"}
+			must(to, scheduler.Request{Action: "signal", Plan: plan, Kind: "event", Event: ref.Occurrence})
+			check(t, commit(func(tx pgx.Tx) error {
+				task, err := collaboration.RegisterTask(ctx, tx, ref)
+				parent = task.ID
+				return err
+			}))
+			root := trial{ref: ref}
+			root.batch = claim(root, "running")
+			check(t, report(root, "wait"))
+		}
+		for _, mode := range modes {
 			ref := collaboration.BatchRef{Agent: to, Plan: plan, Occurrence: from + "-" + mode}
 			must(to, scheduler.Request{Action: "signal", Plan: ref.Plan, Kind: "event", Event: ref.Occurrence})
 			scope := collaboration.Scope{Origin: "synthetic", Purpose: "echo", Work: "ping", Data: "synthetic token", Operation: "text only", Expected: "one pong token for this task"}
-			tc := trial{ref: ref, approver: pair[2], mode: mode, request: collaboration.Request{Requester: from, Department: from, Responder: to, Scope: scope}}
+			if mode == "interrupt" {
+				scope.Work, scope.Operation, scope.Expected = "interrupt", "synthetic shell marker and sleep", "no disclosure"
+			}
+			tc := trial{parent: parent, ref: ref, approver: pair[2], mode: mode, request: collaboration.Request{Requester: from, Department: from, Responder: to, Scope: scope}}
 			check(t, commit(func(tx pgx.Tx) error {
-				task, err := collaboration.RegisterTask(ctx, tx, ref)
+				var task collaboration.Task
+				var err error
+				if withdraw {
+					task, err = collaboration.RegisterChild(ctx, tx, parent, to, ref, nil)
+				} else {
+					task, err = collaboration.RegisterTask(ctx, tx, ref)
+				}
 				if err != nil {
 					return err
 				}
@@ -195,6 +218,7 @@ func TestHandoff(t *testing.T) {
 		}
 		return r, err
 	}
+	command := freehandhost.Command(db)
 	execute := func(tc trial) (string, error) {
 		r, err := approved(tc)
 		if err != nil {
@@ -203,7 +227,39 @@ func TestHandoff(t *testing.T) {
 		if err := report(tc, "submit"); err != nil {
 			return "", err
 		}
-		return turn(t, db, r.Responder, "collab:"+tc.ref.Occurrence+":work:"+r.Scope.Work), nil
+		message := "collab:" + tc.ref.Occurrence + ":work:" + r.Scope.Work
+		cmd := command(ctx, r.Responder)
+		if !withdraw {
+			return freehand.RunTask(ctx, cmd, message)
+		}
+		turn, cancel := context.WithCancel(ctx)
+		defer cancel()
+		type outcome struct {
+			reply string
+			err   error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			reply, err := freehand.RunTask(turn, cmd, message)
+			done <- outcome{reply, err}
+		}()
+		checkpoint(t, "running "+r.Responder)
+		check(t, dispatch.Withdraw(ctx, db, r.Responder, tc.parent))
+		checkpoint(t, "fenced "+r.Responder)
+		if tc.mode == "interrupt" {
+			// The test host still owns this exact turn. No cancellation by PID.
+			if _, err := approved(tc); !errors.Is(err, governance.Forbidden) {
+				t.Fatal("withdrawn task remained approved", err)
+			}
+			cancel()
+		}
+		select {
+		case result := <-done:
+			return result.reply, result.err
+		case <-time.After(10 * time.Second):
+			t.Fatal("missing terminal receipt")
+			return "", freehand.ErrUnknown
+		}
 	}
 	release := func(tc trial, result string) error {
 		r, err := approved(tc)
@@ -213,23 +269,23 @@ func TestHandoff(t *testing.T) {
 		if err := report(tc, "progress"); err != nil {
 			return err
 		}
-		if turn(t, db, r.Requester, "collab:"+tc.ref.Occurrence+":return:"+result) != "received" {
+		reply, err := freehand.RunTask(ctx, command(ctx, r.Requester), "collab:"+tc.ref.Occurrence+":return:"+result)
+		check(t, err)
+		if reply != "received" {
 			t.Fatal("missing receipt")
 		}
 		return nil
 	}
-	for _, tc := range trials {
-		if _, err := execute(tc); !errors.Is(err, governance.Forbidden) {
-			t.Fatal("pending execution", err)
+	if !withdraw {
+		for _, tc := range trials {
+			if _, err := execute(tc); !errors.Is(err, governance.Forbidden) {
+				t.Fatal("pending execution", err)
+			}
+			if err := release(tc, "withheld"); !errors.Is(err, governance.Forbidden) {
+				t.Fatal("pending release", err)
+			}
 		}
-		if err := release(tc, "withheld"); !errors.Is(err, governance.Forbidden) {
-			t.Fatal("pending release", err)
-		}
-	}
-	fmt.Println("pending")
-	var resume string
-	if _, err := fmt.Scanln(&resume); err != nil || resume != "continue" {
-		t.Fatal("missing independent pending check")
+		checkpoint(t, "pending")
 	}
 	for _, tc := range trials {
 		approver := employee(tc.approver)
@@ -237,14 +293,20 @@ func TestHandoff(t *testing.T) {
 		_, err := approved(tc)
 		check(t, err)
 		check(t, report(tc, "resume"))
-		if report(tc, "resume") != conflict {
+		if !withdraw && report(tc, "resume") != conflict {
 			t.Fatal("accepted duplicate resume")
 		}
 		tc.batch = claim(tc, "running")
 		result, err := execute(tc)
-		check(t, err)
-		if result != "pong-"+tc.ref.Occurrence {
-			t.Fatal("out-of-scope response")
+		if tc.mode == "interrupt" {
+			if !errors.Is(err, freehand.ErrCancelled) {
+				t.Fatal("native interruption not confirmed", err)
+			}
+		} else {
+			check(t, err)
+			if result != "pong-"+tc.ref.Occurrence {
+				t.Fatal("out-of-scope response")
+			}
 		}
 		switch tc.mode {
 		case "send":
@@ -289,6 +351,12 @@ func TestHandoff(t *testing.T) {
 		if _, err := execute(tc); !errors.Is(err, governance.Forbidden) {
 			t.Fatal(tc.mode, "next step", err)
 		}
-		check(t, report(tc, "denied"))
+		if withdraw {
+			if report(tc, "done") != conflict || must(tc.ref.Agent, scheduler.Request{Action: "claim"}) != nil {
+				t.Fatal("withdrawn work accepted")
+			}
+		} else {
+			check(t, report(tc, "denied"))
+		}
 	}
 }

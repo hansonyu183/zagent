@@ -1,5 +1,6 @@
 """Private #120 + #121 + #122 integration tree only. Four fresh 256 MiB quota volumes."""
 
+import argparse
 import json
 import os
 import secrets
@@ -19,7 +20,11 @@ RESPONDER = {"alice": "bob", "bob": "buyer", "audit": "alice", "buyer": "audit"}
 OWNERS = {"buyer": "alice", "audit": "bob"}
 
 
-def verify(stack):
+def calls_log(cid):
+    return docker("exec", cid, "sh", "-ec", "if test -f collab.calls; then cat collab.calls; fi")
+
+
+def verify(stack, withdraw):
     assert not docker("ps", "-aq")
     settings = dict(ZAGENT_SOCKET=os.environ["ZAGENT_SOCKET"], ZAGENT_RPC_GATEWAY="https://gateway.test/v1",
                     ZAGENT_FREEHAND_GATEWAY="https://gateway.test/v1")
@@ -67,6 +72,10 @@ def verify(stack):
         assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) == "none"
     assert len(set(targets.values())) == 4
 
+    if withdraw:
+        verify_withdrawal(root, driver, targets)
+        return
+
     def evidence(pending):
         rows, calls = [], {a: [] for a in targets}
         for sender, target in RESPONDER.items():
@@ -98,7 +107,7 @@ def verify(stack):
         assert [row[3] for row in ids] == sorted(rows)
         links = [row[:3] for row in ids]
         for agent, cid in targets.items():
-            log = docker("exec", cid, "sh", "-ec", "if test -f collab.calls; then cat collab.calls; fi")
+            log = calls_log(cid)
             assert sorted(log.splitlines()) == sorted(calls[agent]), agent
         print("SQL and isolated calls matched", len(rows), sum(map(len, calls.values())), flush=True)
         return links
@@ -112,6 +121,64 @@ def verify(stack):
     assert evidence(False) == links
 
 
+def verify_withdrawal(root, driver, targets):
+    def processes(agent):
+        lines = docker("top", targets[agent], "-eo", "pid,comm").splitlines()
+        return {tuple(line.split(maxsplit=1)) for line in lines[1:]}
+
+    baseline = {a: processes(a) for a in ("alice", "bob")}
+    with subprocess.Popen([root / "driver", "-test.run=^TestWithdraw$", "-test.timeout=90s"], env=driver,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        for agent in ("bob", "buyer", "alice"):
+            cid = targets[agent]
+            for phase in ("running", "fenced"):
+                line = proc.stdout.readline().strip()
+                assert line == phase + " " + agent, line
+                if phase == "running":
+                    marker = "collab.calls" if agent == "buyer" else "running"
+                    docker("exec", cid, "sh", "-ec",
+                           f"for i in $(seq 80); do test ! -s {marker} || exit 0; sleep .1; done; exit 1")
+                    if agent != "buyer":
+                        running = processes(agent) - baseline[agent]
+                        assert {"python", FRAMEWORK[agent], "sleep"} <= {name for _, name in running}, running
+                else:
+                    assert sql(driver, f"""SELECT state FROM scheduler_batches WHERE agent='{agent}'
+                        AND occurrence<>'parent'""") == ["cancelled"]
+                    if agent == "buyer":
+                        docker("exec", cid, "touch", "release")
+                    else:
+                        assert processes(agent) - baseline[agent] == running
+                        print(agent, "still running after queue cancellation", sorted(running), flush=True)
+                print("continue", file=proc.stdin, flush=True)
+        out, _ = proc.communicate()
+        assert proc.returncode == 0, out
+    for agent in ("alice", "bob"):
+        cid = targets[agent]
+        live = processes(agent)
+        assert live == baseline[agent], live
+        docker("exec", cid, "sh", "-ec", "test -s running && test ! -e late")
+    rows = sql(driver, """
+        SELECT t.agent,r.requester,b.attempt,b.operation_ref=r.id::text
+        FROM collaboration_requests r JOIN collaboration_tasks t ON t.id=r.task_id
+        JOIN collaboration_tasks p ON p.id=t.parent_id
+        JOIN scheduler_batches b ON b.collaboration_id=t.id AND b.id=t.batch_id
+        JOIN scheduler_batches root ON root.collaboration_id=p.id AND root.id=p.batch_id
+        WHERE t.agent=p.agent AND t.owner=r.responder AND t.withdrawn_at IS NOT NULL
+          AND p.withdrawn_at IS NOT NULL AND r.state='revoked' AND r.stopped_at IS NOT NULL
+          AND b.state='cancelled' AND root.state='cancelled' AND b.expires IS NULL AND b.evidence=''
+        ORDER BY t.agent
+    """)
+    assert rows == ["alice|audit|2|t", "bob|alice|2|t", "buyer|bob|2|t"], rows
+    expected = {"alice": "audit-interrupt work interrupt", "bob": "alice-interrupt work interrupt",
+                "buyer": "bob-late work ping", "audit": ""}
+    for agent, cid in targets.items():
+        log = calls_log(cid)
+        assert log == expected[agent], (agent, log)
+    print("withdrawal SQL, native exits and isolated calls matched", rows)
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--withdraw", action="store_true")
     with ExitStack() as stack:
-        verify(stack)
+        verify(stack, parser.parse_args().withdraw)
