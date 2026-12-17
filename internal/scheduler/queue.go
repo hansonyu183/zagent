@@ -27,7 +27,13 @@ var Schema = queueSchema + RecoverySchema
 var invalid = errors.New("invalid request")
 var conflict = errors.New("stale or duplicate")
 
+type execution struct {
+	container string
+	started   time.Time
+}
+
 type Request struct {
+	source                                                    execution
 	Action, Plan, Task, Text, Kind, Event, Priority, Resource string
 	At                                                        *time.Time
 	Period                                                    int
@@ -152,7 +158,7 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 			return nil
 		case "tick", "claim":
 			var err error
-			result, err = next(ctx, tx, agent, l, q.Action == "claim")
+			result, err = next(ctx, tx, agent, l, q)
 			return err
 		default:
 			return report(ctx, tx, agent, l, q)
@@ -163,9 +169,15 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 
 // An interrupted execution never re-enters the work queue as a fresh attempt.
 // The Agent must reconcile the original batch first.
-func next(ctx context.Context, tx pgx.Tx, agent string, l limits, claim bool) (any, error) {
+func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (any, error) {
+	claim := q.Action == "claim"
+	var started *time.Time
+	if !q.source.started.IsZero() {
+		started = &q.source.started
+	}
 	if _, err := tx.Exec(ctx, `UPDATE scheduler_batches SET state='verify',expires=NULL
- WHERE agent=$1 AND state IN ('running','checking') AND expires<=clock_timestamp()`, agent); err != nil {
+ WHERE agent=$1 AND state IN ('running','checking') AND
+ (expires<=clock_timestamp() OR (container_id=$2 AND container_started<$3))`, agent, q.source.container, started); err != nil {
 		return nil, err
 	}
 	// Do not hold the global slot lock during external permission checks.
@@ -239,9 +251,9 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, claim bool) (a
 		}
 		var b Batch
 		err = tx.QueryRow(ctx, `UPDATE scheduler_batches b SET state=CASE WHEN state='verify' THEN 'checking' ELSE 'running' END,attempt=attempt+1,
- expires=clock_timestamp()+$2*interval '1 second' FROM scheduler_plans p
+ expires=clock_timestamp()+$2*interval '1 second',container_id=$3,container_started=$4 FROM scheduler_plans p
  WHERE b.id=$1 AND b.agent=p.agent AND b.plan=p.plan
- RETURNING b.id,b.plan,p.task,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence`, job.ID, l.lease).Scan(&b.ID, &b.Plan, &b.Task, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
+ RETURNING b.id,b.plan,p.task,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence`, job.ID, l.lease, q.source.container, started).Scan(&b.ID, &b.Plan, &b.Task, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
 		return b, err
 	}
 	return nil, nil
