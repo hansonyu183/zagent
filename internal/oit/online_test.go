@@ -1,7 +1,6 @@
 package oit
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -42,7 +41,15 @@ func TestOnlineDX(t *testing.T) {
 	must(t, s.Reserve(ctx, b, User, true))
 	login := browserLogin(t, browserModel(t), b.Ledger, b.Operator)
 	must(t, s.Connect(ctx, b, login["data"].(map[string]any)["token"].(string)))
-	cmd, _ := toolCommand(t, db, nil, "-online", b.Agent, b.Ledger, b.Operator, "ebm")
+	mode := os.Getenv("ZA45_MODE")
+	var cmd *exec.Cmd
+	args := []string{"-online", b.Agent, b.Ledger, b.Operator, "ebm"}
+	if mode != "" {
+		deployExcel(t, b)
+		cmd = exec.Command(os.Getenv("ZA39_BIN")+"/oit-tools", args...)
+	} else {
+		cmd, _ = toolCommand(t, db, nil, args...)
+	}
 	const summary, bills = "ebm.pay.DX.parties", "ebm.pay.DX.bills"
 	call := onlinePipe(t, cmd, login, summary, bills)
 	east := database(t, "_east")
@@ -58,17 +65,14 @@ func TestOnlineDX(t *testing.T) {
 			t.Fatal("DX catalog")
 		}
 	}
-	type viewData struct {
-		Through        string
-		Parties, Bills json.RawMessage
-	}
-	var views []viewData
-	mode := os.Getenv("ZA45_MODE")
-	if mode != "" && turn == nil {
-		t.Fatal("workbook requires Freehand")
+	var checkBills func(string, json.RawMessage)
+	if mode != "" {
+		if turn == nil {
+			t.Fatal("workbook requires Freehand")
+		}
+		checkBills = oittest.LoginAs(t, b.Ledger, b.Operator).CheckOpenBills
 	}
 	for _, through := range []string{"", "20261216"} {
-		report := viewData{Through: through}
 		fields := map[string]string{}
 		if through != "" {
 			fields["through"] = through
@@ -110,14 +114,12 @@ func TestOnlineDX(t *testing.T) {
 				r = call(q)
 			} else {
 				r = turn("ebm", tool, fields, 200)
-				if tool == summary {
-					report.Parties = r.Result
-				} else {
-					report.Bills = r.Result
-				}
 			}
 			if r.State != "ok" {
 				t.Fatal(tool, r.State)
+			}
+			if checkBills != nil && tool == bills {
+				checkBills(through, r.Result)
 			}
 			var rows []row
 			must(t, json.Unmarshal(r.Result, &rows))
@@ -131,9 +133,6 @@ func TestOnlineDX(t *testing.T) {
 				t.Fatal("DX API/SQL mismatch", tool, through)
 			}
 		}
-		if mode != "" {
-			views = append(views, report)
-		}
 	}
 	if turn != nil {
 		for _, tool := range []string{summary, bills} {
@@ -144,17 +143,7 @@ func TestOnlineDX(t *testing.T) {
 			}
 		}
 		if mode != "" {
-			c := oittest.LoginAs(t, b.Ledger, b.Operator)
-			for _, v := range views {
-				c.CheckOpenBills(v.Through, v.Bills)
-			}
-			data, err := json.Marshal(views)
-			must(t, err)
-			check := exec.Command("python3", "-I", "../../tests/oit/payables_xlsx.py", b.Ledger, "/api/v1/ebm/ebm_rep.pay/", t.TempDir(), mode)
-			check.Env = []string{"PATH=" + os.Getenv("PATH"), "PGHOST=" + os.Getenv("PGHOST"), "PGDATABASE=" + os.Getenv("ZA39_DATABASE") + "_east"}
-			check.Stdin = bytes.NewReader(data)
-			check.Stdout, check.Stderr = os.Stdout, os.Stderr
-			must(t, check.Run())
+			checkWorkbook(t, db, turn, mode)
 		}
 	}
 	_, err = east.Exec(ctx, "DELETE FROM isolated.mup_role_priv WHERE role_id='finance'")
