@@ -56,7 +56,6 @@ func (c *personnelChange) apply(ctx context.Context, db *pgxpool.Pool) error {
 		action = "employee-review"
 	case "departure":
 		c.person.ConfirmedDeparture = true
-		action = "handover"
 	default:
 		tag, err := c.source.Exec(ctx, "UPDATE isolated.mup_user SET state='X' WHERE user_id='worker' AND state='A'")
 		if err != nil {
