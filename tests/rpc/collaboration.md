@@ -66,3 +66,11 @@ tests/rpc/collaboration.sh --signed
 ```
 
 历史撤回组合固定在 b8b83c2（D 5f80bd3 与 oit-go 7c31386）。跨 Agent 撤回用 `--dispatch`，本地撤回用 `--withdraw`，独立更换全新配额卷。结束后回收专用镜像、配额卷及底层测试盘。不得复用已有工作区。
+
+## 业务 5 按实际派发链汇报
+
+[report.sh](report.sh) 基于主线 2d9d04f，仅在临时归档组合 [#122 c2e7678](https://github.com/hansonyu183/zagent/commit/c2e7678b16ab77e33be86e31cb7257e554854b28) 与 oit-go 7c31386。沿用该版 tests/management/report.sh 的 #72 组织及登记夹具，直接取其 readOwn、send 和独立 API / SQL 核对逻辑。复用 #129 的隔离环境、安装和检查点。按上节构建三种回环镜像，改用 worker、lead、manager、peer 四个空白卷，在仓库根运行 `tests/rpc/report.sh`。仅临时组合使用 collaboration 标签。
+
+- 合成组织和 east 账套，worker 本人在线读取 AB-1。每个任务实际领取并提交 UUID。宿主对照来源校验模型返回金额，只交付指定字段。DeliverReport 回调只赋值，事务成功后接收方才经 Directory.RunTask 进入原生框架。每轮使用新会话。
+- 逐级派发时，worker 的 Freehand 输入含单号、11.25 和私有测试标记。lead 的 Pi 仅收单号和金额，单笔汇总后 manager 的 Codex 仅收金额。manager 跨级直派 worker 时，金额直接回到 Codex，lead 无新增调用。旁支 peer 的 Pi 全程零调用。
+- 在两阶段分别读取四个断网容器的回环请求记录，检查阶段、金额与已知明细标记，不保存完整输入或凭证。独立平台 SQL 核四条任务与原批次、派发方和父子关系。限定范围为上述六次真实框架输入和合成字段，回环推理不证明真实模型表现。未验真实员工、外部渠道、持久投递或重启去重。上级直查和撤回等权限对照沿用 D 的证据。
