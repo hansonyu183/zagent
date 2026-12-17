@@ -4,8 +4,8 @@ import (
 	"context"
 	"regexp"
 
-	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/sandbox"
+	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -89,22 +89,21 @@ func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, agent, plan str
 		return Conflict
 	}
 	for _, source := range []pgx.Tx{read, tx} {
-		for _, key := range []string{"operation:scheduler:call", resource} {
-			if key == "" {
-				continue
-			}
-			result, err := governance.CheckPolicy(ctx, source, governance.Check{Agent: agent, Resource: key})
-			if err != nil || result.(map[string]string)["decision"] != "allow" {
-				return Conflict
-			}
+		if scheduler.Allowed(ctx, source, agent, scheduler.Permission) != nil || resource != scheduler.Permission && scheduler.Allowed(ctx, source, agent, resource) != nil {
+			return Conflict
 		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE recovery_plans SET released_at=now()
- WHERE snapshot=$1 AND agent=$2 AND plan=$3 AND released_at IS NULL AND original-'next_at'=$4::jsonb-'next_at'`, snapshot, agent, plan, live)
+ WHERE snapshot=$1 AND agent=$2 AND plan=$3 AND released_at IS NULL AND original-'next_at'=$4::jsonb-'next_at'
+ AND (original->>'trigger_kind'='time' OR NOT EXISTS(
+  SELECT FROM (SELECT id,original->>'occurrence' AS occurrence FROM recovery_batches
+    WHERE snapshot=$1 AND agent=$2 AND plan=$3) h
+  FULL JOIN jsonb_populate_recordset(NULL::scheduler_batches,$5) b USING(id,occurrence)
+  WHERE h.id IS NULL OR b.id IS NULL))`, snapshot, agent, plan, live, batches)
 	if err != nil || tag.RowsAffected() != 1 {
 		return Conflict
 	}
-	// Use the current cursor, never replay schedule points already accounted for.
+	// An event plan needs the exact deduplication set. For timed plans use the current cursor.
 	if _, err = tx.Exec(ctx, `INSERT INTO scheduler_plans OVERRIDING USER VALUE SELECT * FROM jsonb_populate_record(NULL::scheduler_plans,$1)`, live); err != nil {
 		return err
 	}
@@ -112,14 +111,15 @@ func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, agent, plan str
 	// a new attempt. An approval wait cannot be released by an old reply.
 	_, err = tx.Exec(ctx, `INSERT INTO scheduler_batches OVERRIDING SYSTEM VALUE
  SELECT b.id,b.agent,b.plan,b.occurrence,b.scheduled,b.available,
- CASE WHEN b.state='waiting' OR h.original->>'state'='waiting' THEN 'waiting'
+ CASE WHEN b.state IN ('done','denied','failed','cancelled') THEN b.state
+ WHEN h.original->>'state' IN ('done','denied','failed','cancelled') THEN h.original->>'state'
+ WHEN b.state='waiting' THEN 'waiting'
  WHEN b.state='held' THEN 'held'
  WHEN b.state='queued' AND b.attempt=0 AND b.operation_ref='' AND h.original->>'state'='queued' THEN 'queued'
  ELSE 'verify' END,
  greatest(b.attempt,(h.original->>'attempt')::integer)+1,NULL,b.network_count,b.model_count,b.progress,b.operation_ref,b.evidence
  FROM jsonb_populate_recordset(NULL::scheduler_batches,$1) b
  JOIN recovery_batches h ON h.snapshot=$2 AND h.agent=b.agent AND h.plan=b.plan AND h.id=b.id AND h.original->>'occurrence'=b.occurrence
- WHERE b.state IN ('queued','waiting','running','checking','verify','held')
- AND h.original->>'state' IN ('queued','waiting','running','checking','verify','held')`, batches, snapshot)
+`, batches, snapshot)
 	return err
 }

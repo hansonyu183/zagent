@@ -71,7 +71,7 @@ func plan(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	if !ok {
 		return invalid
 	}
-	if err := allowed(ctx, tx, agent, q.Resource); err != nil {
+	if err := Allowed(ctx, tx, agent, q.Resource); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO scheduler_plans(agent,plan,task,resource,priority,trigger_kind,next_at,period_seconds)
