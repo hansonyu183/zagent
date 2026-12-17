@@ -9,6 +9,8 @@ import (
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
 	org "github.com/hansonyu183/zagent/internal/organization"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -80,6 +82,19 @@ func TestOrganization(t *testing.T) {
 	top.Top = true
 	refresh()
 	check("boss", "user1", true)
+	// The organization lock (distinct from the queue lock) must survive
+	// the callback until registration commits.
+	must(pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if err := org.CheckDispatchIn(tx)(ctx, "boss", "user1"); err != nil {
+			return err
+		}
+		_, err := db.Exec(ctx, "SELECT 1 FROM org_snapshots WHERE ledger='east' FOR UPDATE NOWAIT")
+		var conflict *pgconn.PgError
+		if !errors.As(err, &conflict) || conflict.Code != "55P03" {
+			t.Fatalf("snapshot not pinned: %v", err)
+		}
+		return nil
+	}))
 	check("lead", "robot", false)
 	check("boss", "robot", true)
 	check("lead", "other", false)

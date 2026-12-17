@@ -6,7 +6,11 @@ case "${1:-identity}" in
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
   payables) export ZA39_PORT=39497 ZA43_PAYABLES=1; suite=(-run '^TestOnlinePayables$' ./internal/oit) ;;
   dispatch) export ZA39_PORT="${ZA52_PORT:?run tests/oit/dispatch.sh}"; suite=(-tags collaboration -run '^TestPersonnelDispatch$' ./internal/organization) ;;
-  monitor) export ZA39_PORT=39548 ZA48_MONITOR=1; suite=(-run '^TestMonitorBatches$' ./tests/oit) ;;
+  monitor)
+    export ZA39_PORT=39548 ZA48_MONITOR=1
+    suite=(-run '^TestMonitorBatches$' ./tests/oit)
+    set -- dx  # Same revision checks, ledger and features as the DX suite.
+    ;;
   dx) export ZA39_PORT=39498 ZA43_DX=1; suite=(-run '^TestOnlineDX$' ./internal/oit) ;;
   login) export ZA39_PORT=39496; suite=(-run '^TestLoginCatalog$' ./internal/oit) ;;
   contracts) export ZA39_PORT=39435; suite=(-run '^(TestLiveGrant|TestBrowserGuards|TestContractSync)$' ./internal/oit ./cmd/oit-tools) ;;
@@ -74,7 +78,7 @@ if [[ "${1:-}" == recovery ]]; then
 fi
 psql -XqAt -d "$db" -c 'SELECT version()'
 case "${1:-identity}" in
-  identity|sandbox|agent|freehand|contracts|monitor|dx|login|payables|wait|employee-ab|reference)
+  identity|sandbox|agent|freehand|contracts|dx|login|payables|wait|employee-ab|reference)
     export OIT_RELEASE_REPO="$(cd "${OIT_SRC:-../oit-go}" && pwd)"
     if [[ ${1:-} == wait || ${1:-} == employee-ab ]]; then
       go build -race -tags oit_wait -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
@@ -92,7 +96,7 @@ fi
 (cd "${OIT_SRC:-../oit-go}" && go build -mod=readonly -o "$tmp/oit" ./cmd/oit)
 build=$(go version -m "$tmp/oit" | grep -E 'go1\.|vcs\.')
 echo "$build"
-if [[ ${1:-identity} == agent || ${1:-identity} == contracts || ${1:-} == monitor || ${1:-} == dx || ${1:-} == login || ${1:-} == payables ]]; then
+if [[ ${1:-identity} == agent || ${1:-identity} == contracts || ${1:-} == dx || ${1:-} == login || ${1:-} == payables ]]; then
   grep -Fq "vcs.revision=$(git -C "$OIT_RELEASE_REPO" rev-parse HEAD)" <<<"$build"
   grep -Fq 'vcs.modified=false' <<<"$build"
 fi
@@ -109,7 +113,7 @@ else
 psql -Xq -d "${db}_east" -v ON_ERROR_STOP=1 -v amount=11.25 -f tests/oit/identity.sql
 psql -Xq -d "${db}_west" -v ON_ERROR_STOP=1 -v amount=22.50 -f tests/oit/identity.sql
 features=
-if [[ ${1:-} == monitor || ${1:-} == dx ]]; then
+if [[ ${1:-} == dx ]]; then
   psql -Xq -d "${db}_east" -v ON_ERROR_STOP=1 -f tests/oit/online_dx.sql
   features=',"partyLedgers":true'
 fi
