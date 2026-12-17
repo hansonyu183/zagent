@@ -33,16 +33,7 @@ def start(stack, args, env=None):
     return proc
 
 
-def setup(stack, size, script, instance=None):
-    root, env = instance or environment(stack)
-    binary = root / "zagent-scheduler"
-    command("go", "build", "-o", binary, "./cmd/zagent-scheduler")
-    # Keep management secrets out of scheduler, Docker and SQL subprocesses.
-    os.environ.clear()
-    os.environ.update({k: env[k] for k in ("PATH", "ZAGENT_SOCKET", "PGHOST", "PGUSER", "PGDATABASE")})
-    os.environ["LC_ALL"] = "C"
-    api = login(env)
-
+def provision(api, size, stack=None):
     def govern(action, **body):
         api("/governance/" + action, body)
 
@@ -57,10 +48,12 @@ def setup(stack, size, script, instance=None):
         path = "/sandboxes/" + agent
         api(path, dict(cpus=1, memoryMiB=128), want=201)
         boxes[agent] = api(path)["id"]
-        stack.callback(docker, "rm", "-fv", boxes[agent])
+        if stack is not None:
+            stack.callback(docker, "rm", "-fv", boxes[agent])
+    return boxes
 
-    proc = start(stack, [binary, *client(script)])
-    wait(lambda: sql("SELECT to_regclass('scheduler_agents')") == "scheduler_agents")
+
+def observe():
     # Observe transitions in the private database without changing queue rows.
     sql("""
     CREATE TABLE trace(seq bigint GENERATED ALWAYS AS IDENTITY, id bigint, phase text,
@@ -76,10 +69,27 @@ def setup(stack, size, script, instance=None):
       FOR EACH ROW EXECUTE FUNCTION observe();
     """)
 
-    def control(agent, *requests):
-        result = subprocess.check_output([binary, "-control", agent], text=True,
-                                         input="".join(json.dumps(q) + "\n" for q in requests))
-        assert [json.loads(line)["code"] for line in result.splitlines()] == [200] * len(requests)
+
+def control(binary, agent, *requests):
+    result = subprocess.check_output([binary, "-control", agent], text=True,
+                                     input="".join(json.dumps(q) + "\n" for q in requests))
+    assert [json.loads(line)["code"] for line in result.splitlines()] == [200] * len(requests)
+
+
+def setup(stack, size, script, instance=None):
+    root, env = instance or environment(stack)
+    binary = root / "zagent-scheduler"
+    command("go", "build", "-o", binary, "./cmd/zagent-scheduler")
+    # Keep management secrets out of scheduler, Docker and SQL subprocesses.
+    os.environ.clear()
+    os.environ.update({k: env[k] for k in ("PATH", "ZAGENT_SOCKET", "PGHOST", "PGUSER", "PGDATABASE")})
+    os.environ["LC_ALL"] = "C"
+    api = login(env)
+
+    boxes = provision(api, size, stack)
+    proc = start(stack, [binary, *client(script)])
+    wait(lambda: sql("SELECT to_regclass('scheduler_agents')") == "scheduler_agents")
+    observe()
 
     def services(agent=None):
         assert proc.poll() is None
@@ -87,7 +97,7 @@ def setup(stack, size, script, instance=None):
             return api("/sandboxes/" + agent)
         return api("/status")["startedAt"]
 
-    return boxes, control, services
+    return boxes, partial(control, binary), services
 
 
 def replay(stack):

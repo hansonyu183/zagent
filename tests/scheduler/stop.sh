@@ -2,6 +2,9 @@
 claim
 test -n "$id" || exit 0
 case "$reply" in
+    *'"Plan":"watch"'*'"State":"running"'*'"Attempt":1,'*)
+        finish "$id"
+        ;;
     *'"State":"running"'*'"Attempt":1,'*)
         echo "$id" >> checkpoint
         rpc "{\"action\":\"progress\",\"id\":$id,\"attempt\":1,\"progress\":\"prepared\"}"
