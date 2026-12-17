@@ -9,20 +9,14 @@ from pathlib import Path
 
 from tests.freehand.acceptance import docker, upload
 from tests.freehand.configuration import offline_sandbox
+from tests.freehand.quota import postgres
 
 
 def verify(stack):
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
     env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
     env.update(PGHOST=str(root), PGUSER="postgres", PGDATABASE="postgres")
-    subprocess.run(
-        ["initdb", "-D", root / "data", "-U", "postgres", "-A", "trust", "--no-locale", "-E", "UTF8"],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
-    ctl = ["pg_ctl", "-D", root / "data", "-l", root / "pg.log", "-w"]
-    subprocess.run([*ctl, "-o", f"-k {root} -h ''", "start"], check=True)
-    stack.callback(subprocess.run, [*ctl, "stop"], check=True)
+    postgres(stack, root)
     box = offline_sandbox(stack, "za40:local")
     print(docker("exec", box, "freehand", "--version"))
     upload(
