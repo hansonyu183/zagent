@@ -1,15 +1,24 @@
-"""#29 P0 / #35. Run only against the disposable za35 ledger in sample.sql."""
+"""#35 and #45. Only for the disposable za35 ledger described in docs/research/oit-go.md."""
 import http.client
 import json
 import os
 import subprocess
 import unittest
 from decimal import Decimal
+from urllib.parse import urlencode
 
 AB = "/sup/v_ab"
 DAY = "20260102"
 LIST = f"{AB}?from={DAY}&to={DAY}"
 SUPPLIER = "S1"
+
+
+def mysql_rows(sql):
+    output = subprocess.check_output(
+        ["mysql", "--defaults-file=" + os.environ["ZA35_MY_CNF"], "-NB", "za35"],
+        input=sql, text=True, timeout=15,
+    )
+    return [row.split("\t") for row in output.splitlines()]
 
 
 def database_lines():
@@ -21,15 +30,13 @@ def database_lines():
         WHERE v.voucher_type='AB' AND h.eba_id='S1' AND v.voucher_date='20260102'
         ORDER BY v.voucher_no, i.item_id
     """
-    output = subprocess.check_output(
-        ["mysql", "--defaults-file=" + os.environ["ZA35_MY_CNF"], "-NB", "za35"],
-        input=sql, text=True, timeout=15,
-    )
     return [(no, int(item), Decimal(qty), Decimal(amount))
-            for no, item, qty, amount in (row.split("\t") for row in output.splitlines())]
+            for no, item, qty, amount in mysql_rows(sql)]
 
 
 class Receipt(unittest.TestCase):
+    port = int(os.environ.get("ZA45_BROWSER_PORT", "35319"))
+
     def request(self, path, token=None, *, web=False, body=None, status=200):
         headers = {"X-OIT-Ledger": "za35", "Content-Type": "application/json"}
         if web:
@@ -38,7 +45,7 @@ class Receipt(unittest.TestCase):
             headers["X-OIT-Client"] = "service"
         if token:
             headers["Authorization"] = "Bearer " + token
-        conn = http.client.HTTPConnection("127.0.0.1", 35319, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.request("POST" if body else "GET", "/api/v1" + path,
                          json.dumps(body) if body else None, headers)
@@ -53,7 +60,9 @@ class Receipt(unittest.TestCase):
         return data["data"] if web else data
 
     def assert_denied(self, data, status, web):
-        key, message = {401: ("unauthenticated", "登录凭据或会话无效。"),
+        key, message = {400: ("invalid_input", "请求参数无效。"),
+                        404: ("not_found", "没有找到对应记录。"),
+                        401: ("unauthenticated", "登录凭据或会话无效。"),
                         403: ("forbidden", "当前操作员没有所需权限。")}[status]
         expected = {"code": key, "message": message}
         if web:
@@ -61,7 +70,7 @@ class Receipt(unittest.TestCase):
             expected.update(code=status, errorKey=key, data=None)
         self.assertEqual(data, expected)
 
-    def login(self, operator):
+    def browser_login(self, operator):
         password = os.environ["ZA35_PASSWORD"]
         session = self.request("/_session/signin", web=True, body={
             "ledgerId": "za35", "identifier": operator, "password": password})
@@ -69,6 +78,11 @@ class Receipt(unittest.TestCase):
         self.assertEqual(session["operator"]["id"], operator)
         self.assertEqual(session["routes"]["voucher:AB"], AB.lstrip("/"))
         self.assertFalse(session["permissions"]["administrator"])
+        return session
+
+    def login(self, operator):
+        session = self.browser_login(operator)
+        password = os.environ["ZA35_PASSWORD"]
         service = self.request("/_session/signin", body={"operator": operator, "password": password})
         self.assertEqual(self.request("/_session", service["token"]),
                          {"ledger": "za35", "operator": operator, "administrator": False})
@@ -100,6 +114,68 @@ class Receipt(unittest.TestCase):
         self.assertCountEqual(lines, stored)
         self.assertCountEqual(independent, stored)
         self.assertEqual(Decimal(check["nativeAmount"]), sum(line[3] for line in stored))
+
+    def supplier_lines(self, session, supplier, start, end):
+        path = "/" + session["routes"]["voucher:AB"]
+        token = session["token"]
+        query = {"from": start, "to": end, "pageSize": 2}
+        lines, pages = [], []
+        previous = None
+        while True:
+            page = self.request(path + "?" + urlencode(query), token, web=True)
+            pages.append([r["id"] for r in page["rows"]])
+            for row in page["rows"]:
+                voucher = row["id"]
+                if previous is not None:
+                    self.assertLess(int(voucher), int(previous))
+                previous = voucher
+                detail = self.request(path + "/" + voucher, token, web=True)
+                self.assertEqual((detail["type"], detail["id"]), ("AB", voucher))
+                sections = {s["title"]: s["rows"] for s in detail["sections"]}
+                head, = sections["通用头（原值）"]
+                material, = sections["物资头（金额为存储值）"]
+                self.assertEqual((head["voucher_type"], head["voucher_id"], material["voucher_id"]),
+                                 ("AB", voucher, voucher))
+                self.assertEqual((head["voucher_no"], head["voucher_date"], head["state"]),
+                                 (row["number"], row["date"], row["state"]))
+                self.assertTrue(start <= head["voucher_date"] <= end)
+                self.assertEqual(material["eba_type"], "B")
+                self.assertTrue((material["eba_id"] or "").strip())
+                if material["eba_id"] != supplier:
+                    continue
+                for item in sections["物资主子项（数量及金额为存储值）"]:
+                    lines.append((voucher, row["number"], row["date"], row["state"], material["eba_id"],
+                                  item["item_id"], item["res_id"], item["inp_num"], item["std_num"],
+                                  item["tax_amount"], item["total_amount"], item["ref_voucher_type"],
+                                  item["ref_voucher_id"], item["ref_voucher_no"], item["ref_item_id"]))
+            if page["next"] is None:
+                return pages, lines
+            self.assertTrue(page["rows"])
+            self.assertEqual(page["next"], previous)
+            query["before"] = page["next"]
+
+    @unittest.skipUnless(os.environ.get("ZA45_BROWSER_PORT"), "requires receipt_browser.sql")
+    def test_browser_receipts(self):
+        session = self.browser_login("reader")
+        pages, lines = self.supplier_lines(session, "S1", "20260201", "20260203")
+        self.assertEqual(pages, [["23", "22"], ["21"]])
+        # Independent SQL for this fixture's reader-only creator scope. Do not
+        # follow AA references or use database results to construct API calls.
+        stored = mysql_rows("""
+            SELECT v.voucher_id,v.voucher_no,v.voucher_date,v.state,h.eba_id,
+                   i.item_id,i.res_id,i.inp_num,i.std_num,i.tax_amount,i.total_amount,
+                   i.ref_voucher_type,NULLIF(i.ref_voucher_id,0),i.ref_voucher_no,i.ref_item_id
+            FROM ebs_v v JOIN ebs_vr h USING(voucher_id) JOIN ebs_vr_item i USING(voucher_id)
+            WHERE v.voucher_type='AB' AND v.create_user_id='reader'
+              AND v.voucher_date BETWEEN '20260201' AND '20260203'
+              AND h.eba_type='B' AND h.eba_id='S1'
+            ORDER BY v.voucher_id DESC,i.item_id
+        """)
+        self.assertEqual(len(stored), 3)
+        self.assertEqual(lines, [tuple(None if v == "NULL" else v for v in r) for r in stored])
+        path = "/" + session["routes"]["voucher:AB"]
+        self.request(path + "?supplierId=S1", session["token"], web=True, status=400)
+        self.request(path + "/24", session["token"], web=True, status=404)
 
     def denied(self, web_token, service_token, status):
         self.request(LIST, web_token, web=True, status=status)
