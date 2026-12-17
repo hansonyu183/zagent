@@ -59,6 +59,7 @@ def run(stack):
     assert subprocess.run(cmd, env=host, capture_output=True).returncode != 0
     assert docker(*state) == before
     print("hidden through registration, appliedVersion=1, existing target unchanged")
+    return host, govern, cid
 
 
 if __name__ == "__main__":
