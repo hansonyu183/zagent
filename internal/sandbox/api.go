@@ -17,17 +17,43 @@ const owner = "com.zagent.agent"
 
 var agentID = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,62}$")
 
+func ValidAgentID(id string) bool { return agentID.MatchString(id) }
+
 type manager struct {
 	client http.Client
 	image  string
 }
 
-func New(socket, image string, isAdmin func(*http.Request) bool) http.Handler {
-	m := &manager{image: image, client: http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
+func newManager(socket, image string) *manager {
+	return &manager{image: image, client: http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 		},
 	}}}
+}
+
+// OwnedID resolves a managed sandbox without using its mutable name for execution.
+func OwnedID(ctx context.Context, socket, agent string) (string, int) {
+	m := newManager(socket, "")
+	defer m.client.CloseIdleConnections()
+	c, code := m.inspect(ctx, agent)
+	return c.ID, code
+}
+
+func (m *manager) inspect(ctx context.Context, id string) (container, int) {
+	var c container
+	if !ValidAgentID(id) {
+		return c, 400
+	}
+	code := m.engine(ctx, "GET", "containers/zagent-"+id+"/json", nil, decode(&c))
+	if code == 200 && c.Config.Labels[owner] != id {
+		return container{}, 409
+	}
+	return c, code
+}
+
+func New(socket, image string, isAdmin func(*http.Request) bool) http.Handler {
+	m := newManager(socket, image)
 	mux := http.NewServeMux()
 	const base = "/sandboxes/{agent}"
 	mux.HandleFunc("GET "+base, m.operation("status"))
@@ -69,7 +95,7 @@ type resources struct {
 func (m *manager) operation(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("agent")
-		if !agentID.MatchString(id) {
+		if action == "create" && !ValidAgentID(id) {
 			w.WriteHeader(400)
 			return
 		}
@@ -90,14 +116,9 @@ func (m *manager) operation(action string) http.HandlerFunc {
 			}
 			body = limits
 		}
-		var c container
-		code := m.engine(ctx, "GET", "containers/zagent-"+id+"/json", nil, decode(&c))
+		c, code := m.inspect(ctx, id)
 		if code != 200 {
 			w.WriteHeader(code)
-			return
-		}
-		if c.Config.Labels[owner] != id {
-			w.WriteHeader(409)
 			return
 		}
 		switch action {
