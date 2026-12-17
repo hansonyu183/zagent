@@ -77,6 +77,22 @@ docker image rm za40:linked
 - **模拟推理**。每个测试网关固定服务一个 Agent，通过端口白名单隔离。两轮合计 5 个脚本回答、55 输入和 15 输出。此时治理回读 18 次预留，含 13 次选错模型且结算零 Token，合计 70 Token、测试费率下 140 微元，美元费用未知。无真实供应商推理或账单。
 - **仍开放**。生产网关身份认证和供应商对账、[原生插件与真正子代理](#原生插件和子代理入口核查)、管理员统一框架配置及 #46 渠道尚未联验。嵌套 CLI 只证明同一沙箱的进程路径。此次 OIT 只验会话绑定，不涉及业务读写或长期授权。
 
+### 管理配置到运行时的边界（#40）
+
+[管理服务](../internal/management/service.go)按服务读取 `ZAGENT_IMAGE`。[治理入口](../internal/management/governance.go)可查询 Agent、部门、启用状态及当前模型。管理 API、Web 和 CLI 尚无按 Agent 选择框架、维护三级指令及保留各框架专属设置的发布链路。上节联验由测试端指定镜像和快照。
+
+沿用上节的隔离引擎、合成账套和宿主依赖，无需 TEST_LAN_IP。执行[配置验收](../tests/freehand/configuration.py)时容器仅有回环网络。
+
+```sh
+docker build -t za40:config adapters/freehand
+python3 -B -m tests.freehand.configuration
+docker image rm za40:config
+```
+
+- **实际执行**。Freehand 0.1.5，oit-go `d323679`。两个绑定启用后，管理员用 zagentctl 分别选模和换模。验收端按 Agent 回读 `govern models` 填入快照。检查四次实际发出的请求，模型分别从 `probe-alice`、`probe-bot` 变为 `new-alice`、`new-bot`，企业、部门和 Agent 指令依次出现，未混入另一组指令。专属设置映射到请求的 `max_tokens`，用户 Agent 为 256 → 257，独立 Agent 为 512 → 513。仅改部门指令后，两者均拒绝续接旧会话，均拒绝用 `native.model` 覆盖治理选择。
+- **合成输入与模拟**。验收端直接安装快照，指令及输出上限由测试提供，容器内模拟推理响应。只证明快照消费，不覆盖自动分发、逐请求准入或计费。
+- **待协调**。建议与 D 确认复用管理鉴权和审计，支持按范围维护指令、按 Agent 选择框架并分框架保留配置、按 Agent 回读带版本的生效配置。模型沿用 #41。与 A 确认目标沙箱、镜像和快照安装边界，C 核验 Freehand 字段和实际请求。管理员保存至生效仍待联验。
+
 ### 原生插件和子代理入口核查
 
 2026-12-17，在[仓库镜像](../adapters/freehand/Dockerfile)内核对 freehand-ai 0.1.5、Python 3.12.16、Linux arm64。**当前发行包未提供可验证的原生插件加载或子代理委派入口。** 两项的工具撤权、审计、模型限制和身份继承均未验，#40 保持开放。此结论只适用于该版本。以下路径相对于镜像内的 `freehand/` 包目录。
