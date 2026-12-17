@@ -33,7 +33,7 @@ type service struct {
 }
 
 func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
-	if _, err := db.Exec(context.Background(), schema); err != nil {
+	if _, err := db.Exec(context.Background(), schema+confirmationSchema); err != nil {
 		return err
 	}
 	s := &service{db: db, password: password, started: time.Now().UTC(), sessions: make(map[string]session)}

@@ -104,4 +104,33 @@ createdb "$PGDATABASE" &&
 
 停机前、重启后、再次领取时的策略检查审计前缀为 1a4aace7、f5cb21c8、5712da99，撤权后为 417027ec。调度状态转换只按 Agent、批次、attempt 和等待状态防重，宿主 resume 不验证业务确认。再次领取时[队列](../internal/scheduler/queue.go)复核计划资源，具体操作的现权由验收端另行查询。
 
-**仍缺业务确认消费接口。** 需按建议五持久关联原确认记录、验证处理人资格与决定，并在执行边界重核现权、参数与基线后原子消费。调度等待只能处理一次的证据不能证明批准只执行一次。未实测员工确认、停机期间业务执行拦截、来源权限或业务写入。
+**调度未接入业务确认。** 下节的 D 内部记录独立于批次和 attempt，尚无面向渠道或 B 执行侧的确认接口。调度等待只能处理一次的证据不能证明批准只执行一次。未实测员工确认、停机期间业务执行拦截、来源权限或业务写入。
+
+### #46 D 内部操作确认记录
+
+[内部实现](../internal/management/confirmation.go)仅在管理库建表，未开放路由、接入渠道或改动调度和工具执行。当前范围是本人用户 Agent、同账套已启用的绑定操作员。处理人由受信证据和绑定核对确定，接口不接受调用者声明的操作员、确认结果或权限开关。
+
+- 受信来源按全局唯一、稳定且不含业务内容的操作请求键，复核原操作的当前授权、范围及基线。只有平台现行策略为 confirm 才登记 waiting。数据库分配独立确认 ID，保留请求键、摘要、状态与时间。摘要绑定 Agent、操作员、账套、具体操作、目标摘要、参数摘要和来源版本摘要。相同请求回读原记录，内容变更拒绝复用，变更后的操作须另行确认。
+- 决定时由受信核验方从该确认 ID 专用的证明中取得在线处理人及明确意图，并核验资格。只有 waiting 可变为 approved 或 rejected。原请求消费时再次核验当前绑定、启用状态、平台策略及来源证据，仅 approved 可变为 consumed。变更在 PostgreSQL 事务中锁定原记录。缺少相应核验能力、证据不符或来源拒绝时均不推进。
+- consumed 仅证明 D 的确认已消耗。提交结果未知时按原键对账，不能据此推断业务完成或重投。没有把审批证明、业务参数原文或消息正文写入记录。来源核权与业务提交之间的竞态、业务幂等及副作用回读仍须由 B 和来源系统联验。
+
+[定向验收](../internal/management/confirmation_test.go)使用专用本机 PostgreSQL，设置 PGUSER、PGPASSWORD，确认专用端口与库名未占用。以下两段在不同进程运行，中间仅重启本次专用数据库实例，禁止重启共享服务。
+
+```sh
+export PGHOST=127.0.0.1 PGPORT=5498 PGDATABASE=za46decision
+createdb "$PGDATABASE" &&
+  ZA46_CONFIRM=prepare go test -race -count=1 -run '^TestOperationConfirmation$' ./internal/management
+# 核对专用实例重启前后的启动时间、确认 ID 和 waiting 状态
+psql -XAtc 'SELECT pg_postmaster_start_time(),id,state FROM management_confirmations'
+```
+
+重启后再次执行上面的查询，核对同一 ID 仍在等待，再执行以下命令。回读后清理本次创建的专用库。
+
+```sh
+ZA46_CONFIRM=verify go test -race -count=1 -run '^TestOperationConfirmation$' ./internal/management
+psql -XAtc 'SELECT request_key,state,decided_at IS NOT NULL,consumed_at IS NOT NULL FROM management_confirmations ORDER BY request_key'
+```
+
+2026-12-17，基线 8f5446c、Go 1.26.6、PostgreSQL 18.4。数据库及测试进程重启后，确认 ID 前缀 8022be30 仍为 waiting。并发重复决定和并发重复消费各一次成功、一次冲突。错误处理人、同名跨账套、含糊意图、错误请求键、操作或目标或参数或基线变更均未获准。独立 SQL 回读三条记录分别为 consumed、rejected、approved，拒绝后反向决定无效，停用或撤权后未消费。
+
+身份核验与来源回读由测试提供合成结果，未实现真实员工证明签发验签、来源现权及基线查询。未联验 B 侧执行，未产生业务写入。以上仅为草稿内部能力。
