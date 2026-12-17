@@ -18,16 +18,23 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Install once in private Agent storage, never on the message path.
+// Schema installs or upgrades private Agent storage before serving messages.
+// Turn zero groups pre-upgrade text without inferring order. New claims
+// start with NULL until the runtime returns a terminal receipt.
 const Schema = `
-CREATE TABLE freehand_messages (
+CREATE TABLE IF NOT EXISTS freehand_messages (
  ledger text NOT NULL, operator_id text NOT NULL, message_id text NOT NULL,
  agent text NOT NULL, conversation text NOT NULL, fingerprint bytea NOT NULL,
- ab_number text, ab_selection jsonb, payable_filters boolean NOT NULL DEFAULT false,
- turn bigint, native_session text, reply text,
+ native_session text, reply text,
  PRIMARY KEY (ledger,operator_id,message_id)
 );
-CREATE UNIQUE INDEX freehand_pending ON freehand_messages(ledger,operator_id,agent,conversation)
+ALTER TABLE freehand_messages
+ ADD COLUMN IF NOT EXISTS ab_number text,
+ ADD COLUMN IF NOT EXISTS ab_selection jsonb,
+ ADD COLUMN IF NOT EXISTS payable_filters boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS turn bigint DEFAULT 0;
+ALTER TABLE freehand_messages ALTER COLUMN turn DROP DEFAULT;
+CREATE UNIQUE INDEX IF NOT EXISTS freehand_pending ON freehand_messages(ledger,operator_id,agent,conversation)
  WHERE reply IS NULL;`
 
 type Scope struct{ Ledger, Operator, Agent string }
