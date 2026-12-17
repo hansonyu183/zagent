@@ -6,6 +6,10 @@
 go run ./cmd/zagent-scheduler /usr/local/bin/task-client
 ```
 
+Freehand 镜像上的任务客户端须从仓库根目录启动宿主调度器，沿用[安装时](freehand-install.md)的 ZAGENT_SOCKET、ZAGENT_IMAGE 和 ZAGENT_FREEHAND_GATEWAY。宿主按容器标签选择准入路径，唤醒前核对当前配置回执和安装记录，将命令绑定到本次容器启动。每次 claim 在领取事务内复核配置、安装和启动时间。配置待发布时不新启客户端，已连接的客户端领取返回 409，原轮次仍可按权限报告进度和结果。
+
+换版沿用停机更新流程。新启动后按下文 checking 规则恢复。这里只约束调度器发起的 Freehand 客户端，不覆盖宿主控制命令、其他渠道或派生进程，仍须满足[在线排空条件](runtime-drain.md)。
+
 在受信宿主另开终端，使用同一数据库。控制命令仅供运维和已鉴权的平台适配器使用，不能暴露给渠道或沙箱。
 
 ```sh
@@ -87,3 +91,7 @@ ZAGENT_IMAGE=za47:alpine python3 -B tests/scheduler/acceptance.py
 2026-12-17，macOS arm64、Go 1.26.6、PostgreSQL 18.4、Colima Linux arm64、Docker Engine 29.5.2、Alpine 3.22.2。数据库测试验证自然语言、指定时间、事件、条件、四档顺序、同级 FIFO、待批释放、旧回复拒绝、单名额排队、双名额下八个请求争抢一个余位、两个 Agent 争抢单机最后一个名额、取消、撤权、网络重试上限、模型延迟与未知结果。重试测试前移可执行时间，不用长时间等待。
 
 真实调度进程启动隔离容器，合成客户端就绪前 SQL 为 queued。首批登记提交并写入合成账本后丢失回执，强停进程和容器。漏三批后重启，独立 SQL 回读原批 ID 1、尝试 2、证据 ledger-1，补批 ID 2–4 各尝试一次。Docker 独立读取持久账本，四笔各一次。未接真实模型、渠道、跨人审批、OIT 或外部业务系统，不计入跨线业务验收。
+
+## Freehand 换版与任务恢复复验
+
+按[首次安装](freehand-install.md)准备隔离镜像、独立 Docker 和空的 za-data-bot 配额卷，在仓库根目录运行 `python3 -B -m tests.runtime.task_update`。用合成客户端核对待发布时拒领、停机后不被待发布任务唤醒、换版后延迟的旧命令退出 75。原租约内重启后核对首批沿用原 ID 和提交引用，第 2 轮查证，第二批首次执行，持久账本各一条。

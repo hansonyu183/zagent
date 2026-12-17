@@ -38,15 +38,28 @@ func newManager(socket, image string) *manager {
 
 // OwnedID resolves a managed sandbox without using its mutable name for execution.
 func OwnedID(ctx context.Context, socket, agent string) (string, int) {
+	id, _, code := OwnedRuntime(ctx, socket, agent)
+	return id, code
+}
+
+// OwnedRuntime selects the client admission path from the managed image.
+func OwnedRuntime(ctx context.Context, socket, agent string) (string, string, int) {
 	c, code := owned(ctx, socket, agent)
-	return c.ID, code
+	return c.ID, imageFramework(c.Config.Labels), code
 }
 
 // StartedAt identifies the running generation of an already attached container.
 // A missing or changed owner, ID or invalid timestamp is not lifecycle evidence.
 func StartedAt(ctx context.Context, socket, agent, id string) time.Time {
 	c, code := owned(ctx, socket, agent)
-	if code != 200 || c.ID != id || c.State.Status != "running" {
+	if code != 200 || c.ID != id {
+		return time.Time{}
+	}
+	return runningSince(c)
+}
+
+func runningSince(c container) time.Time {
+	if c.State.Status != "running" {
 		return time.Time{}
 	}
 	started, _ := time.Parse(time.RFC3339Nano, c.State.StartedAt)
