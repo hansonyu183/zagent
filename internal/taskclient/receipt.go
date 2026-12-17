@@ -89,6 +89,9 @@ func (c Client) Run(ctx context.Context, agent string, batch int64, attempt int)
 		if _, err = self(ctx); err != nil {
 			return "", err
 		}
+		if err = c.Directory.CheckAttempt(ctx, key); err != nil {
+			return "", err
+		}
 		text, err := c.read(ctx, agent, owner, target.Number)
 		if err != nil {
 			return "", err
