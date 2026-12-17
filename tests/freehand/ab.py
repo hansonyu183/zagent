@@ -15,8 +15,8 @@ from tests.freehand.linked import sql
 def verify(stack):
     src = source()
     subprocess.run(
-        ["go", "test", "-count=1", "-run", "^TestABVector$", "./adapters/freehand/firstsend"],
-        env={**os.environ, "ZA40_AB_VECTORS": str(src / "internal/firstsend/testdata")},
+        ["go", "test", "-count=1", "-run", "^TestReferenceVectors$", "./adapters/freehand/firstsend"],
+        env={**os.environ, "ZA40_VECTORS": str(src / "internal/firstsend/testdata")},
         check=True,
     )
     root, env, box = fixture(stack)

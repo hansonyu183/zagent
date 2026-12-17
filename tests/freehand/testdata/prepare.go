@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/hansonyu183/oit-go/internal/firstsend"
 	"github.com/hansonyu183/oit-go/internal/identity"
 	"github.com/hansonyu183/oit-go/internal/infra/postgres"
+	"github.com/hansonyu183/oit-go/internal/script/ds"
 	"github.com/hansonyu183/oit-go/internal/store"
 	"github.com/hansonyu183/oit-go/internal/usecase"
 )
@@ -35,18 +38,15 @@ func TestPrepareSigned(t *testing.T) {
 	var ref firstsend.Context
 	if name := os.Getenv("ZA40_WEST"); name != "" {
 		ledger = "west"
-		src, err := postgres.Open("isolated", "dbname="+name)
-		check(err)
-		defer src.Close()
-		l := store.New(src, "west", postgres.DollarParameters, "")
-		cfg, err := configuration.New(t.Context(), "west", l)
-		check(err)
-		l.UseConfiguration(cfg)
+		l := testStore(t, name, "west")
 		h.purchases = map[identity.LedgerID]*usecase.Service{"west": usecase.New("west", l)}
 		ref.Selection = &firstsend.Selection{
 			{Document: firstsend.Document{Ledger: ledger, Type: "AB", Number: "AB-2"}, ID: "4"},
 			{Document: firstsend.Document{Ledger: ledger, Type: "AB", Number: "AB-1"}, ID: "1"},
 		}
+	} else if os.Getenv("ZA40_PAYABLE") == "1" {
+		payableAPI(t, &h)
+		ref.Filters = &firstsend.PayableFilters{Ledger: ledger, Report: ds.PayableID, Supplier: "S1", DueThrough: "2026-01-31"}
 	}
 	session, err := h.sessions.issue(identity.Actor{Ledger: identity.LedgerID(ledger), Operator: "worker"})
 	check(err)
@@ -81,4 +81,52 @@ func TestPrepareSigned(t *testing.T) {
 	})
 	check(err)
 	check(os.WriteFile(os.Getenv("ZA40_PREPARED"), data, 0600))
+}
+
+func testStore(t *testing.T, name string, ledger identity.LedgerID) *store.Store {
+	t.Helper()
+	src, err := postgres.Open("isolated", "dbname="+name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { src.Close() })
+	l := store.New(src, ledger, postgres.DollarParameters, "")
+	cfg, err := configuration.New(t.Context(), ledger, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.UseConfiguration(cfg)
+	return l
+}
+
+func payableAPI(t *testing.T, h *api) {
+	l := testStore(t, "ledger", "trial")
+	catalog, err := l.Catalog(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.routing = map[identity.LedgerID]Routing{"trial": {Catalog: catalog}}
+	h.browserDirectories = map[identity.LedgerID]BrowserDirectoryStore{"trial": l}
+	h.reports = map[identity.LedgerID]*usecase.DSService{"trial": usecase.NewDS("trial", l, true)}
+	h.partyLedgers = map[identity.LedgerID]*usecase.PartyService{"trial": usecase.NewParty("trial", l, nil, nil)}
+}
+
+// Test-only process boundary. The real fixed-report guard runs without a row reader.
+func TestPayableAccess(t *testing.T) {
+	var h api
+	payableAPI(t, &h)
+	actor := identity.Actor{Ledger: identity.LedgerID(os.Getenv("ZA40_LEDGER")), Operator: identity.OperatorID(os.Getenv("ZA40_OPERATOR"))}
+	source := h.payableStore(actor.Ledger)
+	if source == nil {
+		t.Fatal("report unavailable")
+	}
+	err := source.ViewFixedReport(t.Context(), actor, ds.PayableID, false, nil)
+	switch {
+	case err == nil:
+		fmt.Println("allowed")
+	case errors.Is(err, usecase.ErrForbidden):
+		fmt.Println("forbidden")
+	default:
+		t.Fatal(err)
+	}
 }
