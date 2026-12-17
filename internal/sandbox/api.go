@@ -10,7 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const owner = "com.zagent.agent"
@@ -22,6 +25,7 @@ func ValidAgentID(id string) bool { return agentID.MatchString(id) }
 type manager struct {
 	client http.Client
 	image  string
+	db     *pgxpool.Pool
 }
 
 func newManager(socket, image string) *manager {
@@ -49,18 +53,27 @@ func (m *manager) inspect(ctx context.Context, id string) (container, int) {
 	if code == 200 && c.Config.Labels[owner] != id {
 		return container{}, 409
 	}
+	c.HostConfig.DiskMiB, _ = strconv.ParseInt(c.Config.Labels[diskLabel], 10, 64)
 	return c, code
 }
 
 func New(socket, image string, isAdmin func(*http.Request) bool) http.Handler {
-	m := newManager(socket, image)
+	return newManager(socket, image).routes(isAdmin)
+}
+
+func (m *manager) routes(isAdmin func(*http.Request) bool) http.Handler {
 	mux := http.NewServeMux()
 	const base = "/sandboxes/{agent}"
 	mux.HandleFunc("GET "+base, m.operation("status"))
 	mux.HandleFunc("POST "+base, m.operation("create"))
 	mux.HandleFunc("PUT "+base, m.operation("update"))
 	mux.HandleFunc("GET "+base+"/logs", m.operation("logs"))
-	for _, action := range []string{"start", "stop", "restart"} {
+	mux.HandleFunc("POST "+base+"/clone/{target}", m.operation("clone"))
+	if m.db != nil {
+		mux.HandleFunc("GET "+base+"/policy", m.operation("policy"))
+		mux.HandleFunc("PUT "+base+"/policy", m.operation("policy"))
+	}
+	for _, action := range []string{"start", "stop", "restart", "rebuild", "wake"} {
 		mux.HandleFunc("POST "+base+"/"+action, m.operation(action))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +88,7 @@ func New(socket, image string, isAdmin func(*http.Request) bool) http.Handler {
 
 type container struct {
 	ID         string
+	Mounts     []struct{ Name, Destination, Type string }
 	HostConfig resources
 	Config     struct{ Labels map[string]string }
 	State      struct {
@@ -90,6 +104,7 @@ type resources struct {
 	NanoCPUs   int64
 	Memory     int64
 	MemorySwap int64
+	DiskMiB    int64 `json:"-"`
 }
 
 func (m *manager) operation(action string) http.HandlerFunc {
@@ -100,9 +115,10 @@ func (m *manager) operation(action string) http.HandlerFunc {
 			return
 		}
 		ctx := r.Context()
-		var body any
+		var limits resources
 		if action == "create" || action == "update" {
-			limits, ok := configuration(w, r)
+			var ok bool
+			limits, ok = configuration(w, r)
 			if !ok {
 				return
 			}
@@ -114,14 +130,34 @@ func (m *manager) operation(action string) http.HandlerFunc {
 				w.WriteHeader(code)
 				return
 			}
-			body = limits
+			if limits.DiskMiB != 0 {
+				w.WriteHeader(400)
+				return
+			}
+		}
+		if m.db != nil && (action == "start" || action == "stop" || action == "restart" || action == "wake" || action == "policy" || action == "rebuild") {
+			m.scheduled(w, r, id, action)
+			return
 		}
 		c, code := m.inspect(ctx, id)
 		if code != 200 {
 			w.WriteHeader(code)
 			return
 		}
+
 		switch action {
+		case "clone":
+			target := r.PathValue("target")
+			if !ValidAgentID(target) || target == id {
+				w.WriteHeader(400)
+				return
+			}
+			code = m.create(ctx, target, c.HostConfig)
+			if code == 200 {
+				code = 201
+			}
+			w.WriteHeader(code)
+			return
 		case "logs":
 			m.logs(w, ctx, c)
 			return
@@ -129,12 +165,28 @@ func (m *manager) operation(action string) http.HandlerFunc {
 			m.status(w, ctx, c)
 			return
 		}
-		code = m.engine(ctx, "POST", "containers/"+c.ID+"/"+action, body, nil)
-		if code == 200 {
-			code = 204
-		}
-		w.WriteHeader(code)
+		w.WriteHeader(m.change(ctx, id, c, action, limits))
 	}
+}
+
+func (m *manager) change(ctx context.Context, id string, c container, action string, limits resources) int {
+	var body any
+	switch action {
+	case "rebuild":
+		return m.rebuild(ctx, id, c)
+	case "wake":
+		if c.State.Status == "running" {
+			return 204
+		}
+		action = "start"
+	case "update":
+		body = limits
+	}
+	code := m.engine(ctx, "POST", "containers/"+c.ID+"/"+action, body, nil)
+	if code == 200 {
+		code = 204
+	}
+	return code
 }
 
 func configuration(w http.ResponseWriter, r *http.Request) (resources, bool) {
@@ -142,30 +194,15 @@ func configuration(w http.ResponseWriter, r *http.Request) (resources, bool) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	err := dec.Decode(&config)
 	cpus, memory := config["cpus"], config["memoryMiB"]
-	if err != nil || dec.Decode(new(any)) != io.EOF || len(config) != 2 ||
+	disk, present := config["diskMiB"]
+	delete(config, "diskMiB")
+	if err != nil || dec.Decode(new(any)) != io.EOF || len(config) != 2 || (present && disk < 16) ||
 		cpus < 1 || cpus > 128 || memory < 16 || memory > 1048576 {
 		w.WriteHeader(400)
 		return resources{}, false
 	}
 
-	return resources{cpus * 1e9, memory << 20, memory << 20}, true
-}
-
-func (m *manager) create(ctx context.Context, id string, limits resources) int {
-	return m.engine(ctx, "POST", "containers/create?name=zagent-"+id, map[string]any{
-		"Image": m.image, "WorkingDir": "/workspace", "Labels": map[string]string{owner: id},
-		"Volumes": map[string]struct{}{"/workspace": {}},
-		"HostConfig": struct {
-			resources
-			NetworkMode          string
-			CapDrop, SecurityOpt []string
-			Init                 bool
-			PidsLimit            int
-		}{
-			resources: limits, NetworkMode: "none", CapDrop: []string{"ALL"},
-			SecurityOpt: []string{"no-new-privileges"}, Init: true, PidsLimit: 256,
-		},
-	}, nil)
+	return resources{cpus * 1e9, memory << 20, memory << 20, disk}, true
 }
 
 func (c container) outcome() map[string]any {
@@ -190,6 +227,9 @@ func (m *manager) status(w http.ResponseWriter, ctx context.Context, c container
 	}
 	w.Header().Set("Content-Type", "application/json")
 	result := c.outcome()
+	if c.HostConfig.DiskMiB != 0 {
+		result["diskMiB"] = c.HostConfig.DiskMiB
+	}
 	result["id"], result["status"] = c.ID, c.State.Status
 	result["memoryMiB"], result["cpus"] = c.HostConfig.Memory>>20, c.HostConfig.NanoCPUs/1e9
 	result["cpuUsageNS"], result["memoryBytes"] = stats.CPUStats.CPUUsage.TotalUsage, stats.MemoryStats.Usage

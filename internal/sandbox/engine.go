@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 )
 
@@ -38,4 +39,30 @@ func (m *manager) engine(ctx context.Context, method, path string, in any, read 
 
 func decode(target any) func(*json.Decoder) error {
 	return func(d *json.Decoder) error { return d.Decode(target) }
+}
+
+// Peer also covers managed containers that a host operator attached to a bridge.
+func Peer(ctx context.Context, socket, ip string) (bool, error) {
+	m := newManager(socket, "")
+	defer m.client.CloseIdleConnections()
+	var list []struct {
+		Labels          map[string]string
+		NetworkSettings struct {
+			Networks map[string]struct{ IPAddress string }
+		}
+	}
+	if m.engine(ctx, "GET", "containers/json", nil, decode(&list)) != 200 {
+		return false, errors.New("container inventory unavailable")
+	}
+	for _, c := range list {
+		if c.Labels[owner] == "" {
+			continue
+		}
+		for _, network := range c.NetworkSettings.Networks {
+			if network.IPAddress == ip {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
