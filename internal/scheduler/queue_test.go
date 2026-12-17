@@ -175,6 +175,16 @@ func TestQueue(t *testing.T) {
 	run(Request{Action: "plan", Plan: "retry", Task: "retry", Resource: "operation:files:call"})
 	tick()
 	sql(`UPDATE gov_templates SET rules=rules-'tool:files'`)
+	var deniedID int64
+	if err := db.QueryRow(ctx, "SELECT id FROM scheduler_batches WHERE plan='retry'").Scan(&deniedID); err != nil {
+		t.Fatal(err)
+	}
+	if run(Request{Action: "status", ID: deniedID}).(Batch).Blocked != "permission_denied" {
+		t.Fatal("missing denial")
+	}
+	if run(Request{Action: "tick"}) != nil {
+		t.Fatal("revoked wake")
+	}
 	none()
 	sql(`UPDATE gov_templates SET rules=rules||'{"tool:files":"allow"}'`)
 	for i := 0; i < 4; i++ {
@@ -215,5 +225,46 @@ func TestQueue(t *testing.T) {
 	run(Request{Action: "cancel", ID: b.ID})
 	if _, err := s.run(ctx, "a", false, Request{Action: "done", ID: b.ID, Attempt: b.Attempt}); !errors.Is(err, conflict) {
 		t.Fatal(err)
+	}
+
+	// Two different Agents compete for the last slot on one host.
+	sql(`INSERT INTO gov_agents(id,department,enabled) VALUES('b','sales',true);
+ INSERT INTO gov_assignments VALUES ('agent:b','work');`)
+	run(Request{Action: "configure", Capacity: 1})
+	for _, agent := range []string{"a", "b"} {
+		for _, q := range []Request{{Action: "plan", Plan: "last", Task: "last"}, {Action: "tick"}} {
+			if _, err := s.run(ctx, agent, true, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	winners := make(chan string, 2)
+	for _, agent := range []string{"a", "b"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v, e := s.run(ctx, agent, false, Request{Action: "claim"})
+			if e != nil {
+				t.Error(e)
+			}
+			if v != nil {
+				winners <- agent
+			}
+		}()
+	}
+	wg.Wait()
+	if len(winners) != 1 {
+		t.Fatal(len(winners))
+	}
+	winner := <-winners
+	otherAgent := map[string]string{"a": "b", "b": "a"}[winner]
+	if v, err := s.run(ctx, otherAgent, true, Request{Action: "tick"}); err != nil || v != nil {
+		t.Fatal(v, err)
+	}
+	if _, err := s.run(ctx, winner, true, Request{Action: "cancel", Plan: "last"}); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.run(ctx, otherAgent, false, Request{Action: "claim"}); err != nil || v == nil {
+		t.Fatal(v, err)
 	}
 }

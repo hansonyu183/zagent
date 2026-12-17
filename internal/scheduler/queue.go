@@ -29,13 +29,13 @@ type Request struct {
 	ID                                                        int64
 	Attempt                                                   int
 	Progress, Reference, Evidence                             string
-	Slots, Lease, NetworkDelay, ModelDelay                    int
+	Capacity, Slots, Lease, NetworkDelay, ModelDelay          int
 	NetworkLimit, ModelLimit                                  *int
 }
 
 type Batch struct {
 	ID                            int64
-	Plan, Task, State             string
+	Plan, Task, State, Blocked    string
 	Scheduled                     time.Time
 	Attempt                       int
 	Progress, Reference, Evidence string
@@ -64,7 +64,7 @@ func allowed(ctx context.Context, tx pgx.Tx, agent, resource string) error {
 type Queue struct{ DB *pgxpool.Pool }
 
 // Every writer takes the same Agent row lock before checking capacity,
-// authorizations or attempt numbers. Different Agents progress independently.
+// authorizations or attempt numbers. The host slot lock serializes final admission across Agents.
 func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (result any, err error) {
 	if !sandbox.ValidAgentID(agent) {
 		return nil, invalid
@@ -88,8 +88,13 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 		}
 		switch q.Action {
 		case "configure":
-			if q.Slots < 0 || q.Lease < 0 || q.NetworkDelay < 0 || q.ModelDelay < 0 || q.NetworkLimit != nil && *q.NetworkLimit < 0 || q.ModelLimit != nil && *q.ModelLimit < 0 {
+			if q.Capacity < 0 || q.Slots < 0 || q.Lease < 0 || q.NetworkDelay < 0 || q.ModelDelay < 0 || q.NetworkLimit != nil && *q.NetworkLimit < 0 || q.ModelLimit != nil && *q.ModelLimit < 0 {
 				return invalid
+			}
+			if q.Capacity > 0 {
+				if _, err := tx.Exec(ctx, "UPDATE scheduler_host SET capacity=$1", q.Capacity); err != nil {
+					return err
+				}
 			}
 			_, err := tx.Exec(ctx, `UPDATE scheduler_agents SET slots=coalesce(nullif($2,0),slots),lease_seconds=coalesce(nullif($3,0),lease_seconds),
  network_limit=coalesce($4,network_limit),model_limit=coalesce($5,model_limit),
@@ -119,10 +124,23 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 			return cancel(ctx, tx, agent, q)
 		case "status":
 			var b Batch
-			err := tx.QueryRow(ctx, `SELECT id,plan,state,scheduled,attempt,progress,operation_ref,evidence
- FROM scheduler_batches WHERE agent=$1 AND id=$2`, agent, q.ID).Scan(&b.ID, &b.Plan, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
+			var resource string
+			err := tx.QueryRow(ctx, `SELECT b.id,b.plan,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence,p.resource
+ FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan) WHERE b.agent=$1 AND b.id=$2`, agent, q.ID).Scan(&b.ID, &b.Plan, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence, &resource)
+			if err != nil {
+				return err
+			}
+			switch b.State {
+			case "queued", "verify", "running", "checking":
+				if err := allowed(ctx, tx, agent, resource); err != nil {
+					if !errors.Is(err, governance.Forbidden) {
+						return err
+					}
+					b.Blocked = "permission_denied"
+				}
+			}
 			result = b
-			return err
+			return nil
 		case "tick", "claim":
 			var err error
 			result, err = next(ctx, tx, agent, l, q.Action == "claim")
@@ -141,18 +159,50 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, claim bool) (a
  WHERE agent=$1 AND state IN ('running','checking') AND expires<=clock_timestamp()`, agent); err != nil {
 		return nil, err
 	}
-	var active int
-	if err := tx.QueryRow(ctx, "SELECT count(*) FROM scheduler_batches WHERE agent=$1 AND state IN ('running','checking')", agent).Scan(&active); err != nil {
+	// Claimers observe the committed count after taking the host lock.
+	// A wake is advisory and never reserves an execution slot.
+	query := "SELECT capacity FROM scheduler_host"
+	if claim {
+		query += " FOR UPDATE"
+	}
+	var capacity, active, total int
+	if err := tx.QueryRow(ctx, query).Scan(&capacity); err != nil {
 		return nil, err
 	}
-	if claim && active >= l.slots {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE agent=$1),count(*) FROM scheduler_batches
+ WHERE state IN ('running','checking') AND expires>clock_timestamp()`, agent).Scan(&active, &total); err != nil {
+		return nil, err
+	}
+	free := active < l.slots && total < capacity
+	if !claim {
+		rows, err := tx.Query(ctx, `SELECT DISTINCT p.resource FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
+ WHERE b.agent=$1 AND (b.state IN ('running','checking')
+ OR ($2 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp()))`, agent, free)
+		if err != nil {
+			return nil, err
+		}
+		resources, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, err
+		}
+		for _, resource := range resources {
+			err := allowed(ctx, tx, agent, resource)
+			if !errors.Is(err, governance.Forbidden) {
+				return true, err
+			}
+		}
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT b.id,p.resource FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
- WHERE b.agent=$1 AND (
-  ($2 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp())
-  OR ($3 AND b.state IN ('running','checking')))
- ORDER BY (b.state='verify') DESC,p.priority,b.available,b.id`, agent, active < l.slots, !claim)
+	if !free {
+		return nil, nil
+	}
+	// Only the first eligible batch for a given permission can win.
+	rows, err := tx.Query(ctx, `SELECT id,resource FROM (
+ SELECT DISTINCT ON (p.resource) b.id,p.resource,b.state='verify' AS recovery,p.priority,b.available
+ FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
+ WHERE b.agent=$1 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp()
+ ORDER BY p.resource,recovery DESC,p.priority,b.available,b.id
+ ) AS candidates ORDER BY recovery DESC,priority,available,id`, agent)
 	if err != nil {
 		return nil, err
 	}
@@ -171,9 +221,6 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, claim bool) (a
 		}
 		if err != nil {
 			return nil, err
-		}
-		if !claim {
-			return true, nil
 		}
 		var b Batch
 		err = tx.QueryRow(ctx, `UPDATE scheduler_batches b SET state=CASE WHEN state='verify' THEN 'checking' ELSE 'running' END,attempt=attempt+1,
