@@ -10,25 +10,7 @@ import time
 from pathlib import Path
 
 
-def management(stack):
-    root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
-    subprocess.run(
-        ["go", "build", "-o", str(root) + "/", "./cmd/zagent", "./cmd/zagentctl", "./cmd/zagent-quota"],
-        check=True,
-    )
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-    env = {
-        "PATH": os.environ["PATH"],
-        "PGHOST": str(root),
-        "PGDATABASE": "postgres",
-        "PGUSER": "postgres",
-        "ZAGENT_PORT": str(port),
-        "ZAGENT_OPERATOR": "admin",
-        "ZAGENT_PASSWORD": secrets.token_hex(20),
-        "ZAGENT_VAULT_KEY": secrets.token_hex(32),
-    }
+def postgres(stack, root):
     cluster = root / "data"
     subprocess.run(
         ["initdb", "-D", cluster, "-U", "postgres", "--auth=trust", "--no-locale", "-E", "UTF8"],
@@ -38,6 +20,29 @@ def management(stack):
     ctl = ["pg_ctl", "-D", cluster, "-s", "-w"]
     subprocess.run([*ctl, "-l", root / "pg.log", "-o", f"-k {root} -h ''", "start"], check=True)
     stack.callback(subprocess.run, [*ctl, "stop"], check=True)
+
+
+def management(stack, *, directory="/tmp", **options):
+    root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=directory))).resolve()
+    subprocess.run(
+        ["go", "build", "-o", str(root) + "/", "./cmd/zagent", "./cmd/zagentctl", "./cmd/zagent-quota"],
+        check=True,
+    )
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    env = {
+        **options,
+        "PATH": os.environ["PATH"],
+        "PGHOST": str(root),
+        "PGDATABASE": "postgres",
+        "PGUSER": "postgres",
+        "ZAGENT_PORT": str(port),
+        "ZAGENT_OPERATOR": "admin",
+        "ZAGENT_PASSWORD": secrets.token_hex(20),
+        "ZAGENT_VAULT_KEY": secrets.token_hex(32),
+    }
+    postgres(stack, root)
     service = stack.enter_context(subprocess.Popen([root / "zagent"], env=env))
     stack.callback(service.terminate)
     for _ in range(100):
@@ -52,7 +57,20 @@ def management(stack):
 
 def setup(stack, model, provider):
     root, env = management(stack)
+    govern = governance(root, env)
+    request, settle = controls(root, env, "lab")
 
+    govern("create", kind="user", id="owner")
+    govern("create", kind="dedicated", id="lab", owner="owner", department="test")
+    govern("activate", agent="lab", enabled=True)
+    secret = secrets.token_hex(16)
+    govern("key", id="local", account="test", provider=provider, secret=secret)
+    govern("model", agent="lab", model=model, key="local", rate=2)
+
+    return govern, request, settle, secret
+
+
+def governance(root, env):
     def govern(action, **params):
         output = subprocess.check_output(
             [root / "zagentctl", "govern", action],
@@ -62,13 +80,10 @@ def setup(stack, model, provider):
         )
         return json.loads(output)["data"]
 
-    govern("create", kind="user", id="owner")
-    govern("create", kind="dedicated", id="lab", owner="owner", department="test")
-    govern("activate", agent="lab", enabled=True)
-    secret = secrets.token_hex(16)
-    govern("key", id="local", account="test", provider=provider, secret=secret)
-    govern("model", agent="lab", model=model, key="local", rate=2)
+    return govern
 
+
+def controls(root, env, agent):
     def request():
         read, write = os.pipe()
         with os.fdopen(read, "rb") as incoming:
@@ -77,7 +92,7 @@ def setup(stack, model, provider):
                     ["sh", "-c", f'exec "$1" reserve 3>&{write}', "sh", root / "zagent-quota"],
                     pass_fds=(write,),
                     env=env,
-                    input=b'{"agent":"lab","tokens":4096}',
+                    input=json.dumps({"agent": agent, "tokens": 4096}).encode(),
                     capture_output=True,
                     check=False,
                 )
@@ -92,7 +107,7 @@ def setup(stack, model, provider):
             check=True,
         )
 
-    return govern, request, settle, secret
+    return request, settle
 
 
 def reserve(stack, model):

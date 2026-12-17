@@ -1,137 +1,161 @@
 package oit
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/hansonyu183/zagent/tests/oit"
 )
 
-func TestPayableScope(t *testing.T) {
+func TestOnlinePayables(t *testing.T) {
+	if os.Getenv("ZA43_PAYABLES") != "1" {
+		t.Skip("run tests/oit/identity.sh payables")
+	}
 	ctx := context.Background()
-	s, err := NewToolService(ctx, database(t, ""), server, make([]byte, 32), callerKey)
+	db := toolDB(t)
+	s, err := New(ctx, db, oittest.Server, nil, nil)
 	must(t, err)
-	enroll := func(agent, op string, k Kind) Proof {
-		b := Binding{agent, Identity{"east", op}}
-		c := loginAs(t, "east", op)
-		must(t, s.Reserve(ctx, b, k, true))
-		must(t, s.Connect(ctx, b, c.token))
-		return Proof{b, c.token}
+	b := Binding{"buyer", Identity{"east", "worker"}}
+	must(t, s.Reserve(ctx, b, User, true))
+	login := oittest.BrowserLogin(t, browserModel(t), b.Ledger, b.Operator)
+	d := login["data"].(map[string]any)
+	must(t, s.Connect(ctx, b, d["token"].(string)))
+	if d["routes"].(map[string]any)["report:ds_012"] != "rep_ds/ds_ds_012" {
+		t.Fatal("report not assembled")
 	}
-	monitor := enroll("watcher", "watch", Dedicated)
-	recipient := enroll("clerk", "finance", User)
-	check := func(m, r Proof, want error) {
-		t.Helper()
-		rows, err := s.PayableDetails(ctx, m, r, "20261217")
-		if !errors.Is(err, want) {
-			t.Fatalf("got %v want %v", err, want)
-		}
-		if want != nil {
-			if len(rows) != 0 {
-				t.Fatal("leaked rows")
-			}
-			return
-		}
-		if len(rows) != 1 || rows[0] != (Payable{26, "20261216", "37.25"}) {
-			t.Fatal("incorrect overdue intersection")
-		}
+	socket := os.Getenv("ZA39_BIN") + "/pay.sock"
+	t.Setenv(PayablesSocket, socket)
+	cmd, _ := toolCommand(t, db, nil, "-payables", b.Agent, b.Ledger, b.Operator)
+	cmd.Env = toolEnv() // No offline issuer or decryption keys.
+	catalogCmd := exec.Command(cmd.Path, "-login-catalog", b.Agent, b.Ledger, "rep_ds")
+	catalogCmd.Env = toolEnv()
+	catalog := toolStream[toolReply](t, catalogCmd)
+	csrf := d["csrfToken"]
+	delete(d, "csrfToken")
+	if r := catalog(login); r.State != "denied" || len(r.Tools) > 0 {
+		t.Fatal("no CSRF")
 	}
-	check(monitor, recipient, nil)
-	check(recipient, monitor, ErrDenied)
-	fake := monitor
-	fake.Token = recipient.Token
-	check(fake, recipient, ErrDenied)
-	db := database(t, "_east")
-	var amount string
-	must(t, db.QueryRow(ctx, "SELECT (amount-finish_amount)::text FROM isolated.ebm_bill WHERE bill_id=26").Scan(&amount))
-	var page struct {
-		Items []struct {
-			BillID  int64
-			Balance string
-		}
+	d["csrfToken"] = csrf
+	if r := catalog(login); r.State != "ok" || len(r.Tools) != 1 || r.Tools[0] != "rep_ds.ds_012.query" {
+		t.Fatal("online login catalog")
 	}
-	c := loginAs(t, "east", "finance")
-	c.call("ebm/ebm_rep.pay/C/open?afterId=25", &bytes.Buffer{}, &page)
-	if len(page.Items) != 4 || page.Items[0].BillID != 26 || page.Items[0].Balance != amount || amount != "37.25" {
-		t.Fatal("API and SQL differ")
+	request := toolStream[struct {
+		State  string
+		Tools  []string
+		Result *PayableResult
+	}](t, cmd)
+	if r := request(login); r.State != "ok" || len(r.Tools) != 1 || r.Tools[0] != "rep_ds.ds_012.query" {
+		t.Fatalf("payables not available: %s", r.State)
 	}
-	for _, role := range []string{"finance", "monitor"} {
-		set := func(actions string) {
-			_, err := db.Exec(ctx, "UPDATE isolated.mup_role_priv SET actions=$1 WHERE role_id=$2", actions, role)
-			must(t, err)
-		}
-		set("")
-		check(monitor, recipient, ErrDenied)
-		set("A")
+	must(t, CheckPayables(ctx, b))
+	other := b
+	other.Operator = "manager"
+	if CheckPayables(ctx, other) == nil {
+		t.Fatal("another operator allowed")
 	}
-	c = loginAs(t, "east", "watch")
-	must(t, s.Authorize(ctx, monitor.Binding, c.token, c.csrf))
-	_, token, err := s.access(ctx, Request{Agent: monitor.Agent}, monitor.Ledger, false)
+	// The real handler must reject even an authenticated caller without CSRF.
+	req, err := http.NewRequest("POST", oittest.Server+"/api/v1/rep_ds/ds_ds_012/query", strings.NewReader("{}"))
 	must(t, err)
-	if !errors.Is(s.get(ctx, "east", token, "ebm/ebm_rep.pay/C/open", &page), ErrDenied) {
-		t.Fatal("AB token used for payables")
-	}
-	tx, err := s.db.Begin(ctx)
-	must(t, err)
-	defer tx.Rollback(ctx)
-	must(t, DisableIn(ctx, tx, monitor.Binding))
-	must(t, tx.Commit(ctx))
-	check(monitor, recipient, ErrDenied)
-	status := func(want string) {
-		state, err := s.GrantStatus(ctx, monitor.Binding)
-		must(t, err)
-		if state != want {
-			t.Fatal("unexpected upstream state")
-		}
-	}
-	bad, err := NewToolService(ctx, s.db, server, make([]byte, 32), strings.Repeat("ab", 32))
-	must(t, err)
-	if !errors.Is(bad.RevokeDisabled(ctx, "east"), ErrOffline) {
-		t.Fatal("untrusted revocation accepted")
-	}
-	status("active")
-	must(t, s.RevokeDisabled(ctx, "east"))
-	status("revoked")
-}
-
-// Recheck #19 against the actual administrator directory. A change in
-// published columns requires a new source review, not automatic activation.
-func TestDirectoryFields(t *testing.T) {
-	db := database(t, "_east")
-	c := loginAs(t, "east", "directory")
-	req, err := http.NewRequest(http.MethodGet, server+"/api/v1/mup/mup_user/users", nil)
-	must(t, err)
-	req.Header.Set("X-OIT-Model-Version", "oit-application-model-27")
-	req.Header.Set("X-OIT-Ledger", c.ledger)
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Authorization", "Bearer "+d["token"].(string))
+	req.Header.Set("X-OIT-Model-Version", login["model"].(string))
+	req.Header.Set("X-OIT-Ledger", b.Ledger)
+	req.Header.Set("Content-Type", "application/json")
 	res, err := http.DefaultClient.Do(req)
 	must(t, err)
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		t.Fatalf("directory status %d", res.StatusCode)
+	res.Body.Close()
+	if res.StatusCode != 403 {
+		t.Fatalf("missing CSRF: HTTP %d", res.StatusCode)
 	}
-	var reply struct {
-		Data struct{ Rows []map[string]*string }
-	}
-	must(t, json.NewDecoder(res.Body).Decode(&reply))
-	var employee, unit string
-	must(t, db.QueryRow(context.Background(), "SELECT emp_id,unit_id FROM isolated.mup_user WHERE user_id='finance'").Scan(&employee, &unit))
-	for _, r := range reply.Data.Rows {
-		if id := r["user_id"]; id != nil && *id == "finance" {
-			if r["emp_id"] == nil || *r["emp_id"] != employee || r["unit_id"] == nil || *r["unit_id"] != unit {
-				t.Fatal("unexpected directory mapping")
-			}
-			fields := slices.Sorted(maps.Keys(r))
-			if strings.Join(fields, ",") != "ask_chg_pwd,can_chg_pwd,emp_id,frame_can_choose,frame_id,is_admin,note_info,state,unit_id,user_id,user_name" {
-				t.Fatalf("review directory fields: %v", fields)
-			}
-			return
+	args := PayableFilters{Supplier: "S1", DueThrough: "2026-01-31"}
+	query := func(supplier string) any {
+		return map[string]any{
+			"filters":   map[string]string{"ledger": "east", "report": "ds_012", "supplier": "S1", "due_through": "2026-01-31"},
+			"arguments": PayableFilters{Supplier: supplier, DueThrough: args.DueThrough},
 		}
 	}
-	t.Fatal("missing operator")
+	if r := request(query("S2")); r.State != "invalid" || r.Result != nil {
+		t.Fatal("substituted supplier accepted")
+	}
+	east := database(t, "_east")
+	var bill, due, balance string
+	must(t, east.QueryRow(ctx, `SELECT b.bill_id::text,to_char(to_date(voucher_date,'YYYYMMDD')+owe_time_limit,'YYYYMMDD'),
+ ((amount-finish_amount)/100)::numeric(15,4)::text FROM isolated.ebm_bill b JOIN isolated.sup s ON s.sup_id=b.eba_id
+ WHERE b.eba_id=$1 AND b.state='A' AND b.bill_type='C' AND s.service_id='01' AND voucher_date>='20251001'
+ AND to_date(voucher_date,'YYYYMMDD')+owe_time_limit <= $2::text::date`, args.Supplier, args.DueThrough).Scan(&bill, &due, &balance))
+	r := request(query(args.Supplier))
+	if r.State != "ok" || r.Result == nil || len(r.Result.Rows) != 1 || r.Result.Totals["balance"] != balance || balance != "10.0000" {
+		t.Fatalf("query %s did not match independent SQL", r.State)
+	}
+	row := r.Result.Rows[0]
+	if row["billId"] != bill || row["dueDate"] != due || row["supplierId"] != args.Supplier || row["balance"] != balance {
+		t.Fatal("wrong payable row")
+	}
+	var duringPage func()
+	if os.Getenv("ZA43_FREEHAND") != "" {
+		login["context"] = query("S1")
+		// Narrow the platform policy after the real handler produced page two.
+		target, err := url.Parse(oittest.Server)
+		must(t, err)
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		var narrowed atomic.Bool
+		proxy.ModifyResponse = func(res *http.Response) error {
+			if res.Request.URL.Path == "/api/v1/rep_ds/ds_ds_012/results" && res.StatusCode == 200 {
+				tag, err := db.Exec(ctx, `UPDATE gov_templates SET rules='{"tool:oit":"deny"}' WHERE name='reader'`)
+				if err != nil {
+					return err
+				}
+				narrowed.Store(tag.RowsAffected() == 1)
+			}
+			return nil
+		}
+		server := httptest.NewServer(proxy)
+		t.Cleanup(server.Close)
+		_, turn := agentLogin(t, cmd.Path, b, login, "OIT_URL="+server.URL)
+		duringPage = func() {
+			turn("rep_ds", "rep_ds.ds_012.query", map[string]string{"supplier": "S1", "due_through": args.DueThrough}, 403)
+			if !narrowed.Load() {
+				t.Fatal("second page not intercepted")
+			}
+		}
+		const tool = "rep_ds.ds_012.query"
+		if !slices.Equal(turn("rep_ds", "", nil, 200).Tools, []string{tool}) {
+			t.Fatal("report catalog")
+		}
+		var result PayableResult
+		must(t, json.Unmarshal(turn("rep_ds", tool, map[string]string{"supplier": "S1", "due_through": args.DueThrough}, 200).Result, &result))
+		if !reflect.DeepEqual(&result, r.Result) {
+			t.Fatal("report mismatch")
+		}
+		turn("rep_ds", tool, map[string]string{"supplier": "S2", "due_through": args.DueThrough}, 400)
+	}
+	_, err = east.Exec(ctx, `INSERT INTO isolated.ebm_bill (bill_id,bill_type,eba_id,state,voucher_date,amount,finish_amount)
+ SELECT n,'C','S1','A','20260130',100,0 FROM generate_series(4,103) n`)
+	must(t, err)
+	r = request(query(args.Supplier))
+	if r.State != "ok" || r.Result == nil || len(r.Result.Rows) != 101 || r.Result.Totals["balance"] != "110.0000" || r.Result.Rows[100]["billId"] != "103" {
+		t.Fatalf("incomplete pagination: %s", r.State)
+	}
+	if duringPage != nil {
+		duringPage()
+		return
+	}
+	_, err = east.Exec(ctx, `DELETE FROM isolated.mup_role_priv WHERE priv_obj_id='ebm_rep.pay'`)
+	must(t, err)
+	if CheckPayables(ctx, b) == nil {
+		t.Fatal("non-export check accepted after revocation")
+	}
+	if r := request(query(args.Supplier)); r.State != "denied" || r.Result != nil {
+		t.Fatalf("query after revocation: %s", r.State)
+	}
 }

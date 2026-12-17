@@ -4,14 +4,16 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path("/workspace")
-FRAMEWORK = Path("/opt/runtime/framework").read_text().strip()
 
 
 def emit(kind, **data):
@@ -44,7 +46,7 @@ class Peer:
                 return event["result"]
 
 
-def codex(peer, config, instructions, sid):
+def codex(peer, config, instructions, sid, load):
     peer.rpc("initialize", clientInfo={"name": "zagent", "version": "1"})
     peer.send(method="initialized")
     options = {
@@ -58,8 +60,14 @@ def codex(peer, config, instructions, sid):
     if sid:
         data = peer.rpc("thread/resume", threadId=sid, **options)
     else:
-        data = peer.rpc("thread/start", **options)
-    if data["model"] != config["model"] or data["modelProvider"] != "assigned":
+        data = peer.rpc("thread/start", ephemeral=load, **options)
+    if (
+        data["model"] != options["model"]
+        or data["modelProvider"] != options["modelProvider"]
+        or data["approvalPolicy"] != options["approvalPolicy"]
+        or data["sandbox"]["type"] != "workspaceWrite"
+        or data["sandbox"]["networkAccess"] is not False
+    ):
         raise ValueError
     return data["thread"]["id"]
 
@@ -161,11 +169,20 @@ def progress(kind, sid):
     audit(kind, session=sid)
 
 
-def launch(config, instructions, sid):
-    digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+def snapshot_digest(config):
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
+def launch(config, instructions, sid, load, digest):
     home = ROOT / (".zagent-" + FRAMEWORK) / digest
     home.mkdir(parents=True, exist_ok=True)
     env = {"HOME": str(home), "PATH": "/opt/runtime/bin:/usr/local/bin:/usr/bin:/bin"}
+    if config["gateway"].startswith("https://"):
+        env["HTTPS_PROXY"] = "http://127.0.0.1:3128"
+        if FRAMEWORK == "pi":
+            env.update(NODE_USE_ENV_PROXY="1", NODE_USE_SYSTEM_CA="1")
+        else:
+            env["CODEX_CA_CERTIFICATE"] = "/etc/ssl/certs/ca-certificates.crt"
     if FRAMEWORK == "codex":
         env["CODEX_HOME"] = str(home)
         (home / "config.toml").write_text(f"""[model_providers.assigned]
@@ -210,7 +227,14 @@ shell_snapshot = false
         ]
         if sid:
             args += ["--session", sid]
-    return subprocess.Popen(
+    version = None
+    if load:
+        version = subprocess.check_output(
+            [FRAMEWORK, "--version"], env=env, text=True, stderr=subprocess.DEVNULL
+        ).strip().removeprefix("codex-cli ")
+        if not version:
+            raise ValueError
+    return version, subprocess.Popen(
         args,
         cwd=ROOT,
         env=env,
@@ -221,30 +245,79 @@ shell_snapshot = false
     )
 
 
-def run():
-    request = json.loads(sys.stdin.readline())
-    if request.keys() - {"session", "message"} or not request["message"].strip():
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
         raise ValueError
-    sid = request.get("session")
-    if "session" in request and str(uuid.UUID(sid)) != sid:
+    return obj
+
+
+def configuration(raw):
+    config = json.loads(raw, object_pairs_hook=unique_object)
+    layers = ("enterprise", "department", "agent")
+    if config.keys() != {*layers, "shell", "model", "gateway"}:
         raise ValueError
-    config = json.loads(Path("/etc/zagent-runtime.json").read_text())
-    if config["shell"] != "allow" or not config["model"].strip():
+    model = config["model"]
+    if config["shell"] != "allow" or not model.strip() or not model.isprintable():
         raise ValueError
-    instructions = "\n\n".join(config[k] for k in ("enterprise", "department", "agent"))
-    with launch(config, instructions, sid) as proc:
+    instructions = "\n\n".join(config[k] for k in layers)
+    if b"\0" in instructions.encode():
+        raise ValueError
+    gateway = config["gateway"]
+    if (
+        not re.fullmatch(r"https?://(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:.]+\])(?::[0-9]+)?(?:/v1)?/?", gateway)
+        or urlsplit(gateway).port == 0
+    ):
+        raise ValueError
+    return config, instructions
+
+
+def installed():
+    return configuration(Path("/etc/zagent-runtime.json").read_text())
+
+
+def probe():
+    if not shutil.which(FRAMEWORK):
+        raise ValueError
+    config, _ = installed()
+    print(snapshot_digest(config))
+
+
+def run(load):
+    sid = None
+    if not load:
+        request = json.loads(sys.stdin.readline())
+        if request.keys() - {"session", "message"} or not request["message"].strip():
+            raise ValueError
+        sid = request.get("session")
+        if "session" in request and str(uuid.UUID(sid)) != sid:
+            raise ValueError
+    config, instructions = installed()
+    digest = snapshot_digest(config)
+    version, proc = launch(config, instructions, sid, load, digest)
+    with proc:
         peer = Peer(proc)
         try:
             if FRAMEWORK == "codex":
-                actual = codex(peer, config, instructions, sid)
+                actual = codex(peer, config, instructions, sid, load)
                 turn = codex_turn
             else:
                 peer.send(type="get_state")
                 state = peer.read()["data"]
-                if state["model"]["id"] != config["model"] or state["model"]["provider"] != "assigned":
+                model = state["model"]
+                if (
+                    model["id"] != config["model"]
+                    or model["provider"] != "assigned"
+                    or model["api"] != "openai-completions"
+                    or model["baseUrl"] != config["gateway"]
+                ):
                     raise ValueError
                 actual = state["sessionId"]
                 turn = pi_turn
+            if load:
+                emit("configuration", framework=FRAMEWORK, frameworkVersion=version,
+                     model=config["model"], digest=digest, valid=True, loaded=True)
+                return 0
             if sid and actual != sid:
                 raise ValueError
             emit("session", session=actual, resumed=bool(sid), pid=os.getpid())
@@ -269,10 +342,35 @@ def run():
 
 if __name__ == "__main__":
     try:
-        with (ROOT / ".runtime.lock").open("a") as lock:
+        args = sys.argv[1:]
+        if args and args[0] == "--validate":
+            _, model, gateway = args
+            config, _ = configuration(sys.stdin.read())
+            if config["model"] != model or config["gateway"] != gateway or not gateway.startswith("https://"):
+                raise ValueError
+            emit("configuration", valid=True, loaded=False, digest=snapshot_digest(config))
+            sys.exit(0)
+        FRAMEWORK = Path("/opt/runtime/framework").read_text().strip()
+        if FRAMEWORK not in ("codex", "pi"):
+            raise ValueError
+        path = ROOT / ".runtime.lock"
+        if args == ["--probe"]:
+            if path.exists():
+                with path.open("rb") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    probe()
+            else:
+                probe()
+            sys.exit(0)
+        if args and args != ["--load"]:
+            raise ValueError
+        with path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            sys.exit(run())
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        audit("failed")
-        emit("failed")
+            sys.exit(run(bool(args)))
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        if sys.argv[1:]:
+            emit("configuration", valid=False, loaded=False)
+        else:
+            audit("failed")
+            emit("failed")
         sys.exit(1)

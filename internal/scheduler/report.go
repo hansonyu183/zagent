@@ -20,7 +20,7 @@ func report(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) e
 	if err != nil {
 		return err
 	}
-	if err = allowed(ctx, tx, agent, resource); err != nil {
+	if err = Allowed(ctx, tx, agent, resource); err != nil {
 		return err
 	}
 	if phase == "checking" {

@@ -44,7 +44,7 @@ type Directory struct {
 	read Source
 }
 
-const schema = `
+const Schema = `
 CREATE TABLE IF NOT EXISTS org_snapshots(
  ledger text PRIMARY KEY, checked_at timestamptz, problem text NOT NULL DEFAULT '',
  people jsonb NOT NULL DEFAULT '{}');
@@ -61,7 +61,7 @@ func New(ctx context.Context, db *pgxpool.Pool, ids *oit.Service, read Source) (
 	if read == nil {
 		return nil, oit.ErrUnavailable
 	}
-	if _, err := db.Exec(ctx, schema); err != nil {
+	if _, err := db.Exec(ctx, Schema); err != nil {
 		return nil, err
 	}
 	return &Directory{db, ids, read}, nil
@@ -197,30 +197,4 @@ func (d *Directory) Refresh(ctx context.Context, ledger string) error {
 		return err
 	}
 	return d.ids.RevokeDisabled(ctx, ledger)
-}
-
-// PrepareReminder checks platform availability on both sides of the OIT
-// calls. The trusted batch host still owns tool and channel approvals.
-func (d *Directory) PrepareReminder(ctx context.Context, monitor, recipient oit.Proof, day string) ([]oit.Payable, error) {
-	check := func() error {
-		var n int
-		if err := d.db.QueryRow(ctx, available+"SELECT count(*) FROM org_available WHERE id IN ($1,$2)", monitor.Agent, recipient.Agent).Scan(&n); err != nil {
-			return err
-		}
-		if n != 2 {
-			return oit.ErrDenied
-		}
-		return nil
-	}
-	if err := check(); err != nil {
-		return nil, err
-	}
-	rows, err := d.ids.PayableDetails(ctx, monitor, recipient, day)
-	if err != nil {
-		return nil, err
-	}
-	if err = check(); err != nil {
-		return nil, err
-	}
-	return rows, nil
 }

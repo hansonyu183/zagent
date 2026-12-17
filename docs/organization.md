@@ -24,12 +24,17 @@
 
 异常和人员变化保存在平台库 org_events。既有任务不能按旧业务权续办，也不能仅因关系变化而撤回。实际管理员通知、调岗后的权限和记忆复核、任务停止、归档交接、负责人重指及恢复尚未接线。
 
-PrepareReminder 在查询前后检查双方启用状态及交接记录。原负责人离职后仅重新启用独立 Agent 不能恢复本模块权限，仍须更换负责人。底层 [PayableDetails](../internal/oit/payables.go) 仅供受信工具侧独立验证。使用同账套专属操作员与指定用户各自的在线凭据，分别分页读取 GET /api/v1/ebm/ebm_rep.pay/C/open。验证口径为当前正余额、有效到期日早于账套业务日，返回两方均可见且编号、到期日、余额一致的记录。到期当天、日期缺失、已结和贷余不提醒。该口径只验证 C 类未结账单，不推算账期或替代正式报表。批次宿主另须核对平台工具和渠道权限，结果未授权投递，未开放模型或沙箱入口。
+## 业务 4 的在线准备边界
+
+受信宿主启动 `oit-tools -monitor-online agent ledger operator plan recipient recipient-operator`，以私有标准输入逐次提交 #47 领取的 Batch、账套当前业务日 Day（YYYYMMDD）及 Monitor、Recipient 两份浏览器登录信封（同 [OIT 登录目录](oit-identity.md)）。计划与双方主账套身份由宿主固定，不解析任务文本。每批按执行时现权查询，不重建历史余额。
+
+查询前后查验计划、定时批次、预定时间、领取次数、租约、平台工具权限和交接记录。负责人正式离职后仅重新启用独立 Agent 仍不可用。监控专属操作员与指定用户须分别通过登录目录、当前绑定、会话与 CSRF 检查。复用主线 ebm.pay.DX.bills 分页读取当前未结，仅双方可见且内容一致、有效到期日早于业务日的正余额触发候选。到期当天、日期缺失、已结、贷余和单方可见均不触发。普通在线工具仍限本人，不开放专属身份明细。
+
+仅在 #47 接受原批次 wait 后，私有输出返回 pending 或 no-match。两者均以相同的中性进度暂停，不保存提醒正文、不标记完成。拒绝或不可核时不交付、不代替调度端处理租约。pending 不能作为后续发送凭据。无离线应付与收件人范围核验、渠道授权和投递契约时，不唤醒沙箱、不发送、不开放明细。
 
 ## 隔离回归
 
-按[隔离环境要求](oit-identity.md)运行 `tests/oit/identity.sh`。定向可追加 `-run 'TestOrganization|TestDirectoryFields|TestPayableScope'`。macOS arm64、Go 1.26.6、PostgreSQL 18.4、oit-go d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20 干净构建。
+按[隔离环境要求](oit-identity.md)运行 `tests/oit/identity.sh monitor`，另用 `ZA48_REVOKE=monitor tests/oit/identity.sh monitor` 验证监控方撤权。macOS arm64、Go 1.26.6、PostgreSQL 18.4、oit-go 7c31386 干净构建。每轮新建隔离合成账套。
 
-- TestDirectoryFields 真实管理员 API 对照验收 SQL 的员工和组织单元字段。TestPayableScope 使用两名非管理员及部分重叠的数据范围，跨页只保留一笔合成明细，独立登录 API 和 SQL 回读均为 37.25。两侧分别撤权、身份互换、绑定停用和 AB 离线令牌越界均拒绝。提交停用后立即拒绝本地查询。用不匹配的测试调用密钥撤销失败，真实 status 仍为 active，使用原密钥重试后回读 revoked。
-- TestOrganization 使用合成组织输入、预置绑定与独立 PostgreSQL 库，验证关系、异常、调岗、档案停用、单账套停用、模拟正式离职和连续两次撤销失败时保留待办。五分钟过期由验收端调整快照时间验证。未计为真实组织同步、离职或定时任务验收。
-- 未与 #47、#50 联验按批次离线监控、补跑、微信渠道授权或送达。#51 新旧派发集成未验。无真实数据源前不启动后台任务，不关闭 #48。
+- TestMonitorBatches 通过真实 #47 Queue 重复 tick，三批漏跑各自命中并暂停，第四批缩小交集后无匹配，第五批撤销一方 OIT 权限后停止。独立服务 API 和 SQL 核对合成账单 26 的余额 37.25，回读批次状态并拒绝旧尝试、身份互换及重放。仅为在线独立验证，未验真实停机唤醒和微信送达。
+- TestOrganization 使用合成组织输入和独立 PostgreSQL 验证人员变化、过期暂停及撤销失败保留待办。未计为真实组织同步或离职。#50 渠道、#51 派发及完整 #29 业务 4 联验仍待完成。

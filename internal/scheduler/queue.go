@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/hansonyu183/zagent/internal/abgate"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5"
@@ -16,12 +17,23 @@ import (
 )
 
 //go:embed schema.sql
-var Schema string
+var queueSchema string
+
+//go:embed recovery.sql
+var RecoverySchema string
+
+var Schema = queueSchema + RecoverySchema
 
 var invalid = errors.New("invalid request")
 var conflict = errors.New("stale or duplicate")
 
+type execution struct {
+	container string
+	started   time.Time
+}
+
 type Request struct {
+	source                                                    execution
 	Action, Plan, Task, Text, Kind, Event, Priority, Resource string
 	At                                                        *time.Time
 	Period                                                    int
@@ -50,7 +62,10 @@ func changed(tag pgconn.CommandTag, err error) error {
 	return err
 }
 
-func allowed(ctx context.Context, tx pgx.Tx, agent, resource string) error {
+const Permission = "operation:scheduler:call"
+
+// Allowed checks one permission against the live policy in this transaction.
+func Allowed(ctx context.Context, tx pgx.Tx, agent, resource string) error {
 	if resource == "" {
 		return nil
 	}
@@ -110,7 +125,7 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 			}
 		}
 		if !(host && q.Action == "cancel") {
-			if err := allowed(ctx, tx, agent, "operation:scheduler:call"); err != nil {
+			if err := Allowed(ctx, tx, agent, Permission); err != nil {
 				if q.Action == "tick" && errors.Is(err, governance.Forbidden) {
 					return nil
 				}
@@ -132,7 +147,7 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 			}
 			switch b.State {
 			case "queued", "verify", "running", "checking":
-				if err := allowed(ctx, tx, agent, resource); err != nil {
+				if err := Allowed(ctx, tx, agent, resource); err != nil {
 					if !errors.Is(err, governance.Forbidden) {
 						return err
 					}
@@ -143,7 +158,7 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 			return nil
 		case "tick", "claim":
 			var err error
-			result, err = next(ctx, tx, agent, l, q.Action == "claim")
+			result, err = next(ctx, tx, agent, l, q)
 			return err
 		default:
 			return report(ctx, tx, agent, l, q)
@@ -154,79 +169,91 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 
 // An interrupted execution never re-enters the work queue as a fresh attempt.
 // The Agent must reconcile the original batch first.
-func next(ctx context.Context, tx pgx.Tx, agent string, l limits, claim bool) (any, error) {
+func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (any, error) {
+	claim := q.Action == "claim"
+	var started *time.Time
+	if !q.source.started.IsZero() {
+		started = &q.source.started
+	}
 	if _, err := tx.Exec(ctx, `UPDATE scheduler_batches SET state='verify',expires=NULL
- WHERE agent=$1 AND state IN ('running','checking') AND expires<=clock_timestamp()`, agent); err != nil {
+ WHERE agent=$1 AND state IN ('running','checking') AND
+ (expires<=clock_timestamp() OR (container_id=$2 AND container_started<$3))`, agent, q.source.container, started); err != nil {
 		return nil, err
 	}
-	// Claimers observe the committed count after taking the host lock.
-	// A wake is advisory and never reserves an execution slot.
-	query := "SELECT capacity FROM scheduler_host"
-	if claim {
-		query += " FOR UPDATE"
-	}
+	// Do not hold the global slot lock during external permission checks.
 	var capacity, active, total int
-	if err := tx.QueryRow(ctx, query).Scan(&capacity); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM scheduler_batches WHERE agent=$1 AND state IN ('running','checking') AND expires>clock_timestamp()", agent).Scan(&active); err != nil {
 		return nil, err
 	}
-	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE agent=$1),count(*) FROM scheduler_batches
- WHERE state IN ('running','checking') AND expires>clock_timestamp()`, agent).Scan(&active, &total); err != nil {
-		return nil, err
-	}
-	free := active < l.slots && total < capacity
-	if !claim {
-		rows, err := tx.Query(ctx, `SELECT DISTINCT p.resource FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
- WHERE b.agent=$1 AND (b.state IN ('running','checking')
- OR ($2 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp()))`, agent, free)
-		if err != nil {
-			return nil, err
-		}
-		resources, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return nil, err
-		}
-		for _, resource := range resources {
-			err := allowed(ctx, tx, agent, resource)
-			if !errors.Is(err, governance.Forbidden) {
-				return true, err
-			}
-		}
+	free := active < l.slots
+	if claim && !free {
 		return nil, nil
 	}
-	if !free {
-		return nil, nil
-	}
-	// Only the first eligible batch for a given permission can win.
-	rows, err := tx.Query(ctx, `SELECT id,resource FROM (
- SELECT DISTINCT ON (p.resource) b.id,p.resource,b.state='verify' AS recovery,p.priority,b.available
+	// Two plans with the same platform permission can have different AB targets.
+	rows, err := tx.Query(ctx, `SELECT id,resource,plan,occurrence,attempt,instance,snapshot,active FROM (
+ SELECT DISTINCT ON (p.resource,CASE WHEN g.instance IS NOT NULL THEN b.id END,b.state IN ('running','checking'))
+ b.id,p.resource,b.plan,b.occurrence,b.attempt+1 AS attempt,coalesce(g.instance::text,'') AS instance,
+ coalesce(g.snapshot,'') AS snapshot,b.state IN ('running','checking') AS active,b.state='verify' AS recovery,p.priority,b.available
  FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
- WHERE b.agent=$1 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp()
- ORDER BY p.resource,recovery DESC,p.priority,b.available,b.id
- ) AS candidates ORDER BY recovery DESC,priority,available,id`, agent)
+ LEFT JOIN scheduler_ab_scope g USING(agent,plan)
+ WHERE b.agent=$1 AND (($2 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp())
+ OR ($3 AND b.state IN ('running','checking')))
+ ORDER BY p.resource,CASE WHEN g.instance IS NOT NULL THEN b.id END,active,recovery DESC,p.priority,b.available,b.id
+ ) AS candidates ORDER BY active DESC,recovery DESC,priority,available,id`, agent, free, !claim)
 	if err != nil {
 		return nil, err
 	}
 	type candidate struct {
-		ID       int64
-		Resource string
+		ID                         int64
+		Resource, Plan, Occurrence string
+		Attempt                    int64
+		Instance, Snapshot         string
+		Active                     bool
 	}
 	jobs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[candidate])
 	if err != nil {
 		return nil, err
 	}
 	for _, job := range jobs {
-		err := allowed(ctx, tx, agent, job.Resource)
-		if errors.Is(err, governance.Forbidden) {
-			continue
-		}
-		if err != nil {
+		if err := Allowed(ctx, tx, agent, job.Resource); err != nil {
+			if errors.Is(err, governance.Forbidden) {
+				continue
+			}
 			return nil, err
+		}
+		if job.Active {
+			return true, nil
+		}
+		if job.Instance != "" {
+			phase := "claim"
+			if !claim {
+				phase = "wake"
+			}
+			if !abgate.Allow(ctx, job.Instance, job.Snapshot, phase, abgate.Batch{Agent: agent, Plan: job.Plan, ID: job.ID, Occurrence: job.Occurrence, Attempt: job.Attempt}) {
+				continue
+			}
+		}
+		capacityQuery := "SELECT capacity FROM scheduler_host"
+		if claim {
+			capacityQuery += " FOR UPDATE"
+		}
+		if err := tx.QueryRow(ctx, capacityQuery).Scan(&capacity); err != nil {
+			return nil, err
+		}
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM scheduler_batches WHERE state IN ('running','checking') AND expires>clock_timestamp()`).Scan(&total); err != nil {
+			return nil, err
+		}
+		if total >= capacity {
+			return nil, nil
+		}
+		if !claim {
+			return true, nil
 		}
 		var b Batch
 		err = tx.QueryRow(ctx, `UPDATE scheduler_batches b SET state=CASE WHEN state='verify' THEN 'checking' ELSE 'running' END,attempt=attempt+1,
- expires=clock_timestamp()+$2*interval '1 second' FROM scheduler_plans p
+ expires=clock_timestamp()+$2*interval '1 second',container_id=$3,container_started=$4 FROM scheduler_plans p
  WHERE b.id=$1 AND b.agent=p.agent AND b.plan=p.plan
- RETURNING b.id,b.plan,p.task,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence`, job.ID, l.lease).Scan(&b.ID, &b.Plan, &b.Task, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
+ RETURNING b.id,b.plan,p.task,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence`, job.ID, l.lease, q.source.container, started).Scan(&b.ID, &b.Plan, &b.Task, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
 		return b, err
 	}
 	return nil, nil

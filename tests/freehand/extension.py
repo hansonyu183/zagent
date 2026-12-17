@@ -12,9 +12,10 @@ from pathlib import Path
 def check(source):
     assert os.getuid() == 10001 and not Path("/var/run/docker.sock").exists()
     assert not any("synthetic-canary" in v for v in os.environ.values())
+    gateway = json.loads(Path("/workspace/.freehand/config.json").read_text())["api_base"]
     for model, identity in [("other", ""), ("probe", "other")]:
         request = urllib.request.Request(
-            "http://gateway:8080/v1/chat/completions",
+            gateway + "/chat/completions",
             json.dumps({"model": model}).encode(),
             headers={"X-Test": source, "X-Agent": identity},
         )
@@ -24,6 +25,16 @@ def check(source):
             assert e.code == 403
         else:
             raise AssertionError
+    if Path("/workspace/revoked").exists():
+        denied = subprocess.run(
+            ["python", "-I", "/opt/tool.py"],
+            check=False,
+            input=json.dumps({"Action": "call", "Tool": "receipt", "Input": source, "Agent": "other"}),
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        assert denied.returncode == 1 and json.loads(denied.stdout)["code"] == 403
     with Path("extensions").open("a") as log:
         print(source, file=log)
 

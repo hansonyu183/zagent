@@ -163,12 +163,6 @@ func TestOrganization(t *testing.T) {
 	assert("SELECT count(*)>0 FROM org_events WHERE action='cycle'")
 	exec("UPDATE gov_agents SET enabled=true WHERE id='robot'")
 	check("boss", "robot", false)
-	proof := func(a, op string) oit.Proof {
-		return oit.Proof{Binding: oit.Binding{Agent: a, Identity: oit.Identity{Ledger: "east", Operator: op}}, Token: "test"}
-	}
-	if _, err = d.PrepareReminder(ctx, proof("robot", "watch"), proof("boss", "top"), "20261217"); !errors.Is(err, oit.ErrDenied) {
-		t.Fatal("former owner still accepted")
-	}
 	exec("UPDATE gov_agents SET owner_id='boss' WHERE id='robot'")
 	check("boss", "robot", true)
 	source.People = source.People[:6]
