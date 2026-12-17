@@ -53,6 +53,8 @@ def publish(tag):
         index["tools"][0]["action"] = "write"
     elif tag == "response":
         del read["responses"]["200"]
+    elif tag == "optional-amount":
+        docs["service"]["components"]["schemas"]["Receipt"]["required"].remove("nativeAmount")
     elif tag == "parameter":
         read["parameters"][0]["in"] = "query"
     elif tag == "method":

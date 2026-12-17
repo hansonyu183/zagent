@@ -74,7 +74,8 @@ def verify(index, docs):
         schema = op["responses"]["200"]["content"]["application/json"]["schema"]
         require(schema == {"$ref": "#/components/schemas/" + response})
         model = components["schemas"][response]
-        require(model["type"] == "object" and all(model["properties"][f]["type"] == "string" for f in fields))
+        require(model["type"] == "object" and set(fields) <= set(model["required"]))
+        require(all(model["properties"][f]["type"] == "string" for f in fields))
         return params
 
     require(not endpoint(index["identityOperation"], "/api/v1/_session", "identity", "Identity", ("ledger", "operator")))
