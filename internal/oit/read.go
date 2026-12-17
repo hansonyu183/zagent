@@ -38,9 +38,13 @@ func (s *Service) get(ctx context.Context, ledger, token, path string, out any) 
 }
 
 func send(req *http.Request, ledger, token string, out any) error {
+	req.Header.Set("X-OIT-Client", "service")
+	return exchangeJSON(req, ledger, token, out)
+}
+
+func exchangeJSON(req *http.Request, ledger, token string, out any) error {
 	ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
 	defer cancel()
-	req.Header.Set("X-OIT-Client", "service")
 	req.Header.Set("X-OIT-Ledger", ledger)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -54,6 +58,9 @@ func send(req *http.Request, ledger, token string, out any) error {
 	case 401, 403:
 		return ErrDenied
 	case 200:
+		if model := req.Header.Get("X-OIT-Model-Version"); model != "" && res.Header.Get("X-OIT-Model-Version") != model {
+			return ErrUnavailable
+		}
 		if json.NewDecoder(res.Body).Decode(out) == nil {
 			return nil
 		}
@@ -181,4 +188,14 @@ func (s *Service) Receipts(ctx context.Context, r Request, number string) ([]Rec
 		return nil, err
 	}
 	return result, nil
+}
+
+// CheckReceiptAccess rebuilds the offline catalog from a fresh exchange.
+// The subsequent call must independently authenticate and enforce scope.
+func (s *Service) CheckReceiptAccess(ctx context.Context, agent, ledger string) error {
+	_, _, err := s.access(ctx, Request{Agent: agent}, ledger, true)
+	if err != nil {
+		return err
+	}
+	return s.active(ctx, agent, []string{ledger})
 }

@@ -99,8 +99,27 @@ docker image rm za49:cfg-pi za49:cfg-codex
 
 拒绝时标准输出及错误流均无对方历史标记。四次续接的实际请求都含本方首轮标记及续接消息，均无对方标记和被拒消息。验收端以容器默认用户写入并回读 `/workspace/owner` 和各自专属文件，同名文件各自保留本方内容，均看不到对方专属文件。仅验证独立容器可写层与原生线程，未验证渠道路由、业务恢复、审批或真实供应商。
 
+## 受信本地收件（#49）
+
+沿用 [#109 的私有 Inbox 和签名 Receiver](freehand.md#本地单轮接收40供-46-准备) 及同一持久库。宿主在核实镜像、配置、shell 准入和目标后，把 `rpc.Command(socket, containerID)` 赋给 `Inbox.Command`。由[执行入口](../adapters/rpc/command.go)按认证 Agent 复核当前沙箱归属、运行状态及固定容器 ID，直接经标准输入交付。仅支持已运行目标，不安装或唤醒。身份、来源和模型授权仍由受信宿主及网关逐次核实。换框架不得清库重投或把另一框架的会话当成可续接会话。
+
+在独占引擎设置 ZAGENT_SOCKET 及 `DOCKER_HOST=unix://$ZAGENT_SOCKET`，OIT_SRC 指向干净的 oit-go afb98ec，TMPDIR 指向可执行的私有短路径，预留回环端口 18737。运行[签名收件验收](../tests/rpc/inbox.py)。
+
+```sh
+for framework in pi codex; do
+  docker build --build-arg FRAMEWORK="$framework" -t "za49:inbox-$framework" adapters/rpc
+done
+python3 -B -m tests.rpc.inbox
+docker image rm za49:inbox-pi za49:inbox-codex
+```
+
+2026-12-17，Docker 29.5.2、PostgreSQL 18.4、Go 1.26.6。个人用户 Agent，真实 oit-go Prepare、签发、本人绑定与验签，合成账套及来源许可。Codex CLI 0.177.1、Pi 1.10.0 各用独立断网容器与回环模拟推理。
+
+- 两框架均在执行前从库中读到未决登记，此时同键重试返回 ErrUnknown。首轮完成后重启容器并重新启动接收进程，重投原消息未触发推理。业务入口续聊的实际模型请求含原输入和回复。每轮跨入口重试、按原 ID 回读，解绑后拒绝旧证明。
+- 逐框架对照渠道与收件库的身份、两个 ID 和指纹，各两条登记、两条回复、一个原生会话，回环端各收到两次请求。只验证本人纯文本本地路径。未验外部渠道传输、独立 Agent 派单、Inbox 取消或跨框架切换。
+
 ## 待联验
 
 - 两类 Agent 由验收端按框架分别部署。生产网关、真实供应商和管理员统一框架选择仍待验证。
-- #46 仍需可信直达接收、执行前持久去重、渠道会话与原生会话映射、按消息查结果及逐渠道唤醒验证。当前锁仅串行化单沙箱执行，结果未知应先核实业务来源，禁止盲目重投。
+- #46 仍需逐渠道联验直达、唤醒与唯一交付。结果未知时只按原 ID 对账，原生线程续接不能证明业务完成。
 - #51 四种协作组合、批准后限定披露、未批拒绝和任务审批记录独立回读待联验。未进行 OIT 业务读写。
