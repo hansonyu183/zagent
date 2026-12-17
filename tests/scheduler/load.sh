@@ -23,6 +23,30 @@ case "$reply" in
         gate finish
         finish "$second"
         ;;
+    *'"Plan":"period"'*)
+        # Two independent workers, one serialized RPC stream.
+        gate complete-period &
+        left=$!
+        while :; do
+            claim
+            test -z "$id" || break
+            sleep 0.2
+        done
+        second=$id
+        gate complete-period &
+        right=$!
+        gate probe-period
+        kill -0 "$left" "$right"
+        blocked parallel
+        wait "$left"
+        wait "$right"
+        finish "$first"
+        finish "$second"
+        claim
+        test -n "$id"
+        finish "$id"
+        exit 0
+        ;;
     *'"Plan":"busy"'*)
         gate probe
         blocked full
