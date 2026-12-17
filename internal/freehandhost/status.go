@@ -14,12 +14,12 @@ import (
 // identity. It never starts the container or renews the idle deadline.
 func Status(ctx context.Context, platform *pgxpool.Pool, id oit.Identity) (sandbox.FreehandState, error) {
 	_, state, err := LocalStatus(ctx, platform, id)
-	return state, err
+	return state.FreehandState, err
 }
 
 // LocalStatus binds the observation to the exact identity and Agent checked
 // under the same transaction. It does not establish Inbox availability.
-func LocalStatus(ctx context.Context, platform *pgxpool.Pool, id oit.Identity) (freehand.Scope, sandbox.FreehandState, error) {
+func LocalStatus(ctx context.Context, platform *pgxpool.Pool, id oit.Identity) (freehand.Scope, sandbox.Observation, error) {
 	return inspectSelf(ctx, platform, id, false)
 }
 
@@ -27,11 +27,11 @@ func LocalStatus(ctx context.Context, platform *pgxpool.Pool, id oit.Identity) (
 // Neither result proves channel reachability or reserves a turn.
 func Wake(ctx context.Context, platform *pgxpool.Pool, id oit.Identity) (sandbox.FreehandState, error) {
 	_, state, err := inspectSelf(ctx, platform, id, true)
-	return state, err
+	return state.FreehandState, err
 }
 
-func inspectSelf(ctx context.Context, platform *pgxpool.Pool, id oit.Identity, wake bool) (freehand.Scope, sandbox.FreehandState, error) {
-	var empty sandbox.FreehandState
+func inspectSelf(ctx context.Context, platform *pgxpool.Pool, id oit.Identity, wake bool) (freehand.Scope, sandbox.Observation, error) {
+	var empty sandbox.Observation
 	tx, err := platform.Begin(ctx)
 	if err != nil {
 		return freehand.Scope{}, empty, err
