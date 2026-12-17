@@ -23,6 +23,22 @@
 - stdout 为当前用户的私有 JSON 行，含 session、model_call、tool_start、tool_end、text 增量及 completed 最终回复。stderr 为操作日志，正常完成含模型及会话累计用量。按会话取差额，未知美元费用返回 null。不要把正文或原生轨迹送入管理日志。当前轮取消时由可信调用端向该轮适配进程发送 SIGINT，等 cancelled 和退出码 130。失败为 failed 和退出码 1，核实在途副作用后再决定是否续办。
 - 升级先停止旧容器，保留私卷和配置备份，以固定新版镜像挂原卷并重新提供快照。用 session 续接并核对结果，不能同时运行两个版本。验证失败暂停并恢复升级前卷及镜像。此处只演练同一 Agent 保卷换镜像，未改变 A1 的容器或网络契约。
 
+## 本地单轮接收（#40，供 #46 准备）
+
+[Inbox](../adapters/freehand/inbox.go) 只供 Agent 受信宿主进程内调用。宿主在独立私有 PostgreSQL 库安装或升级 Schema，所有调用共享同一持久库，换版保留记录。不得把库交给沙箱或管理服务。Current 每次按 deliver 或 read 核实当前身份、绑定、目标启用、策略和相关来源权限（含续接历史或回读结果），缺少证明时拒绝。Command 只按已核定的 Agent 定位上述单轮入口。
+
+- [firstsend.Receiver](../adapters/freehand/firstsend/receiver.go) 供受信宿主接收 [oit-go 消息证明 v1](https://github.com/hansonyu183/oit-go/blob/afb98ecafd196ab84483df399cad1191408ff92a/docs/message-proof.md)。单独预置消息专用 Ed25519 公钥 MessageKey，无默认值。DeliverPrepared 接收原始五字段 JSON 与 deliver 证明，核对两项 ID、首次入口和原文指纹。Read 只收两项 ID 和 read 证明。两者每次都在 Inbox 副本内绑定本次用途及 ID，按已验账套、操作员调用 ResolveSelf 并独立调用宿主 CheckSource。缺少核验即拒绝，消息证明不能替代审批。
+- 按[宿主验收](freehand-install.md)准备独占引擎、断网回环镜像、空白 256 MiB 的 za-data-alice 卷、可用的本机 18737 端口及只读 OIT_SRC（干净的 afb98ec），运行 [`python3 -B -m tests.freehand.firstsend`](../tests/freehand/firstsend.py)。通过测试 overlay 调用真实 prepareText 和 signMessage，使用合成员工目录、临时会话和密钥。通过 ResolveSelf 和 freehandhost.Command 定位本人已安装沙箱，核对冷启动首发、热续聊、双入口重试每轮一次模型调用及原 ID 回读。来源许可和回环推理为模拟，未验渠道唤醒证明或完整渠道。另用新卷设置 `ZA40_UPDATE=1` 运行同一命令，验证停机更新后原回复可读、旧会话不可续接和新会话采用新指令。与下述应付撤权用例分开运行。
+- Deliver 支持 chat 或 business 文本，可附同账套 AB 的 context.document、有序 context.selection 或应付明细 context.filters，三者互斥。多选按原顺序保留 1 至 50 个不同的正 32 位整数 ID 及单号，单条选择也使用多选指纹。拒绝其他上下文和 replyTo。认证账套、操作员和 messageId 唯一，登记时固定目标、conversationId、AB 原引用或应付筛选标记及包含上下文的上游指纹。提交后才启动。已完成的同一交付返回成功，异内容或目标、会话冲突返回 ErrConflict。Read 按原消息及会话回读回复，原生 ID 留在宿主与沙箱间。
+- context.filters 只接受本人账套的 ds_012、供应商编号 supplier 和计划付款日上限 due_through。仅传递筛选范围，不执行查询或授予工具权限。私有收件表以指纹绑定完整条件，只记录 payable_filters 标记。交付、重试及按原 ID 回读时，若本轮或之前的会话轮次含此标记，Inbox.CheckPayables 必须按本人当前身份复核非导出访问。受信宿主使用 `firstsend.PayableCheck` 将 B 的核权函数接到该回调，绑定只取自本次已认证 Scope。仅核权返回 nil 时继续。缺少函数时保留空回调，由 Inbox 拒绝。
+- 以上述个人沙箱条件运行 `python3 -B -m tests.freehand.firstsend --payable`。测试 overlay 在合成账套执行上游 payableStore 与 ViewFixedReport 的非导出检查，读取器为 nil。撤销 ebm_rep.pay 后验证原消息和后续回复均不可回读。此用例未运行正式来源进程。接入 [#69 的 b7db826](https://github.com/hansonyu183/zagent/blob/b7db8269d303c6f2eff2c89b243bfa552eecf9cd/internal/oit/reference.go) 时由受信宿主注入 `Inbox.CheckPayables = firstsend.PayableCheck(oit.CheckPayables)`。收件代码独立编译，真实来源联验另需对应客户端和私有服务。未验页面勾选、供应商存在或结果行可见性。
+- 受信宿主将 Receiver.CheckABReference 绑定到 [#69 的 oit.CheckABReference](https://github.com/hansonyu183/zagent/blob/b7db8269d303c6f2eff2c89b243bfa552eecf9cd/internal/oit/reference.go)。此回调承担 #69 所述 AB 来源复核，CheckSource 继续负责其他来源和策略，不重复查询 AB。登记事务内、重试及按 ID 回读时，逐张复核该轮与此前原生会话引用的单据。上游签发时核对 ID 与单号，B 按原单号逐项核权。任一项缺核权、需确认或不可见均拒绝整组，不返回部分回复。仅把定位字段作为上下文交给 Freehand。
+- 从 main e620714 纯文本库升级时，停用旧收件进程，在私有库一次执行完整的 `freehand.Schema`，成功后才启用新版本。可重复执行。保留原登记、指纹、会话和回执，ab_number、ab_selection 为空，payable_filters 为假。旧记录统一以 turn 0 表示升级前历史，不推断先后或关联来源。新登记的 turn 为空，取得终态回执后从 1 开始编号。宿主热态探测同步检查这四列。缺列时探测、登记和回读均失败，不启动执行。用 `python3 -B -m tests.freehand.inbox --upgrade` 在临时 PostgreSQL 库验证纯文本库升级及重复执行，无需镜像。
+- 在临时集成树固定 #69 的 a3b6430，使用下述 za40:local 断网镜像、只读 OIT_SRC afb98ec 和空闲回环端口 39495，执行 [`python3 -B -m tests.freehand.ab`](../tests/freehand/ab.py)。overlay 在 B 的实际权限检查点启动独立 Receiver 进程，复用合成账套、真实来源服务和 Freehand，推理为回环模拟。选中 AB-2、AB-1 后仅 AB-2 仍可见时，原回复和后续纯文本回复均须拒绝。此项单独验收来源边界，不覆盖安装与外部渠道。
+- 可选的 Inbox.Observe 只在实际执行时同步通知受信宿主，按本次身份范围、messageId 和 conversationId 区分。运行中逐条传递 model_call、tool_start、tool_end 和 text 增量。进程成功退出且回复入库后才发 completed 和原生会话累计 usage。未知费用保留 null。增量是私有内容，不能进入管理日志或代替最终回执。重复投递和 Read 不回放事件，通知不持久化。
+- 未决记录阻止同会话新轮次。ErrUnknown 只用原 ID 对账，不换号或自动重发。没有记录也不证明未接收。尚无未决裁定与业务回读，不能据此恢复业务操作。
+- 专用引擎构建 `docker build -t za40:local adapters/freehand` 后执行 [`python3 -B -m tests.freehand.inbox`](../tests/freehand/inbox.py)。真实 Freehand 0.1.5、独立 PostgreSQL、合成身份与回环模拟推理。未开放网络接收、未接外部证明或真实来源复核，未完成 #46 联验。
+
 ## 受信宿主校验与原生加载回执（#40）
 
 宿主发布对象为 `agentId/framework/version/digest/snapshot`。只将 `snapshot` 安装为上面的 JSON 文件，其中 `agent` 是指令。目标标识、框架选择、发布版本和预期摘要留在宿主。D 持久化、审计并管理 desiredVersion，A 核对目标并管理安装及 installedVersion。以下是 C 的两个独立入口。
@@ -95,11 +111,11 @@ docker image rm za40:linked
 - 首轮通过 /skill-test 选取 Skill，网关核对工具读取的 SKILL.md 正文后指示执行其配套脚本。原生会话首轮调用 receipt，宿主验签成功。撤销工具授权后主命令、pre_bash Hook、Skill 配套脚本、普通脚本、stdio MCP 和启动嵌套 CLI 的父脚本共六次 403，工具历史回读一次成功和六次拒绝。扩展尝试改模型、冒用身份均被拒，子进程环境未见合成模型密钥。嵌套 CLI 本身仅实测指定其他模型失败，退出后由父脚本发起工具请求。
 - 逐请求核对 zagent-quota 的唯一模型和私有 FD 3。变更治理模型后旧快照请求被拒，调低请求上限后返回 quota exhausted，撤销密钥后返回 denied，两次均未交付密钥。沙箱直连与跨 Agent 网关 CONNECT 均失败。回读本 Agent 目标地址摘要对应 32 次建连成功（含应用层拒绝），改 offline 后新增一次 403，网关未收到请求。
 - **模拟推理**。每个测试网关固定服务一个 Agent，通过端口白名单隔离。两轮合计 5 个脚本回答、55 输入和 15 输出。此时治理回读 18 次预留，含 13 次选错模型且结算零 Token，合计 70 Token、测试费率下 140 微元，美元费用未知。无真实供应商推理或账单。
-- **仍开放**。生产网关身份认证和供应商对账、[原生插件与真正子代理](#原生插件和子代理入口核查)、管理员统一框架配置及 #46 渠道尚未联验。嵌套 CLI 只证明同一沙箱的进程路径。此次 OIT 只验会话绑定，不涉及业务读写或长期授权。
+- **本组范围**。未覆盖生产网关身份认证和供应商对账、[原生插件与真正子代理](#原生插件和子代理入口核查)、管理配置发布或 #46 渠道。嵌套 CLI 只证明同一沙箱的进程路径。此次 OIT 只验会话绑定，不涉及业务读写或长期授权。
 
 ### 管理配置到运行时的边界（#40）
 
-[管理服务](../internal/management/service.go)按服务读取 `ZAGENT_IMAGE`。[治理入口](../internal/management/governance.go)可查询 Agent、部门、启用状态及当前模型。管理 API、Web 和 CLI 尚无按 Agent 选择框架、维护三级指令及保留各框架专属设置的发布链路。上节联验由测试端指定镜像和快照。
+[管理 Web 和 CLI](governance.md#freehand-管理配置40) 已支持三级指令和按 Agent 保存 Freehand 专属配置。#82 在两个隔离目标核实用户 Agent 版本 4、独立 Agent 版本 2 的原生加载，未发模型请求。[受信宿主](freehand-install.md) 已验证两类 Agent 首次安装及停机更新。#110 核对独立 Agent 更新后工作区保留、版本 2 生效和版本 3 加载失败时拒绝放行。用户 Agent 的停机更新及新旧会话边界见上文 `ZA40_UPDATE=1`。在线排空与跨渠道恢复仍未验证。
 
 沿用上节的隔离引擎、合成账套和宿主依赖，无需 TEST_LAN_IP。执行[配置验收](../tests/freehand/configuration.py)时容器仅有回环网络。
 
@@ -111,11 +127,10 @@ docker image rm za40:config
 
 - **实际执行**。Freehand 0.1.5，oit-go `d323679`。两个绑定启用后，管理员用 zagentctl 分别选模和换模。验收端按 Agent 回读 `govern models` 填入快照。检查四次实际发出的请求，模型分别从 `probe-alice`、`probe-bot` 变为 `new-alice`、`new-bot`，企业、部门和 Agent 指令依次出现，未混入另一组指令。专属设置映射到请求的 `max_tokens`，用户 Agent 为 256 → 257，独立 Agent 为 512 → 513。仅改部门指令后，两者均拒绝续接旧会话，均拒绝用 `native.model` 覆盖治理选择。
 - **合成输入与模拟**。验收端直接安装快照，指令及输出上限由测试提供，容器内模拟推理响应。只证明快照消费，不覆盖自动分发、逐请求准入或计费。
-- **仍开放**。管理员按范围维护指令、按 Agent 选择框架和保留专属配置，直至发布、安装和生效登记仍待联验。分工见[加载回执](#受信宿主校验与原生加载回执40)。
 
 ### 加载回执定向验收
 
-在专用引擎运行[固定摘要向量和加载验收](../tests/freehand/load.py)。Freehand 0.1.5 实测宿主校验与原生加载摘要一致。仅保留有效安装文件、让原生指令不可读时，加载确认失败。元数据混入、模型或网关不符、凭证型 URL 和非法专属字段均拒绝。重排同一快照后真实 CLI 会话续接成功，推理为回环模拟。未联验 D/A 发布、安装与版本登记。
+在专用引擎运行[固定摘要向量和加载验收](../tests/freehand/load.py)。Freehand 0.1.5 实测宿主校验与原生加载摘要一致。仅保留有效安装文件、让原生指令不可读时，加载确认失败。元数据混入、模型或网关不符、凭证型 URL 和非法专属字段均拒绝。重排同一快照后真实 CLI 会话续接成功，推理为回环模拟。这组用例仅验证加载回执，发布与登记见上节。
 
 ```sh
 docker build -t za40:load adapters/freehand
