@@ -71,7 +71,11 @@ docker image rm za49:linked-pi za49:linked-codex za49:pi za49:codex
 | Codex CLI 0.177.1 | thread/start 或 thread/resume 的 model、modelProvider=assigned、approvalPolicy=never、sandbox.type=workspaceWrite、networkAccess=false | Responses 的 model 和 developer 消息中的三级指令。线程设置与上文 turn/start 的 externalSandbox 分属两个阶段 |
 | Pi 1.10.0 | get_state 的 model.id、provider=assigned、api=openai-completions、baseUrl | Chat Completions 的 model、system 消息中的三级指令及工具列表仅含 bash |
 
-**给 D/A 的边界**。以上原生字段可供核验，两个 RPC 均未在这些返回值中提供完整指令回显。版本由容器内 CLI 单独查询。快照摘要用于选择会话目录，不能证明加载成功。#82 的框架保存仅接受 Freehand，Codex 和 Pi 当前没有适配 [Freehand 安装器](freehand-install.md)的无推理加载回执，不能据此登记 appliedVersion。受信目标、版本和现行授权仍由宿主核实。
+**安装阶段的宿主调用**。复用[安装回执](freehand-install.md)中的 configuration 事件。只允许受信宿主在封闭准入期间加载，消息和渠道不能传入启动参数。
+
+1. 宿主执行 `python3 -I adapters/rpc/runtime.py --validate "$model" "$gateway"`，标准输入只给快照。校验六项字段、治理模型和受信 HTTPS 网关，成功返回 valid=true、loaded=false 及下文探测所用摘要。HTTP 示例仅用于隔离测试。
+2. 安装方核实不可变镜像、目标和只读快照后，在容器执行 `python -I /opt/agent-runtime.py --load`。与单轮共用互斥锁和原生启动路径。Codex 创建临时线程，Pi 读取 get_state，不发送 turn/start 或 prompt。成功回执含 valid=true、loaded=true、framework、frameworkVersion、model、digest。版本取自同一环境的 CLI。两个协议均没有完整指令回显，指令仍由请求侧验收。
+3. 宿主须逐项比对预期值，摘要本身不能区分框架。错误退出或缺项一律拒绝。当前治理保存、发布及安装登记仍限定 Freehand，以上回执不能单独写入 appliedVersion。正式宿主还需在调度锁内核对当前安装、本人绑定及现权才能唤醒。未登记或状态未知不得按冷态处理。
 
 在上节专用引擎和合成账套环境执行[定向验收](../tests/rpc/configuration.py)，无需外部网关。保留本机 18737 端口，使用只读 ../oit-go 或 OIT_SRC。
 
@@ -83,6 +87,7 @@ python3 -B -m tests.rpc.configuration
 docker image rm za49:cfg-pi za49:cfg-codex
 ```
 
+- **安装加载实测**。2026-12-17，oit-go ce56d94，两个框架各覆盖用户和独立 Agent。拒绝 shell 禁用及网关不符的快照，合法快照的校验、原生加载与只读探测摘要一致，未产生 JSONL 历史。另换回环配置执行下述单轮测试。
 - **实测**。oit-go d323679、隔离 PostgreSQL、管理 CLI 及真实框架。经 [#82 公共指令入口](governance.md#freehand-管理配置40)写入并回读三级指令。两类绑定分别在两个框架中按 Agent 回读治理模型，按企业、部门、Agent 顺序检查实际请求。同配置续接原会话成功。仅换模型（gpt-5.4 → gpt-5.2）和仅换部门指令分别拒绝原会话，新会话使用新值。四组的两次旧会话和一次未知字段拒绝均未向回环端发送推理请求。
 - **合成与模拟**。测试复用单框架验收的 shell 模板，仅在临时账套配置。验收端将管理端回读的合成指令和模型装入快照。容器使用 none 网络，回环端只返回模拟文本，未执行工具。模型名称仅用作测试标识，未验证供应商可用性、计费或管理员自动发布。
 
