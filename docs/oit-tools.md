@@ -136,7 +136,7 @@ ZA43_SOCKET=/path/to/dedicated/docker.sock tests/oit/identity.sh sandbox
 | sup.v_ab.definition | 无，审核方式可空 | AB |
 | sup.v_ab.numbering | date 为 YYYYMMDD，仅预览，不占号 | AB |
 
-不开放办理、posting 或任意 URL。离线按号读取不变。
+上述读取目录不开放办理、posting 或任意 URL。仅在线宿主可另接[员工逐次确认的原请求](aa-current.md#freehand-触发原请求)。离线按号读取不变。
 
 ### #43 隔离验收
 
@@ -233,7 +233,7 @@ B 单独运行 `OIT_RELEASE_REPO=/path/to/clean/oit-go go test -race -count=1 ./
 
 从 [oit-go #266](https://github.com/hansonyu183/oit-go/blob/ae86e70/contracts/README.md) 起单独核对 onlineActions。受信宿主运行 `oit-tools -aa-check agent ledger operator`，私有标准输入先传同版本人浏览器登录，再传一份按上游 AAReceiptCheck 定义保存的原动作快照。限定建单、修改、送审、撤回、审核、反审核。要求在线身份、CSRF、已发布来源读取、AA 和 AB 读取资格、来源策略允许且动作策略要求确认。仅 POST aa-check，不开放办理路由，不给沙箱提供核验入口。
 
-permission 成功返回 confirmation-required，仍须逐次明确确认。result 成功只返回 snapshot-matched，不能证明请求 UUID 已执行，仍需按号和 ID 回读。其余情况停止，结果不明保留未决，禁止重投。当前未接动作原文签名、一次消费或办理，离线边界不变。
+permission 成功返回 confirmation-required，仍须逐次明确确认。result 成功只返回 snapshot-matched，不能证明请求 UUID 已执行，仍需按号和 ID 回读。其余情况停止，结果不明保留未决，禁止重投。独立的[受信确认宿主](aa-current.md)负责消费、单次办理及回读，普通工具和离线边界不变。
 
 ## 应付汇总交付到 Nextcloud
 

@@ -109,6 +109,7 @@ type trustedLogin struct {
 	Context struct {
 		Filters  payableScope
 		Document string
+		Purchase *oit.AACheck
 	}
 }
 
@@ -145,6 +146,14 @@ func (h *host) sandboxRead(ctx context.Context, login trustedLogin, version stri
 // Only the host pipe replaces the login. One serial loop owns the release
 // and the active session, including during each tool request.
 func (h *host) freehandOnline(ctx context.Context, ledger, operator string, in *json.Decoder, out *json.Encoder) error {
+	offer, err := purchasePipe()
+	if err != nil {
+		return err
+	}
+	if offer != nil {
+		defer offer.conn.Close()
+	}
+	var purchase *purchaseOffer
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	requests := make(chan []byte)
@@ -191,7 +200,15 @@ func (h *host) freehandOnline(ctx context.Context, ledger, operator string, in *
 			version = ""
 			return reply{State: "unavailable"}
 		}
-		r := h.sandboxRead(ctx, active, version, q)
+		var r reply
+		if purchase != nil && q.Module == "sup" && q.Tool == purchase.tool() {
+			r = purchase.call(ctx, h, active, q)
+		} else {
+			r = h.sandboxRead(ctx, active, version, q)
+			if purchase != nil && q.Module == "sup" && q.Action == "catalog" && r.State == "ok" && purchase.available(ctx, h, active) {
+				r.Tools = append(r.Tools, purchase.tool())
+			}
+		}
 		if r.State == "unavailable" || r.State == "denied" && q.Action == "call" {
 			active = trustedLogin{}
 			version = ""
@@ -212,18 +229,24 @@ func (h *host) freehandOnline(ctx context.Context, ledger, operator string, in *
 		case line := <-requests:
 			responses <- handle(line)
 		case next := <-logins:
+			purchase = nil
 			active = trustedLogin{}
 			version = ""
 			state := "unavailable"
 			if h.sync(ctx) == nil {
 				if _, err := h.session(ctx, ledger, operator, next.browserLogin, next.Data.CSRFToken != ""); err == nil {
 					active = next
+					if offer != nil && next.Context.Purchase != nil {
+						purchase = offer
+						purchase.check = *next.Context.Purchase
+					}
 					version = h.Version
 					state = "ok"
 				} else {
 					state = failure(err).State
 				}
 			}
+			offer = nil // Re-login cannot claim a prior terminal or execution.
 			if err := out.Encode(reply{State: state}); err != nil {
 				cancel()
 				<-done
