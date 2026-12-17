@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import subprocess
+import sys
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -134,6 +135,10 @@ class ReceiptContract(unittest.TestCase):
             self.check_mode_b(draft, [steps[0], ("withdraw", steps[1][1], draft, "K")])
 
 
+ITEM_FIELDS = ("item_id", "res_id", "inp_num", "std_num", "tax_amount", "total_amount",
+               "ref_voucher_type", "ref_voucher_id", "ref_voucher_no", "ref_item_id")
+
+
 class Receipt(unittest.TestCase):
     port = int(os.environ.get("ZA45_BROWSER_PORT", "35319"))
 
@@ -245,20 +250,24 @@ class Receipt(unittest.TestCase):
                     continue
                 for item in sections["物资主子项（数量及金额为存储值）"]:
                     lines.append((voucher, row["number"], row["date"], row["state"], material["eba_id"],
-                                  item["item_id"], item["res_id"], item["inp_num"], item["std_num"],
-                                  item["tax_amount"], item["total_amount"], item["ref_voucher_type"],
-                                  item["ref_voucher_id"], item["ref_voucher_no"], item["ref_item_id"]))
+                                  *(item[k] for k in ITEM_FIELDS)))
             if page["next"] is None:
                 return pages, lines
             self.assertTrue(page["rows"])
             self.assertEqual(page["next"], previous)
             query["before"] = page["next"]
 
-    @unittest.skipUnless(os.environ.get("ZA45_BROWSER_PORT"), "requires receipt_browser.sql")
+    @unittest.skipUnless(os.environ.get("ZA45_BROWSER_PORT"), "requires online_ab.sql")
     def test_browser_receipts(self):
         session = self.browser_login("reader")
         pages, lines = self.supplier_lines(session, "S1", "20260201", "20260203")
         self.assertEqual(pages, [["23", "22"], ["21"]])
+        if os.environ.get("ZA43_FREEHAND"):
+            receipts = json.load(sys.stdin)
+            self.assertEqual([d["ID"] for d in receipts], ["23", "21"])
+            actual = [(d["ID"], d["Number"], d["Date"], d["State"], d["Supplier"],
+                       *(item[k] for k in ITEM_FIELDS)) for d in receipts for item in d["Items"]]
+            self.assertEqual(actual, lines)
         # Independent SQL for this fixture's reader-only creator scope. Do not
         # follow AA references or use database results to construct API calls.
         stored = mysql_rows("""
