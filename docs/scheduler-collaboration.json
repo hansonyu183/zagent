@@ -1,0 +1,119 @@
+{
+  "candidate": "6237fee",
+  "dependency": "f0be2ce",
+  "delivery": {
+    "rows": [
+      {
+        "agent": "load0",
+        "id": 1,
+        "delivery_ms": 1996.78,
+        "review_ms": 2148.154
+      },
+      {
+        "agent": "load1",
+        "id": 2,
+        "delivery_ms": 1951.024,
+        "review_ms": 2127.599
+      },
+      {
+        "agent": "load2",
+        "id": 3,
+        "delivery_ms": 2011.701,
+        "review_ms": 2148.673
+      },
+      {
+        "agent": "load3",
+        "id": 4,
+        "delivery_ms": 2004.461,
+        "review_ms": 2149.158
+      },
+      {
+        "agent": "load4",
+        "id": 5,
+        "delivery_ms": 2001.595,
+        "review_ms": 2049.418
+      },
+      {
+        "agent": "load5",
+        "id": 6,
+        "delivery_ms": 1907.126,
+        "review_ms": 2147.12
+      },
+      {
+        "agent": "load6",
+        "id": 7,
+        "delivery_ms": 1987.304,
+        "review_ms": 2147.693
+      },
+      {
+        "agent": "load7",
+        "id": 8,
+        "delivery_ms": 1968.784,
+        "review_ms": 2069.646
+      },
+      {
+        "agent": "load8",
+        "id": 9,
+        "delivery_ms": 2012.542,
+        "review_ms": 2088.832
+      },
+      {
+        "agent": "load9",
+        "id": 10,
+        "delivery_ms": 1948.61,
+        "review_ms": 2108.304
+      }
+    ],
+    "delivery_p95_ms": 2012.542,
+    "review_p95_ms": 2149.158,
+    "sql": [
+      "buyer|load0|pending||load0|f|pending|purchase|waiting",
+      "buyer|load1|pending||load1|f|pending|purchase|waiting",
+      "buyer|load2|pending||load2|f|pending|purchase|waiting",
+      "buyer|load3|pending||load3|f|pending|purchase|waiting",
+      "buyer|load4|pending||load4|f|pending|purchase|waiting",
+      "buyer|load5|pending||load5|f|pending|purchase|waiting",
+      "buyer|load6|pending||load6|f|pending|purchase|waiting",
+      "buyer|load7|pending||load7|f|pending|purchase|waiting",
+      "buyer|load8|pending||load8|f|pending|purchase|waiting",
+      "buyer|load9|pending||load9|f|pending|purchase|waiting"
+    ]
+  },
+  "restart": {
+    "scheduler_only": true,
+    "waiting_id": 1,
+    "attempt": 1,
+    "state": "waiting",
+    "progress": "awaiting",
+    "phases": [
+      "1|queued",
+      "1|running",
+      "1|waiting",
+      "2|queued",
+      "2|running",
+      "2|done"
+    ],
+    "probe_id": 2,
+    "management_ms": 113.017,
+    "restored_ms": 1267.668,
+    "within_120s": true,
+    "approval_restored_ms": 1304.223,
+    "completion": {
+      "phases": [
+        "queued",
+        "running",
+        "waiting",
+        "queued",
+        "running",
+        "done"
+      ],
+      "ledger": [
+        "2",
+        "1"
+      ]
+    },
+    "sql": [
+      "buyer|load0|approved|bob|load0|f|pending|1797511381.505610|done"
+    ]
+  }
+}
