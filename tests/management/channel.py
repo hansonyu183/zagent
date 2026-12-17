@@ -30,9 +30,11 @@ def build(stack, scenario, revision=REV):
     data = Path(__file__).resolve().parent / "testdata"
     files = {
         str(router): str(root / "router.go"),
-        str(api / "channel_fixture.go"): str(data / "channel.go"),
+        str(api / "employee_login.go"): str(data / "channel_login.go"),
         str(api / "scenario_fixture.go"): str(data / f"channel_{scenario}.go"),
     }
+    if scenario != "hot":
+        files[str(api / "channel_fixture.go")] = str(data / "channel.go")
     if scenario == "ab":
         files[str(data / "dispatch/ab.go")] = str(data / "ab_reference.go")
     if scenario == "payables":
@@ -47,7 +49,7 @@ def build(stack, scenario, revision=REV):
     return root, src
 
 
-def install(stack, src, host, govern, cmd):
+def install(stack, src, host, govern, cmd, *, cold=True):
     receipt = json.loads(subprocess.check_output(cmd, env=host))
     cid = receipt["containerId"]
     stack.callback(docker, "rm", "-fv", cid)
@@ -59,8 +61,9 @@ def install(stack, src, host, govern, cmd):
     channel = dict(host, PGDATABASE="channel")
     subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-f", src / "internal/firstsend/schema.sql"],
                    env=channel, check=True)
-    docker("stop", "-t", "1", cid)
-    assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}} {{.State.Status}}", cid) == "none exited"
+    if cold:
+        docker("stop", "-t", "1", cid)
+        assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}} {{.State.Status}}", cid) == "none exited"
     return channel
 
 

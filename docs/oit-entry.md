@@ -6,7 +6,7 @@
 
 - [oit-go d323679](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/agent-grants.md) 和 [B2](oit-identity.md) 支持绑定授权。独立工具服务可换取 `identity-ab-v1` 短令牌，核验本人会话、按号读取获授权的 AB。授权 status 只说明绑定授权状态。会话查询成功本身不能证明员工在线。
 - [A3 已合入的运行契约](https://github.com/hansonyu183/zagent/blob/2e35093/docs/runtime.md)提供管理员 wake。204 或 running 均不证明渠道入口就绪。[治理](governance.md)的 confirm 只表达策略。[Freehand](freehand.md) 已有单轮执行接口。
-- [#69](https://github.com/hansonyu183/zagent/pull/69) 仍为草稿。下文引用其 AB 按号读取边界。[#109](https://github.com/hansonyu183/zagent/pull/109) 已合入 03ab300。纯文本、AB 单张与有序多选、ds_012 筛选均有内部联验记录，完整双入口仍待接入。
+- [#69](https://github.com/hansonyu183/zagent/pull/69) 已合入 6eb223d。下文的 AB 与筛选历史验收保留各自的固定版本。[#109](https://github.com/hansonyu183/zagent/pull/109) 已合入 03ab300。纯文本、AB 单张与有序多选、ds_012 筛选均有内部联验记录，完整双入口仍待接入。
 
 ## 建议一 · 在线身份与路由
 
@@ -43,9 +43,18 @@ oit-go 为不同受众和用途分别签发独立短期证明。D、C 各自验�
 
 独立核对渠道库与 Inbox 的身份、两个 ID 和指纹，两个已尝试的请求对应两条完成记录、一个原生会话、两次断网回环模型调用。只验证受信进程内接线。外部渠道传输、真实客户端、管理停机下的直接交付、崩溃恢复、AB 引用及业务确认不在本次覆盖范围。
 
+### 管理停机时热态直达与渠道进程重启
+
+沿用纯文本的专用引擎、回环镜像、空白卷和端口。运行 `python3 -B -m tests.management.channel_hot`。固定 oit-go #254 ce56d94，使用主线 #109 的签名 Receiver。仅在隔离测试中通过继承的匿名管道通信，不开放监听。临时签名密钥由受信验收进程生成，Receiver 固定公钥，两次渠道进程均通过私有输入取得测试签名材料。未定义生产传输、密钥或存储方案。
+
+1. [验收脚本](../tests/management/channel_hot.py)核对 alice 正式安装的加载回执与治理摘要，保留断网运行的沙箱。终止本轮 zagent 子进程，等待退出并确认端口不通。隔离数据库、oit-go 仍可用。
+2. [渠道](../tests/management/testdata/channel_hot.go)使用合成 trial/worker 在线登录和 CSRF 调用 Channel.Dispatch。仅连接渠道库和 OIT 账套，无管理适配器。[独立 Agent 宿主](../tests/management/testdata/hot_test.go)通过本地 Probe 核对当前绑定、配置与容器，Receiver 验签并经管道向渠道复核员工启用状态。宿主仍依赖平台库与私有 Inbox。
+3. 聊天入口交付纯文本，DeliverPrepared 持久化后关闭返回管道。渠道收到 EOF，只保留两个 ID，无结果。待该进程退出后，新渠道进程重新登录，从业务页用相同请求键和内容重试。只允许签名 Read 取回原回复。两次渠道进程退出时累计模型调用均为一次。
+4. 独立 SQL 回读渠道库和 Inbox，核对身份、消息 ID、会话 ID、指纹和原生会话已保存。容器 ID 和启动时间不变。需确认步骤仍暂停，沿用下文同一 AB 确认跨两次管理停机的隔离证据，未将两项测试计作同一业务轮次。
+
 ### 业务页 AB 单张及有序多选 · 临时集成验收
 
-沿用上节的隔离引擎，使用空白专用卷和全新临时检出。AB 夹具使用独立动态回环端口，无需占用 18737。仅在临时检出叠加下列候选文件并执行 [AB 验收](../tests/management/channel_ab.py)。不将依赖草稿合入 D。单张沿用 oit-go #251 的验收，见 [f659671](https://github.com/hansonyu183/zagent/blob/f6596719acc9c1fa1b64de7be93864dbe56ef0e8/docs/oit-entry.md)。本轮只运行有序多选，固定 [oit-go #252](https://github.com/hansonyu183/oit-go/blob/8d8cb06a8a677a3dfe3c07b5178816d651c9881c/docs/message-proof.md)。
+沿用上节的隔离引擎，使用空白专用卷和 D 的历史提交 `0d3a52b` 全新临时检出。AB 夹具使用独立动态回环端口，无需占用 18737。仅在临时检出叠加下列候选文件并执行 [AB 验收](../tests/management/channel_ab.py)。不将依赖草稿合入 D。单张沿用 oit-go #251 的验收，见 [f659671](https://github.com/hansonyu183/zagent/blob/f6596719acc9c1fa1b64de7be93864dbe56ef0e8/docs/oit-entry.md)。本轮只运行有序多选，固定 [oit-go #252](https://github.com/hansonyu183/oit-go/blob/8d8cb06a8a677a3dfe3c07b5178816d651c9881c/docs/message-proof.md)。
 
 ```sh
 git archive a3b6430540df57a093bdfda164db5a4152700aad cmd/oit-tools internal/oit/read.go internal/oit/reference.go | tar -xf -
@@ -61,7 +70,7 @@ python3 -B -m tests.management.channel_ab --selection
 
 ### 业务页 ds_012 筛选 · 临时集成验收
 
-在另一空白专用卷、隔离引擎和全新临时检出运行，绑定夹具需独占回环端口 18737。[渠道验收](../tests/management/channel_payables.py) 固定 oit-go #254 ce56d94，另在临时检出叠加 B 和 C 的文件。
+在另一空白专用卷、隔离引擎和 D 的历史提交 `c423e8b` 全新临时检出运行，绑定夹具需独占回环端口 18737。[渠道验收](../tests/management/channel_payables.py) 固定 oit-go #254 ce56d94，另在临时检出叠加 B 和 C 的文件。
 
 ```sh
 git archive b7db8269d303c6f2eff2c89b243bfa552eecf9cd cmd/oit-tools internal/oit/read.go internal/oit/reference.go internal/oit/payables.go tests/oit/payables.sql | tar -xf -
@@ -283,6 +292,6 @@ B 的临时集成检出可用 `tests/management/employee.sh <验收命令及参�
 
 ### #46 整单剩余验收
 
-- 按 #16 验证正式聊天与业务页直达、管理不可用时的热态交付，以及跨进程重试和回读。现有渠道证据来自内部测试接线。
-- 待 #69 正式接入后，从实际 Agent、脚本及扩展逐步核对允许、确认、禁止及撤权。确认回执不可替代业务提交回执。
+- 按 #16 验证正式客户端与渠道传输。管理停机热态直达、跨进程重试和回读仅覆盖隔离纯文本，未覆盖 Agent 崩溃或业务结果恢复。
+- 从实际 Agent、脚本及扩展逐步核对允许、确认、禁止及撤权。确认回执不可替代业务提交回执。
 - #40 仍开放。与 A2、A3、B4、C3 联验两类 Agent、多用户隔离、业务 1–3、Web 与 CLI 的权限及审计一致性、会话与记忆恢复，纳入 #29 自动化验收后再判定隔离试用。

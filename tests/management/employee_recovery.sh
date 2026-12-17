@@ -7,7 +7,8 @@ tmp=$(mktemp -d /tmp/za46.XXXXXXXX)
 trap 'rm -r "$tmp"' EXIT
 b=b7db8269d303c6f2eff2c89b243bfa552eecf9cd
 mkdir "$tmp/src"
-git archive HEAD | tar -xf - -C "$tmp/src"
+# Do not mix newer main-only tool files into the fixed B candidate.
+git archive HEAD -- . ':!cmd/oit-tools' ':!internal/oit' | tar -xf - -C "$tmp/src"
 git archive "$b" cmd/oit-tools internal/oit tests/oit/{identity.sh,testdata/employee_test.go} | tar -xf - -C "$tmp/src"
 git clone -q --shared --no-checkout "${OIT_SRC:-../oit-go}" "$tmp/oit"
 export OIT_SRC="$tmp/oit"
