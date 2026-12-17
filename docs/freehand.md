@@ -193,7 +193,13 @@ docker image rm za40:native
 
 设置 OIT_SRC 指向含 [oit-go #269](https://github.com/hansonyu183/oit-go/pull/269) 的本地仓库，执行 `python3 -B -m tests.channel.reconcile`。在临时归档里按 4b1957c 的工作区配方装入当前渠道适配器，使用隔离 PostgreSQL、真实 Dispatch 和签名 Receiver。员工目录、绑定、探测与推理为合成。触发器保存实际回复但让外层更新报告零行，核对当次签名回读、业务页转聊天重试只执行一次、无终态仍未决，并按两库原 ID 比对。
 
-仅覆盖同一员工共享首发映射的两个入口。#269 的 Dispatch 对已标记 attempted 的记录只回读。映射缺失或尚未标记时仍可能发起交付，不能用于只读恢复扫描。缺少只按本人和原键、消息及会话 ID 查已有记录的上游接口。不据此恢复在线发布、重发或清除未决。
+仅覆盖同一员工共享首发映射的两个入口。#269 固定版 4b1957c 的 Dispatch 对已标记 attempted 的记录只回读。映射缺失或尚未标记时仍可能发起交付，不能用于只读恢复扫描。该版本缺少只按本人和原键、消息及会话 ID 查已有记录的接口。不据此恢复在线发布、重发或清除未决。
+
+### 员工终端双入口与原件恢复（#46）
+
+按[用户安装验收](freehand-install.md)准备独占引擎、空白 256 MiB 的 za-data-alice 卷、断网回环 host 镜像和空闲的 127.0.0.1:18737。OIT_SRC 指向干净的 [oit-go #271 c2c0a1d](https://github.com/hansonyu183/oit-go/blob/c2c0a1d/docs/employee-desk.md) 检出，须同时包含 #269 4b1957c 对象。运行 `python3 -B -m tests.channel.desk`。沿用上述工作区配方和独立私库，使用合成账套、临时密钥与真实员工登录。终端驱动只输入员工按键。管理进程仅持状态唤醒公钥，员工进程不接收管理员凭据。
+
+以业务文本首次交办，冷启动后从聊天入口在同一会话续聊。再次启动 oit-desk 和 employee，重新登录并用首份原件执行 -resume。对照终端回复、渠道库原键和两个 ID、收件库、Freehand transcript 和管理审计。预期两轮回复、一次 status 与一次 wake。推理由本地回环模拟。本项只验终端两个文本入口，未覆盖浏览器选取、单据和筛选的外部核权进程或跨系统恢复。-resume 沿用 Dispatch，不能用于只读扫描。
 
 ### 员工本人入口（#44）
 

@@ -10,14 +10,19 @@ from tests.freehand.linked import archive_oit, sql
 from tests.freehand.quota import postgres
 
 
-def verify(stack):
+def workspace(stack):
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
     upstream = root / "oit-go"
     archive_oit(upstream, "4b1957c05b6702ed1282a3a7c3b6955b8cae5bae")
     subprocess.run(["bash", "tests/firstsend/workspace.sh", root, Path.cwd()], cwd=upstream, check=True)
     adapter = root / "zagent/adapters/channel"
     copyfile("adapters/channel/freehand.go", adapter / "freehand.go")
-    copyfile("tests/channel/testdata/probe.go", adapter / "probe.go")
+    return root, upstream
+
+
+def verify(stack):
+    root, upstream = workspace(stack)
+    copyfile("tests/channel/testdata/probe.go", root / "zagent/adapters/channel/probe.go")
     copyfile("tests/channel/testdata/reconcile_test.go", upstream / "cmd/oit/httpapi/reconcile_test.go")
 
     postgres(stack, root)

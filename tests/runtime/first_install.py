@@ -11,7 +11,7 @@ from tests.scheduler.acceptance import wait
 from tests.tools.acceptance import docker, http
 
 
-def prepare(stack, agent, framework=None):
+def prepare(stack, agent, framework=None, *, presence=None):
     if framework is None:
         framework = os.getenv("ZA49_TEST_FRAMEWORK", "freehand")
     assert framework in ("freehand", "codex", "pi")
@@ -22,7 +22,10 @@ def prepare(stack, agent, framework=None):
     else:
         settings["ZAGENT_RPC_GATEWAY"] = "https://gateway.test/v1"
         settings["ZAGENT_" + framework.upper() + "_IMAGE"] = settings["ZAGENT_IMAGE"]
-    root, env = management(stack, directory=None, OIT_URL=OIT, **settings)
+    options = dict(settings)
+    if presence:
+        options["ZAGENT_PRESENCE_SOCKET"], options["ZAGENT_PRESENCE_PUBLIC_KEY"] = presence
+    root, env = management(stack, directory=None, OIT_URL=OIT, **options)
     govern = governance(root, env)
     bind(stack, root, env, govern)
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
