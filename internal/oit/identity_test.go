@@ -44,43 +44,91 @@ func database(t *testing.T, suffix string) *pgxpool.Pool {
 }
 
 // Separate acceptance client. Never pass login passwords to the binding service.
-func api(t *testing.T, ledger, operator string) (string, string) {
+type acceptanceClient struct {
+	t             *testing.T
+	ledger, token string
+}
+
+func (c acceptanceClient) call(path string, body *bytes.Buffer, out any) {
+	t := c.t
 	t.Helper()
-	call := func(path, token string, out any) {
-		method := "GET"
-		var body bytes.Buffer
-		if token == "" {
-			method = "POST"
-			must(t, json.NewEncoder(&body).Encode(map[string]string{"operator": operator, "password": "abc123"}))
-		}
-		req, err := http.NewRequest(method, server+"/api/v1/"+path, &body)
-		must(t, err)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-OIT-Ledger", ledger)
-		req.Header.Set("X-OIT-Client", "service")
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		must(t, err)
-		defer resp.Body.Close()
-		if resp.StatusCode != 200 {
-			t.Fatalf("%s: HTTP %d", path, resp.StatusCode)
-		}
-		must(t, json.NewDecoder(resp.Body).Decode(out))
+	method := "GET"
+	if body.Len() > 0 {
+		method = "POST"
 	}
+	req, err := http.NewRequest(method, server+"/api/v1/"+path, body)
+	must(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-OIT-Ledger", c.ledger)
+	req.Header.Set("X-OIT-Client", "service")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	must(t, err)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("%s: HTTP %d", path, resp.StatusCode)
+	}
+	must(t, json.NewDecoder(resp.Body).Decode(out))
+}
+
+func loginAs(t *testing.T, ledger, operator string) acceptanceClient {
+	t.Helper()
+	c := acceptanceClient{t: t, ledger: ledger}
+	var body bytes.Buffer
+	must(t, json.NewEncoder(&body).Encode(map[string]string{"operator": operator, "password": "abc123"}))
 	var login struct{ Token string }
-	call("_session/signin", "", &login)
+	c.call("_session/signin", &body, &login)
+	c.token = login.Token
 	var who Identity
-	call("_session", login.Token, &who)
+	c.call("_session", &bytes.Buffer{}, &who)
 	if who != (Identity{ledger, operator}) {
 		t.Fatal("unexpected operator")
 	}
-	var receipt struct{ NativeAmount string }
-	if operator == "worker" {
-		call("sup/v_ab/by-number/AB-1", login.Token, &receipt)
+	return c
+}
+
+func checkReceipts(t *testing.T, s *Service, r Request, ledgers ...string) {
+	t.Helper()
+	ctx := context.Background()
+	got, err := s.Receipts(ctx, r, "AB-1")
+	must(t, err)
+	if len(got) != len(ledgers) {
+		t.Fatal("wrong count")
 	}
-	return login.Token, receipt.NativeAmount
+	for i, l := range ledgers {
+		c := loginAs(t, l, "worker")
+		var receipt struct{ NativeAmount string }
+		c.call("sup/v_ab/by-number/AB-1", &bytes.Buffer{}, &receipt)
+		var stored string
+		must(t, database(t, "_"+l).QueryRow(ctx, "SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id=1").Scan(&stored))
+		if got[i].Source != (Identity{l, "worker"}) || got[i].Number != "AB-1" || got[i].NativeAmount != receipt.NativeAmount || receipt.NativeAmount != stored {
+			t.Fatal("source mismatch")
+		}
+	}
+}
+
+func TestSeparateOwners(t *testing.T) {
+	ctx := context.Background()
+	s, err := New(ctx, database(t, ""), server, nil, nil)
+	must(t, err)
+	sessions := map[string]string{}
+	for ledger, agent := range map[string]string{"east": "alice", "west": "bob"} {
+		id := Identity{ledger, "worker"}
+		b := Binding{agent, id}
+		must(t, s.Reserve(ctx, b, User, true))
+		sessions[ledger] = loginAs(t, ledger, id.Operator).token
+		must(t, s.Connect(ctx, b, sessions[ledger]))
+	}
+	r := Request{Agent: "alice", Sessions: sessions}
+	checkReceipts(t, s, r, "east")
+	r.Ledgers = []string{"west"}
+	if rows, err := s.Receipts(ctx, r, "AB-1"); err == nil || len(rows) != 0 {
+		t.Fatal("other owner's proof accepted")
+	}
+	r.Agent = "bob"
+	checkReceipts(t, s, r, "west")
 }
 
 func TestBinding(t *testing.T) {
@@ -97,9 +145,9 @@ func TestBinding(t *testing.T) {
 	if !errors.Is(s.Reserve(ctx, Binding{"bob", bot.Identity}, User, true), ErrDenied) {
 		t.Fatal("sync created user for dedicated operator")
 	}
-	et, _ := api(t, "east", "worker")
-	wt, _ := api(t, "west", "worker")
-	mt, _ := api(t, "east", "manager")
+	et := loginAs(t, "east", "worker").token
+	wt := loginAs(t, "west", "worker").token
+	mt := loginAs(t, "east", "manager").token
 	for _, token := range []string{"", wt, mt} {
 		if s.Connect(ctx, east, token) == nil {
 			t.Fatal("unverified binding")
@@ -128,27 +176,11 @@ func TestBinding(t *testing.T) {
 		t.Fatal("upstream grant not available")
 	}
 	online := Request{Agent: "alice", Sessions: map[string]string{"east": et, "west": wt}}
-	check := func(r Request, ledgers ...string) {
-		t.Helper()
-		got, err := s.Receipts(ctx, r, "AB-1")
-		must(t, err)
-		if len(got) != len(ledgers) {
-			t.Fatal("wrong count")
-		}
-		for i, l := range ledgers {
-			_, amount := api(t, l, "worker")
-			var stored string
-			must(t, database(t, "_"+l).QueryRow(ctx, "SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id=1").Scan(&stored))
-			if got[i].Source != (Identity{l, "worker"}) || got[i].Number != "AB-1" || got[i].NativeAmount != amount || amount != stored {
-				t.Fatal("source mismatch")
-			}
-		}
-	}
-	check(online, "east")
+	checkReceipts(t, s, online, "east")
 	online.Current = "west"
-	check(online, "west")
+	checkReceipts(t, s, online, "west")
 	online.Ledgers = []string{"east", "west"}
-	check(online, "east", "west")
+	checkReceipts(t, s, online, "east", "west")
 	denied := func(r Request) {
 		t.Helper()
 		if rows, err := s.Receipts(ctx, r, "AB-1"); err == nil || len(rows) != 0 {
@@ -167,7 +199,7 @@ func TestBinding(t *testing.T) {
 	_, err = westDB.Exec(ctx, "UPDATE isolated.mup_role_priv SET actions=''")
 	must(t, err)
 	denied(online)
-	check(Request{Agent: "alice", Sessions: online.Sessions}, "east")
+	checkReceipts(t, s, Request{Agent: "alice", Sessions: online.Sessions}, "east")
 	_, err = westDB.Exec(ctx, "UPDATE isolated.mup_role_priv SET actions='A'")
 	must(t, err)
 	eastDB := database(t, "_east")
@@ -184,7 +216,7 @@ func TestBinding(t *testing.T) {
 		t.Fatal("primary unavailable")
 	}
 	online.Ledgers = nil
-	check(online, "west")
+	checkReceipts(t, s, online, "west")
 	must(t, s.Stop(ctx, west, Unbound))
 	denied(online)
 	if s.Connect(ctx, west, wt) == nil {

@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS oit_bindings (
  agent text NOT NULL REFERENCES oit_agents,
  is_primary boolean NOT NULL,
  state text NOT NULL DEFAULT 'reserved' CHECK(state IN ('reserved','active','disabled','revoked','unbound')),
+ grant_requested boolean NOT NULL DEFAULT false,
  sealed bytea,
  PRIMARY KEY(ledger,operator),
  UNIQUE(agent,ledger)
@@ -134,26 +135,23 @@ func (s *Service) Connect(ctx context.Context, b Binding, token string) error {
 }
 
 // Stop commits denial before contacting the issuer. A failed revocation
-// leaves the sealed credential inaccessible to reads and available for retry.
+// leaves a pending request for idempotent revocation by binding.
 func (s *Service) Stop(ctx context.Context, b Binding, reason StopReason) error {
 	switch reason {
 	case Revoked, Disabled, Unbound:
 	default:
 		return ErrDenied
 	}
-	var sealed []byte
-	err := s.db.QueryRow(ctx, `UPDATE oit_bindings SET state=$4
- WHERE agent=$1 AND ledger=$2 AND operator=$3 RETURNING sealed`, b.Agent, b.Ledger, b.Operator, reason).Scan(&sealed)
-	if err != nil || sealed == nil {
+	var pending bool
+	err := s.db.QueryRow(ctx, `UPDATE oit_bindings SET state=$4,sealed=NULL
+ WHERE agent=$1 AND ledger=$2 AND operator=$3 RETURNING grant_requested`, b.Agent, b.Ledger, b.Operator, reason).Scan(&pending)
+	if err != nil || !pending {
 		return err
 	}
-	grant, err := s.open(b, sealed)
-	if err != nil {
-		return err
-	}
-	if s.grants.Revoke(ctx, b, grant) != nil {
+	if s.grants == nil || s.grants.Revoke(ctx, b) != nil {
 		return ErrOffline
 	}
-	_, err = s.db.Exec(ctx, `UPDATE oit_bindings SET sealed=NULL WHERE agent=$1 AND ledger=$2 AND operator=$3 AND sealed=$4`, b.Agent, b.Ledger, b.Operator, sealed)
+	_, err = s.db.Exec(ctx, `UPDATE oit_bindings SET grant_requested=false
+ WHERE agent=$1 AND ledger=$2 AND operator=$3`, b.Agent, b.Ledger, b.Operator)
 	return err
 }
