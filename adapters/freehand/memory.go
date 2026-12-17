@@ -111,3 +111,31 @@ func memory(ctx context.Context, tx pgx.Tx, s Scope, m Message, resume bool, pin
 }
 
 var ErrMemoryChanged = errors.New("preferences changed, start a new conversation")
+
+// ForHistory restricts a copy of the trusted Inbox to history consumption.
+// Use it for both acquisition and reuse, including already held summaries.
+// A signed receipt read on the original Inbox remains available after edits.
+func (b Inbox) ForHistory() Inbox {
+	current, db := b.Current, b.DB
+	b.Current = func(ctx context.Context, purpose, id, conversation string) (Scope, error) {
+		if current == nil || db == nil || purpose != "read" {
+			return Scope{}, errSource
+		}
+		s, err := current(ctx, purpose, id, conversation)
+		if err != nil {
+			return Scope{}, err
+		}
+		// Only the first native turn pins the version. A later turn can quote
+		// that same preference. Local command receipts have no native session.
+		err = db.QueryRow(ctx, `SELECT 1 FROM freehand_messages m
+ JOIN freehand_messages first_turn USING(ledger,operator_id,agent,conversation,native_session)
+ WHERE (m.ledger,m.operator_id,m.agent,m.message_id,m.conversation)=($1,$2,$3,$4,$5)
+ AND m.reply IS NOT NULL AND first_turn.turn=1
+ AND (first_turn.memory_version=0 OR first_turn.memory_version=(
+   SELECT max(memory_version) FROM freehand_messages
+   WHERE ledger=$1 AND operator_id=$2 AND agent=$3 AND preferences IS NOT NULL
+ ))`, s.Ledger, s.Operator, s.Agent, id, conversation).Scan(nil)
+		return s, err
+	}
+	return b
+}

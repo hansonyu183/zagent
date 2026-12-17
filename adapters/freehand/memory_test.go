@@ -79,6 +79,13 @@ func TestPersonalMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	send("lookup", "first", "/记忆", "格式=表格")
+	history := b.ForHistory()
+	if _, err = history.Read(ctx, "lookup", "first"); err == nil {
+		t.Fatal("local preference receipt reusable")
+	}
+	if _, err = history.Read(ctx, "d", "first"); err != nil {
+		t.Fatal(err)
+	}
 	b.CheckAB = nil
 	if _, err = b.Read(ctx, "lookup", "first"); err == nil {
 		t.Fatal("prior source not rechecked")
@@ -89,6 +96,12 @@ func TestPersonalMemory(t *testing.T) {
 	send("f", "second", "two", "recorded")
 	capture("格式=列表")
 	send("g", "prefs", "/记忆 忘记 格式", "已忘记格式")
+	if _, err = history.Read(ctx, "d", "first"); err == nil {
+		t.Fatal("old preference reusable")
+	}
+	if _, err = history.Read(ctx, "f", "second"); err == nil {
+		t.Fatal("forgotten preference reusable")
+	}
 	reject("h", "second", "continue", freehand.ErrMemoryChanged)
 	send("i", "third", "three", "recorded")
 	capture("")
