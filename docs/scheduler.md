@@ -46,7 +46,7 @@ err := (scheduler.Queue{DB: db}).SignalTask(ctx, ref.Agent, ref.Plan, ref.Occurr
     })
 ```
 
-调度器持有目标 Agent 行锁，复用事件计划的去重与取消规则，核对调度和计划资源权限。回调使用传入事务，不能自行提交或回滚。子任务在回调中按当前组织契约锁定快照，改用 `RegisterChild(ctx, tx, parent.ID, actor, ref, directory.CheckDispatch)`。回调返回错误或原批次没有绑定返回的 UUID 时整笔回滚。仅在方法成功返回后使用登记结果。提交结果不明时按原三元组核对，不能换事件重发。领取仍须核实当前权限。
+调度器持有目标 Agent 行锁，复用事件计划的去重与取消规则，核对调度和计划资源权限。回调使用传入事务，不能自行提交或回滚。跨人员子任务按[组织关系核验示例](organization.md#51-受信宿主的人员关系核验)向 RegisterChild 传入 `organization.CheckDispatchIn(tx)`，在同一事务锁定组织快照。回调返回错误或原批次没有绑定返回的 UUID 时整笔回滚。仅在方法成功返回后使用登记结果。提交结果不明时按原三元组核对，不能换事件重发。领取仍须核实当前权限。
 
 2026-12-17，Go 1.26.6、专用 PostgreSQL 18.4。按 [#52 隔离组合](recovery.md) 在含 #122 e293ccd 的临时树装入 task.go，复制 `tests/scheduler/testdata/signal_test.go` 到 internal/scheduler。在独立空库执行 `ZAGENT_QUEUE_TEST=1 go test -tags collaboration -race -count=1 -run '^TestSignalTask$' ./internal/scheduler`。登记拒绝后两表无残留。提交前独立连接核对领取阻塞及数据不可见，提交后两个领取请求仅一个获得原批次，重复事件不调用登记。另与 #72 bb37dda 的 TestPersonnelDispatch 组合，移除临时 export_test.go 和手写调度锁，回调保留组织快照锁。合成组织、隔离 oit-go 7c31386，直属和跨级登记通过，无关系和调岗后的原上级登记回滚。未接真实人员来源或生产派发。
 
