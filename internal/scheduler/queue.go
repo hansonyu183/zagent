@@ -33,6 +33,7 @@ type execution struct {
 }
 
 type Request struct {
+	register                                                  func(pgx.Tx) (string, error)
 	source                                                    execution
 	Action, Plan, Task, Text, Kind, Event, Priority, Resource string
 	At                                                        *time.Time
