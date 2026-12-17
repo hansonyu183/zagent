@@ -10,7 +10,6 @@ import (
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/freehandhost/local"
 	"github.com/hansonyu183/zagent/internal/oit"
-	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -56,21 +55,7 @@ func (h Freehand[M, R]) SyncHistory(ctx context.Context, who oit.Identity, id in
 	if r == nil {
 		return freehand.ErrUnknown
 	}
-	owner, err := freehandhost.ResolveSelf(ctx, h.Platform, who)
-	if err != nil {
-		return err
-	}
-	b := r.Inbox
-	b.Current = func(ctx context.Context, purpose, mid, cid string) (freehand.Scope, error) {
-		s, err := freehandhost.ResolveSelf(ctx, h.Platform, who)
-		if err != nil {
-			return freehand.Scope{}, err
-		}
-		return s, r.CheckSource(ctx, s, purpose, mid, cid)
-	}
-	b.CheckAB = r.DocumentCheck(who)
-	index := freehand.HistoryIndex{Inbox: b, Permit: permit}
-	return index.RunBatch(ctx, scheduler.Queue{DB: h.Platform}, owner, id, attempt)
+	return r.RunHistoryBatch(ctx, who, id, attempt, permit)
 }
 
 // Probe takes the authenticated Channel.Probe actor. Only a verified sleeping

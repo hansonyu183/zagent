@@ -17,6 +17,7 @@ import (
 	"github.com/hansonyu183/zagent/adapters/freehand"
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -125,35 +126,53 @@ func (r Receiver) Read(ctx context.Context, id, conversation, proof string) (str
 	return b.Read(ctx, id, conversation)
 }
 
-// DocumentCheck shares the host's AB checker for a verified employee.
-// Current must independently bind each operation to this employee.
-func (r Receiver) DocumentCheck(who oit.Identity) func(context.Context, freehand.Scope, string) error {
-	if r.CheckABReference == nil {
-		return nil
-	}
-	return func(ctx context.Context, s freehand.Scope, number string) error {
+// bind is private. The caller must authenticate who and restrict the operation.
+func (r Receiver) bind(who oit.Identity) freehand.Inbox {
+	b := r.Inbox
+	b.CheckAB = func(ctx context.Context, s freehand.Scope, number string) error {
+		if r.CheckABReference == nil {
+			return denied
+		}
 		return r.CheckABReference(ctx, oit.Binding{Agent: s.Agent, Identity: who}, s.Ledger, number)
 	}
-}
-
-// Bind Current on a value copy. Concurrent calls must not share a verified identity.
-func (r Receiver) authorized(proof, purpose, id, conversation, digest string) (freehand.Inbox, error) {
-	who, err := verify(r.MessageKey, proof, purpose, id, conversation, digest, time.Now().Unix())
-	if err != nil || r.Platform == nil || r.CheckSource == nil {
-		return freehand.Inbox{}, denied
-	}
-	r.Inbox.CheckAB = r.DocumentCheck(who)
-	r.Inbox.Current = func(ctx context.Context, op, mid, cid string) (freehand.Scope, error) {
-		if op != purpose || mid != id || cid != conversation {
-			return freehand.Scope{}, denied
-		}
+	b.Current = func(ctx context.Context, op, mid, cid string) (freehand.Scope, error) {
 		s, err := freehandhost.ResolveSelf(ctx, r.Platform, who)
 		if err != nil {
 			return freehand.Scope{}, err
 		}
 		return s, r.CheckSource(ctx, s, op, mid, cid)
 	}
-	return r.Inbox, nil
+	return b
+}
+
+// RunHistoryBatch consumes a trusted employee's scheduled claim after local
+// admission. The bound Inbox never leaves the private history operation.
+func (r Receiver) RunHistoryBatch(ctx context.Context, who oit.Identity, id int64, attempt int, permit freehand.HistoryPermit) error {
+	if r.Platform == nil || r.CheckSource == nil {
+		return denied
+	}
+	owner, err := freehandhost.ResolveSelf(ctx, r.Platform, who)
+	if err != nil {
+		return err
+	}
+	index := freehand.HistoryIndex{Inbox: r.bind(who), Permit: permit}
+	return index.RunBatch(ctx, scheduler.Queue{DB: r.Platform}, owner, id, attempt)
+}
+
+func (r Receiver) authorized(proof, purpose, id, conversation, digest string) (freehand.Inbox, error) {
+	who, err := verify(r.MessageKey, proof, purpose, id, conversation, digest, time.Now().Unix())
+	if err != nil || r.Platform == nil || r.CheckSource == nil {
+		return freehand.Inbox{}, denied
+	}
+	b := r.bind(who)
+	current := b.Current
+	b.Current = func(ctx context.Context, op, mid, cid string) (freehand.Scope, error) {
+		if op != purpose || mid != id || cid != conversation {
+			return freehand.Scope{}, denied
+		}
+		return current(ctx, op, mid, cid)
+	}
+	return b, nil
 }
 
 func verify(key ed25519.PublicKey, proof, purpose, id, conversation, digest string, now int64) (oit.Identity, error) {
