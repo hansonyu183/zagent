@@ -20,3 +20,9 @@ func TestTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestDeploymentRequiresVersion(t *testing.T) {
+	if _, err := next(Command{Action: "deploy", Mode: "sandbox"}, Install{}); err == nil {
+		t.Fatal("accepted empty version")
+	}
+}

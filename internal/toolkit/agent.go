@@ -48,9 +48,10 @@ func (l Library) agent(w http.ResponseWriter, r *http.Request) {
 	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	hash := sha256.Sum256([]byte(token))
+	encoded := hex.EncodeToString(hash[:])
 	id := ""
 	for agent, p := range d {
-		if hmac.Equal([]byte(p.TokenSHA256), []byte(hex.EncodeToString(hash[:]))) {
+		if hmac.Equal([]byte(p.TokenSHA256), []byte(encoded)) {
 			id = agent
 			break
 		}
@@ -73,7 +74,7 @@ func (l Library) agent(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		result, err = l.use(r.Context(), id, tool, d[id].Keys[tool], r.Pattern == "POST /request/{tool}", input)
+		result, err = l.use(r.Context(), id, tool, d[id], r.Pattern == "POST /request/{tool}", input)
 	}
 	if err != nil {
 		w.WriteHeader(Code(err))
@@ -107,7 +108,7 @@ type Receipt struct {
 	Signature string `json:"signature"`
 }
 
-func (l Library) use(ctx context.Context, id, tool, key string, request bool, input []byte) (any, error) {
+func (l Library) use(ctx context.Context, id, tool string, p Principal, request bool, input []byte) (any, error) {
 	tx, err := l.DB.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -124,15 +125,15 @@ func (l Library) use(ctx context.Context, id, tool, key string, request bool, in
 	case request:
 		action = "request"
 		result = map[string]string{"requested": tool}
-	case !i.Enabled || !i.Granted || len(key) < 32:
+	case !i.Enabled || !i.Granted || !p.allows(tool):
 		err = denied
 	default:
-		// Only the independent tool service holds the signing key. The container
+		// Sign outside the runtime with the authenticated principal’s key. The container
 		// receives one framed payload and never sees the token or signing key.
 		var digest string
 		digest, err = l.Runtime.execute(ctx, tool, i, hex.EncodeToString(input))
 		if err == nil {
-			mac := hmac.New(sha256.New, []byte(key))
+			mac := hmac.New(sha256.New, []byte(p.Keys[tool]))
 			mac.Write([]byte(strings.Join([]string{id, tool, i.Version, digest}, "\x00")))
 			result = Receipt{id, i.Version, digest, hex.EncodeToString(mac.Sum(nil))}
 		}

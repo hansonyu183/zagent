@@ -17,6 +17,8 @@ const owner = "com.zagent.agent"
 
 var agentID = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,62}$")
 
+func ValidAgentID(id string) bool { return agentID.MatchString(id) }
+
 type manager struct {
 	client http.Client
 	image  string
@@ -40,7 +42,7 @@ func OwnedID(ctx context.Context, socket, agent string) (string, int) {
 
 func (m *manager) inspect(ctx context.Context, id string) (container, int) {
 	var c container
-	if !agentID.MatchString(id) {
+	if !ValidAgentID(id) {
 		return c, 400
 	}
 	code := m.engine(ctx, "GET", "containers/zagent-"+id+"/json", nil, decode(&c))
@@ -93,7 +95,7 @@ type resources struct {
 func (m *manager) operation(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("agent")
-		if action == "create" && !agentID.MatchString(id) {
+		if action == "create" && !ValidAgentID(id) {
 			w.WriteHeader(400)
 			return
 		}

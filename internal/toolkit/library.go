@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/hansonyu183/zagent/internal/sandbox"
 )
 
 var (
@@ -30,6 +32,11 @@ type Principal struct {
 	Templates   []string
 	TokenSHA256 string
 	Keys        map[string]string
+	Allowed     []string
+}
+
+func (p Principal) allows(tool string) bool {
+	return slices.Contains(p.Allowed, tool) && len(p.Keys[tool]) >= 32
 }
 
 func readDirectory(path string) (Directory, error) {
@@ -41,10 +48,12 @@ func readDirectory(path string) (Directory, error) {
 	seen := map[string]bool{}
 	for id, p := range d {
 		token, err := hex.DecodeString(p.TokenSHA256)
-		if !identifier.MatchString(id) || err != nil || len(token) != sha256.Size || seen[string(token)] {
+		if !sandbox.ValidAgentID(id) || err != nil || len(token) != sha256.Size || seen[string(token)] {
 			return nil, unavailable
 		}
 		seen[string(token)] = true
+		p.TokenSHA256 = strings.ToLower(p.TokenSHA256)
+		d[id] = p
 	}
 	return d, nil
 }

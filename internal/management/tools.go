@@ -2,8 +2,7 @@ package management
 
 import (
 	"context"
-	"encoding/json"
-	"io"
+
 	"net/http"
 
 	"github.com/hansonyu183/zagent/internal/toolkit"
@@ -13,6 +12,7 @@ func (s *service) tools(mux *http.ServeMux, socket, image, path string) error {
 	if _, err := s.db.Exec(context.Background(), toolkit.Schema); err != nil {
 		return err
 	}
+	mux.HandleFunc("GET /tools.yaml", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "contracts/tools.yaml") })
 	l := toolkit.Library{DB: s.db, Runtime: toolkit.Runtime{Socket: socket, Image: image}, DirectoryFile: path}
 	mux.HandleFunc("GET /tools/history", s.protected(func(w http.ResponseWriter, r *http.Request, u session) {
 		events, err := l.History(r.Context())
@@ -28,9 +28,7 @@ func (s *service) tools(mux *http.ServeMux, socket, image, path string) error {
 	}))
 	mux.HandleFunc("POST /tools", s.protected(func(w http.ResponseWriter, r *http.Request, u session) {
 		var c toolkit.Command
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&c) != nil || dec.Decode(new(any)) != io.EOF {
+		if !decodeJSON(w, r, 65536, &c) {
 			s.record(w, r, u, 400, "")
 			return
 		}

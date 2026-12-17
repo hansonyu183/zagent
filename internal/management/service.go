@@ -55,11 +55,15 @@ func reply(w http.ResponseWriter, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst) == nil && dec.Decode(new(any)) == io.EOF
+}
+
 func (s *service) login(w http.ResponseWriter, r *http.Request) {
 	var c struct{ Operator, Password, Ledger string }
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&c) != nil || dec.Decode(new(any)) != io.EOF || c.Password == "" || c.Operator == "" {
+	if !decodeJSON(w, r, 4096, &c) || c.Password == "" || c.Operator == "" {
 		s.record(w, r, session{}, 400, "")
 		return
 	}
