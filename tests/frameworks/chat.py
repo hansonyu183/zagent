@@ -20,26 +20,29 @@ class Chat(BaseHTTPRequestHandler):
         messages = request["messages"]
         self.server.requests.append(messages)
         call = len(self.server.requests) == 1 and not self.server.resume
-        if call:
+        self.stream("./receipt" if call else None, "continued" if self.server.resume else "recorded")
+
+    def stream(self, command, reply, cost=None):
+        if command:
             delta = {
                 "tool_calls": [
                     {
                         "index": 0,
                         "id": "call_probe",
                         "type": "function",
-                        "function": {"name": "bash", "arguments": json.dumps({"command": "./receipt"})},
+                        "function": {"name": "bash", "arguments": json.dumps({"command": command})},
                     }
                 ]
             }
         else:
-            delta = {"content": "continued" if self.server.resume else "recorded"}
+            delta = {"content": reply}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         for data, finish in [
             ({"role": "assistant"}, None),
             (delta, None),
-            ({}, "tool_calls" if call else "stop"),
+            ({}, "tool_calls" if command else "stop"),
         ]:
             chunk = {
                 "id": "chatcmpl-test",
@@ -49,6 +52,8 @@ class Chat(BaseHTTPRequestHandler):
             }
             if finish:
                 chunk["usage"] = {"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14}
+                if cost is not None:
+                    chunk["usage"]["cost"] = cost
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
 
