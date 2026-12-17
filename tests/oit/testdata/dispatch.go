@@ -97,9 +97,9 @@ func TestPersonnelDispatch(t *testing.T) {
 	// Queue.Handle(signal) commits independently. In this test build use the
 	// original transaction primitive under the scheduler lock, so a rejected
 	// edge can never become a claimable ordinary batch.
-	attach := func(parent collaboration.Task, op, event string, want bool) collaboration.Task {
+	attach := func(parent collaboration.Task, from, op, event string, want bool) collaboration.Task {
 		t.Helper()
-		a := agents[op]
+		actor, a := agents[from], agents[op]
 		ref := collaboration.BatchRef{Agent: a, Plan: "work", Occurrence: event}
 		var task collaboration.Task
 		err := commit(func(tx pgx.Tx) error {
@@ -117,7 +117,7 @@ func TestPersonnelDispatch(t *testing.T) {
 				if err = tx.QueryRow(ctx, "SELECT 1 FROM org_snapshots WHERE ledger='east' FOR SHARE").Scan(nil); err != nil {
 					return err
 				}
-				task, err = collaboration.RegisterChild(ctx, tx, parent.ID, parent.Owner, ref, directory.CheckDispatch)
+				task, err = collaboration.RegisterChild(ctx, tx, parent.ID, actor, ref, directory.CheckDispatch)
 			}
 			return err
 		})
@@ -136,15 +136,15 @@ func TestPersonnelDispatch(t *testing.T) {
 		check(err)
 		check(db.QueryRow(ctx, `SELECT 1 FROM collaboration_current_tasks t JOIN scheduler_batches b ON b.id=t.batch_id
  WHERE b.collaboration_id=t.id AND t.id=$1 AND t.owner=$2 AND t.occurrence=$3
- AND coalesce(t.parent_id::text,'')=$4 AND t.dispatched_by=$5 AND NOT t.paused`, task.ID, a, event, parent.ID, taskDispatcher(parent, a)).Scan(nil))
+ AND coalesce(t.parent_id::text,'')=$4 AND t.dispatched_by=$5 AND NOT t.paused`, task.ID, a, event, parent.ID, actor).Scan(nil))
 		return task
 	}
-	root := attach(collaboration.Task{}, "manager", "root", true)
-	lead := attach(root, "lead", "direct", true)
-	peer := attach(root, "peer", "parallel", true)
+	root := attach(collaboration.Task{}, "manager", "manager", "root", true)
+	lead := attach(root, "manager", "lead", "direct", true)
+	peer := attach(root, "manager", "peer", "parallel", true)
 	worker := agents["worker"]
 	claim := func() any { return run(worker, scheduler.Request{Action: "claim"}) }
-	attach(peer, "worker", "unrelated", false)
+	attach(peer, "peer", "worker", "unrelated", false)
 	if claim() != nil {
 		t.Fatal("unrelated dispatch executable")
 	}
@@ -154,7 +154,10 @@ func TestPersonnelDispatch(t *testing.T) {
 	}
 	execute := func(task collaboration.Task, allow bool) {
 		t.Helper()
-		b := claim().(scheduler.Batch)
+		b, ok := claim().(scheduler.Batch)
+		if !ok {
+			t.Fatal("existing task was not claimable")
+		}
 		check(db.QueryRow(ctx, "SELECT 1 FROM collaboration_current_tasks WHERE id=$1 AND batch_id=$2 AND owner=$3 AND NOT paused", task.ID, b.ID, worker).Scan(nil))
 		rows, err := ids.Receipts(ctx, oit.Request{Agent: worker, Ledgers: []string{"east"}, Sessions: map[string]string{"east": token}}, b.Task)
 		report := scheduler.Request{ID: b.ID, Attempt: b.Attempt, Action: "done"}
@@ -171,31 +174,36 @@ func TestPersonnelDispatch(t *testing.T) {
 			report.Progress = "source denied"
 		}
 		run(worker, report)
+		check(db.QueryRow(ctx, "SELECT 1 FROM scheduler_batches WHERE id=$1 AND collaboration_id=$2 AND state=$3", b.ID, task.ID, report.Action).Scan(nil))
 		t.Logf("worker batch %d %s", b.ID, report.Action)
 	}
-	execute(attach(root, "worker", "cross-level", true), true)
-	old := attach(lead, "worker", "existing", true)
-	revoked := attach(lead, "worker", "existing-recheck", true)
+	execute(attach(root, "manager", "worker", "cross-level", true), true)
+	old := attach(lead, "lead", "worker", "existing", true)
+	revoked := attach(lead, "lead", "worker", "existing-recheck", true)
 	roster.People[3].Superior = "peer"
 	check(directory.Refresh(ctx, "east"))
-	attach(lead, "worker", "former", false)
-	current := attach(peer, "worker", "new", true)
+	attach(lead, "lead", "worker", "former", false)
+	current := attach(peer, "peer", "worker", "new", true)
 	execute(old, true)
-	_, err = east.Exec(ctx, "DELETE FROM isolated.mup_role_priv WHERE role_id='buyer'")
+	tag, err := east.Exec(ctx, "DELETE FROM isolated.mup_role_priv WHERE role_id='buyer'")
 	check(err)
+	if tag.RowsAffected() != 1 {
+		t.Fatal("expected one source permission")
+	}
 	execute(revoked, false)
-	_, err = db.Exec(ctx, "UPDATE gov_templates SET rules=rules-'tool:oit' WHERE name='reader'")
+	_, err = ids.Organization(ctx, oit.Request{Agent: worker, Sessions: map[string]string{"east": token}})
 	check(err)
+	check(commit(func(tx pgx.Tx) error {
+		_, err := governance.Assign(ctx, tx, governance.Assignment{Scope: "agent:" + worker, Template: "schedule"})
+		return err
+	}))
 	if claim() != nil {
 		t.Fatal("platform revocation ignored")
 	}
-	check(db.QueryRow(ctx, `SELECT 1 FROM scheduler_batches b JOIN collaboration_current_tasks t ON b.collaboration_id=t.id
- WHERE t.id=$1 AND b.attempt=0 AND b.state='queued' AND t.owner=$2 AND NOT t.paused`, current.ID, worker).Scan(nil))
-}
-
-func taskDispatcher(parent collaboration.Task, owner string) string {
-	if parent.ID == "" {
-		return owner
+	var pending int64
+	check(db.QueryRow(ctx, `SELECT b.id FROM scheduler_batches b JOIN collaboration_current_tasks t ON b.collaboration_id=t.id
+ WHERE t.id=$1 AND b.attempt=0 AND b.state='queued' AND t.owner=$2 AND NOT t.paused`, current.ID, worker).Scan(&pending))
+	if run(worker, scheduler.Request{Action: "status", ID: pending}).(scheduler.Batch).Blocked != "permission_denied" {
+		t.Fatal("missing current permission block")
 	}
-	return parent.Owner
 }
