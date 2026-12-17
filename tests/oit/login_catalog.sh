@@ -46,4 +46,8 @@ fi
 [[ $("${db[@]}" za35 -e "SELECT CONCAT(m.modu_id,'/',p.priv_obj_id,':',v.voucher_type,':',r.user_id,':',g.actions)
  FROM mup_modu_obj m JOIN mup_priv_obj p USING(obj_id) JOIN app_voucher_type v ON v.obj_id=p.priv_obj_id
  JOIN mup_role_priv g USING(priv_obj_id) JOIN mup_user_role r USING(role_id)") == sup/v_ab:AB:reader:A ]]
+if [[ ${1:-} == freehand ]]; then
+  export ZA35_MY_CNF="$tmp/probe.cnf"
+  printf '[client]\nuser=probe\npassword=localonly\nsocket=%s\n' "$ZA43_LOGIN" >"$ZA35_MY_CNF"
+fi
 tests/oit/identity.sh login "${1:-}"

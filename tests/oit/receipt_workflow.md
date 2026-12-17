@@ -33,10 +33,10 @@ tests/oit/receipt_baseline.sh
 - S1 账单 1 关联 [DX 期初](https://github.com/hansonyu183/oit-go/blob/03f20a68f0d34adf2f23158650865d0606558f47/internal/store/party_cx.go#L201-L213) 81 行 1，C/A 为 50.00，以及 [DB 核销](https://github.com/hansonyu183/oit-go/blob/03f20a68f0d34adf2f23158650865d0606558f47/internal/store/supplier_payment_posting.go#L246) 82 行 2，C/B 为 10.00。两条历史流水均须保留。
 - 后续按实际 AB 的 voucher_id 和新 bill_id 单列增量，正常审核应新增该单一笔 C/A，金额对照单头。反审核仅撤本单，历史未结仍为 40.00。此处未办理或预写 AB。
 
-## 未解条件
+## 上游已验与未解条件
 
-- 上述可引用量只由样本配置和 SQL 核对。尚未在完整写服务上按在线身份读取 AA 候选、核对开放期间、编号、物资与成本配置。精简 PostgreSQL 表不满足完整写服务装配要求。
-- 仍需独占合成账套的有效时区、原生路由和采购、单号解析、过账服务。按 ID 办理要求 isolatedDrafts 与 isolatedPosting，修改另需 isolatedReceiptEdits。送审及撤回本身不依赖修改开关。
+- [oit-go #258 证据](https://github.com/hansonyu183/oit-go/blob/7c31386c0200c1d895a436dac12e310b9c5b155e/tests/receipt/README.md) 已在独立装配核对 AA-91 的时区、开放期间、物资配置、分仓成本池和模式 B。原生服务已装配，但两名合成人员读取均被拒。10 U 为 SQL 初值，不能计为本人可引用。未重跑该样本。
+- 另一获权样本沿用 [#116](https://github.com/hansonyu183/zagent/pull/116) 的 Freehand 与 #257、#258 的在线只读结果。manager 通过 voucher:AB 与 order_read 交集核对 AA-1 第 2 行剩余 5.0000、定义和编号预览。不得将该身份移植到 AA-91。四项读取均不能办理或离线写入。
 - 既有只读样本未提供获权制单和审核身份。六项均要求 AA 读取和范围，AB 动作逐项核对，还需创建人范围、本人或他人修改限制、制审分离和相应确认。本轮未变更账号或权限，未核验实际办理、审批、响应截断或 Agent 链路。
 
 ## 解除阻塞后的取证顺序（未执行）
