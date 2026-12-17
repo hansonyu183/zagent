@@ -34,10 +34,8 @@ def verify(stack):
     subprocess.run(["go", "test", "-race", "-tags", "collaboration", "-c", "-o", root / "driver",
                     "./tests/rpc"], check=True)
     for db, schema in (("postgres_grants", src / "internal/agentgrant/schema.sql"),
-                       ("postgres_ledger", "tests/management/ledger.sql"),
-                       ("postgres", "internal/collaboration/schema.sql")):
-        if db != "postgres":
-            subprocess.run(["createdb", db], env=host, check=True)
+                       ("postgres_ledger", "tests/management/ledger.sql")):
+        subprocess.run(["createdb", db], env=host, check=True)
         subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", db, "-f", schema], env=host, check=True)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -53,9 +51,11 @@ def verify(stack):
     for agent, owner in OWNERS.items():
         govern("create", id=agent, department=agent, kind="dedicated", owner=owner)
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
+    govern("template", name="events", rules={"tool:scheduler": "allow"})
     shell_fixture(govern, [a for a, f in FRAMEWORK.items() if f != "freehand"])
     targets = {}
     for agent, framework in FRAMEWORK.items():
+        govern("assign", scope="department:" + agent, template="events")
         govern("activate", agent=agent, enabled=True)
         govern("model", agent=agent, key="local", model="probe", rate=2)
         govern("framework", agent=agent, framework=framework, native={}, expectedVersion=0)
@@ -70,32 +70,44 @@ def verify(stack):
     def evidence(pending):
         rows, calls = [], {a: [] for a in targets}
         for sender, target in RESPONDER.items():
-            for mode in ("send", "stop"):
+            for mode in ("send", "pause", "revoke"):
                 task = sender + "-" + mode
-                state = "pending" if pending else ("approved" if mode == "send" else "revoked")
+                state = "pending" if pending else ("revoked" if mode == "revoke" else "approved")
                 actor = "" if pending else OWNERS.get(target, target)
-                rows.append("|".join((task, sender, target, state, actor)))
+                paused = "t" if not pending and mode == "pause" else "f"
+                rows.append("|".join((task, sender, target, state, actor, paused)))
                 if not pending:
                     calls[target].append(f"{task} work ping")
                     if mode == "send":
                         calls[sender].append(f"{task} return pong-{task}")
-        assert sorted(rows) == sorted(sql(host, """
-            SELECT scope->>'Task', requester, responder, state, decided_by FROM collaboration_requests
-            WHERE (decided_at IS NULL)=(state='pending') AND (stopped_at IS NOT NULL)=(state='revoked')
-              AND scope::text NOT LIKE '%pong-%'
-        """))
+        records = sql(host, """
+            SELECT r.id,r.task_id,b.id,b.occurrence,r.requester,r.responder,r.state,r.decided_by,t.paused
+            FROM collaboration_requests r JOIN collaboration_tasks t ON t.id=r.task_id
+            JOIN scheduler_batches b ON (b.id,b.agent,b.plan,b.occurrence)=(t.batch_id,t.agent,t.plan,t.occurrence)
+            WHERE t.owner=r.responder AND b.agent=r.responder AND b.plan='echo'
+              AND b.state='queued' AND b.attempt=0
+              AND (r.decided_at IS NULL)=(r.state='pending') AND (r.stopped_at IS NOT NULL)=(r.state='revoked')
+              AND r.scope::text NOT LIKE '%pong-%'
+            ORDER BY b.occurrence
+        """)
+        ids = [line.split("|", 3) for line in records]
+        assert [row[3] for row in ids] == sorted(rows)
+        links = [row[:3] for row in ids]
+        if pending:
+            assert all(len(set(column)) == len(rows) for column in zip(*links))
         for agent, cid in targets.items():
             log = docker("exec", cid, "sh", "-ec", "if test -f collab.calls; then cat collab.calls; fi")
             assert sorted(log.splitlines()) == sorted(calls[agent]), agent
         print("SQL and isolated calls matched", len(rows), sum(map(len, calls.values())), flush=True)
+        return links
 
     with subprocess.Popen([root / "driver", "-test.run=^TestHandoff$", "-test.timeout=120s"], env=driver,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         assert proc.stdout.readline().strip() == "pending"
-        evidence(True)
+        links = evidence(True)
         output, _ = proc.communicate("continue\n")
         assert proc.returncode == 0, output
-    evidence(False)
+    assert evidence(False) == links
 
 
 if __name__ == "__main__":
