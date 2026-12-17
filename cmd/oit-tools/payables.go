@@ -25,28 +25,31 @@ type payableReply struct {
 	Result *oit.PayableResult `json:"result,omitempty"`
 }
 
-func (h host) payableLogin(ledger, operator string, login browserLogin) oit.PayableSession {
+func (h host) payableLogin(ledger, operator string, login browserLogin) oit.BrowserSession {
 	d := login.Data
 	if h.Payables.Tool == "" || login.Code == nil || *login.Code != 0 || login.Model != h.Model || ledger != d.Ledger.ID || operator != d.Operator.ID ||
 		d.Routes["report:ds_012"] != h.Payables.Route || !d.Permissions.Resources["reports:report:ds_012"].Read ||
 		d.Application.ReportFacts["ds_012"].Revision != h.Payables.Revision {
-		return oit.PayableSession{}
+		return oit.BrowserSession{}
 	}
-	return oit.PayableSession{Binding: oit.Binding{Agent: h.agent, Identity: oit.Identity{Ledger: ledger, Operator: operator}},
+	return oit.BrowserSession{Binding: oit.Binding{Agent: h.agent, Identity: oit.Identity{Ledger: ledger, Operator: operator}},
 		Token: d.Token, CSRF: d.CSRFToken, Model: login.Model, Revision: h.Payables.Revision, Expires: d.AbsoluteExpiresAt}
 }
 
-func (h host) payablePolicy(ctx context.Context, p oit.PayableSession) string {
+func (h host) payablePolicy(ctx context.Context, p oit.BrowserSession) string {
 	if p.Agent == "" || h.Payables.Tool == "" || p.Model != h.Model || p.Revision != h.Payables.Revision {
 		return "denied"
 	}
-	if h.db.QueryRow(ctx, `SELECT 1 FROM gov_agents WHERE id=$1 AND owner_id IS NULL`, p.Agent).Scan(nil) != nil {
+	return h.onlinePolicy(ctx, h.Payables.Tool)
+}
+func (h host) onlinePolicy(ctx context.Context, tool string) string {
+	if h.db.QueryRow(ctx, `SELECT 1 FROM gov_agents WHERE id=$1 AND owner_id IS NULL`, h.agent).Scan(nil) != nil {
 		return "denied"
 	}
-	return h.policyFor(ctx, "operation:oit:"+h.Payables.Tool)
+	return h.policyFor(ctx, "operation:oit:"+tool)
 }
 
-func (h host) payableCatalog(ctx context.Context, p oit.PayableSession) reply {
+func (h host) payableCatalog(ctx context.Context, p oit.BrowserSession) reply {
 	if state := h.payablePolicy(ctx, p); state != "allow" {
 		return reply{State: state}
 	}
@@ -56,7 +59,7 @@ func (h host) payableCatalog(ctx context.Context, p oit.PayableSession) reply {
 	return reply{State: "ok", Tools: []string{h.Payables.Tool}}
 }
 
-func (h host) queryPayables(ctx context.Context, p oit.PayableSession, q payableRequest) payableReply {
+func (h host) queryPayables(ctx context.Context, p oit.BrowserSession, q payableRequest) payableReply {
 	if q.Filters.Ledger != p.Ledger || q.Filters.Report != "ds_012" || q.Filters.PayableFilters != q.Arguments {
 		return payableReply{State: "invalid"}
 	}
