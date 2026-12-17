@@ -31,7 +31,7 @@ func (u session) oitAdmin() bool {
 // Called under service.mu. Only the latest authorized connection owns a timer.
 // No password, service identity or long-lived grant is available at cold start.
 func (s *service) connectOrganization(token string, u session) {
-	if s.organization == nil || u.ledger == "" {
+	if u.ledger == "" {
 		return
 	}
 	if !u.oitAdmin() {
@@ -65,7 +65,7 @@ func (s *service) disconnectOrganization(token string) {
 }
 
 func (s *service) syncOrganization(w http.ResponseWriter, r *http.Request, u session) {
-	if !u.oitAdmin() {
+	if u.ledger == "" {
 		s.record(w, r, u, 403, "")
 		return
 	}
@@ -84,6 +84,20 @@ func (s *service) syncOrganization(w http.ResponseWriter, r *http.Request, u ses
 		return err
 	})
 	if err != nil {
+		if id != "" {
+			// Publication and its audit entry share one transaction. A later
+			// revocation failure must not generate a second operation.
+			w.Header().Set("X-Operation-ID", id)
+			if errors.Is(err, oit.ErrOffline) {
+				audit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				if _, e := s.db.Exec(audit, "UPDATE management_operations SET code=503,status='revocation-pending' WHERE id=$1", id); e != nil {
+					log.Print("organization revocation pending; audit update failed")
+				}
+			}
+			w.WriteHeader(503)
+			return
+		}
 		code := 503
 		if errors.Is(err, oit.ErrDenied) {
 			code = 403
