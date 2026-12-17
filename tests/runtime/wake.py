@@ -10,7 +10,7 @@ from tests.freehand.quota import governance, management
 from tests.tools.acceptance import docker
 
 
-def verify(stack):
+def install_personal(stack):
     assert not docker("ps", "-aq")
     settings = {k: os.environ[k] for k in ("ZAGENT_SOCKET", "ZAGENT_IMAGE")}
     settings["ZAGENT_FREEHAND_GATEWAY"] = "https://gateway.test/v1"
@@ -34,6 +34,11 @@ def verify(stack):
     run("install")
     cid = docker("inspect", "-f", "{{.Id}}", "zagent-alice")
     stack.callback(docker, "rm", "-fv", cid)
+    return host, govern, cid, run
+
+
+def verify(stack):
+    env, govern, cid, run = install_personal(stack)
     docker("stop", "-t", "1", cid)
     schedule = "SELECT active,touched FROM sandbox_schedule WHERE agent='alice'"
     before = sql(env, schedule)
@@ -49,7 +54,7 @@ def verify(stack):
     assert before[0].startswith("t|")
     run("hot")
     with subprocess.Popen(
-        ["docker", "-H", "unix://" + host["ZAGENT_SOCKET"], "exec", "-i", cid,
+        ["docker", "-H", "unix://" + env["ZAGENT_SOCKET"], "exec", "-i", cid,
          "flock", "-x", ".freehand/runtime.lock", "sh", "-c", "echo locked; cat"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     ) as busy:
