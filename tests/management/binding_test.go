@@ -94,7 +94,7 @@ func TestPersonalScope(t *testing.T) {
 	if os.Getenv("ZA46_PEER") == "" {
 		t.Skip("run tests/management/run.sh scope")
 	}
-	ctx := t.Context()
+	ctx := context.Background()
 	db := bindingDB(t)
 	service, err := oit.New(ctx, db, "http://127.0.0.1:18737", nil, nil)
 	if err != nil {
