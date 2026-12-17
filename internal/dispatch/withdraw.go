@@ -12,15 +12,25 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type target struct {
+// Execution identifies one turn in the trusted host's handle registry.
+// Agent is the scheduler executor, not the dispatcher or approver.
+type Execution struct {
 	Task, Agent string
 	Batch       int64
+	Attempt     int
 }
 
 // Withdraw fences work before invoking the scheduler's per-batch cancellation.
 // The host authenticates actor. On interruption retry the same actor and UUID.
 func Withdraw(ctx context.Context, db *pgxpool.Pool, actor, id string) error {
-	var jobs []target
+	return WithdrawAndNotify(ctx, db, actor, id, nil)
+}
+
+// WithdrawAndNotify delivers local stop hints only for committed withdrawals.
+// The host must match the entire Execution and tolerate duplicate hints.
+// A failed queue cancellation still needs retry, even if a hint was delivered.
+func WithdrawAndNotify(ctx context.Context, db *pgxpool.Pool, actor, id string, notify func(Execution)) error {
+	var jobs []Execution
 	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		var err error
 		jobs, err = fence(ctx, tx, actor, id)
@@ -29,6 +39,18 @@ func Withdraw(ctx context.Context, db *pgxpool.Pool, actor, id string) error {
 	if err != nil {
 		return err
 	}
+	err = cancelBatches(ctx, db, jobs)
+	if notify != nil {
+		for _, job := range jobs {
+			if job.Attempt > 0 {
+				notify(job)
+			}
+		}
+	}
+	return err
+}
+
+func cancelBatches(ctx context.Context, db *pgxpool.Pool, jobs []Execution) error {
 	queue := scheduler.Queue{DB: db}
 	for _, job := range jobs {
 		raw, err := json.Marshal(scheduler.Request{Action: "cancel", ID: job.Batch})
@@ -54,7 +76,7 @@ func Withdraw(ctx context.Context, db *pgxpool.Pool, actor, id string) error {
 	return nil
 }
 
-func fence(ctx context.Context, tx pgx.Tx, actor, id string) ([]target, error) {
+func fence(ctx context.Context, tx pgx.Tx, actor, id string) ([]Execution, error) {
 	var root string
 	err := tx.QueryRow(ctx, `SELECT t.id::text FROM collaboration_tasks t
  WHERE t.id=$1 AND t.dispatched_by=$2 AND NOT EXISTS(SELECT FROM recovery_source)
@@ -80,13 +102,15 @@ func fence(ctx context.Context, tx pgx.Tx, actor, id string) ([]target, error) {
 		}
 		tree = append(tree, level...)
 	}
-	rows, err := tx.Query(ctx, `SELECT t.id::text,b.agent,b.id FROM collaboration_tasks t
+	rows, err := tx.Query(ctx, `SELECT t.id::text,b.agent,b.id,
+ CASE WHEN b.state IN ('running','checking') THEN b.attempt ELSE 0 END
+ FROM collaboration_tasks t
  JOIN collaboration_batches b ON (b.id,b.agent,b.plan,b.occurrence)=(t.batch_id,t.agent,t.plan,t.occurrence)
  WHERE t.id=ANY($1::uuid[]) ORDER BY b.id FOR SHARE OF b`, tree)
 	if err != nil {
 		return nil, err
 	}
-	jobs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[target])
+	jobs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Execution])
 	if err != nil || len(jobs) == 0 {
 		return nil, err
 	}
