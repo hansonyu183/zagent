@@ -9,6 +9,7 @@ from pathlib import Path
 
 from tests.freehand.inbox import private_database
 from tests.freehand.linked import sql
+from tests.rpc.collaboration import install_one
 from tests.tools.acceptance import docker
 
 parser = argparse.ArgumentParser()
@@ -67,12 +68,8 @@ with ExitStack() as stack:
     if framework:
         first = root / "first"
         subprocess.run(["go", "build", "-o", first, "./cmd/zagent-first-install"], cwd=src, check=True)
-        receipt = json.loads(subprocess.check_output(
-            [first, "-agent", "requester", "-version", "1", "-disk", "256"], env=env, cwd=src))
+        receipt = install_one(stack, root, env, "requester", framework, cwd=src)
         cid = receipt["containerId"]
-        stack.callback(docker, "rm", "-fv", cid)
-        assert receipt["loaded"] and receipt["framework"] == framework
-        assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) == "none"
         docker("exec", cid, "touch", "/workspace/check-disclosure")
         docker("stop", "-t", "1", cid)
         phase("installed", ids["ok"])

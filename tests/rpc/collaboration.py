@@ -52,18 +52,23 @@ def prepare(stack, ledger, schema):
     return root, driver, govern
 
 
+def install_one(stack, root, host, agent, framework, *, cwd=None):
+    receipt = json.loads(subprocess.check_output(
+        [root / "first", "-agent", agent, "-version", "1", "-disk", "256"], env=host, cwd=cwd))
+    cid = receipt["containerId"]
+    stack.callback(docker, "rm", "-fv", cid)
+    assert receipt["loaded"] and receipt["framework"] == framework and receipt["appliedVersion"] == 1
+    assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) == "none"
+    return receipt
+
+
 def install(stack, root, host, govern, frameworks):
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
     targets = {}
     for agent, framework in frameworks.items():
         govern("model", agent=agent, key="local", model="probe", rate=2)
         govern("framework", agent=agent, framework=framework, native={}, expectedVersion=0)
-        receipt = json.loads(subprocess.check_output(
-            [root / "first", "-agent", agent, "-version", "1", "-disk", "256"], env=host))
-        cid = targets[agent] = receipt["containerId"]
-        stack.callback(docker, "rm", "-fv", cid)
-        assert receipt["framework"] == framework and receipt["appliedVersion"] == 1
-        assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) == "none"
+        targets[agent] = install_one(stack, root, host, agent, framework)["containerId"]
     assert len(set(targets.values())) == len(frameworks)
     return targets
 

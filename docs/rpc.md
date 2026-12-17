@@ -223,3 +223,9 @@ ZA49_TEST_FRAMEWORK="$f" ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:
 5. 三库之间没有分布式事务。最后一次核权与框架实际读取之间仍有时间窗口。此入口不承担已在执行的任务中断、撤销既成披露、跨机器恢复或调度器接线。
 
 用 `python3 -B -m tests.rpc.disclosure` 定向复验。脚本在临时树组合当前 HEAD 与 D #122 bbba4b1，三个临时数据库。真实调度登记、Ask、Decide、Approved、Revoke 和本人绑定查询，合成人员、原始记录、AB 权限及框架协议。生产进程退出后，两个独立消费者只产生一次限定颜色输入。另一次模拟执行读取后无终态，重启再查仍未知，无第二次输入。同请求字段变化和撤批均拒投，来源失权后不可回读。独立核对执行日志与收件 SQL。#140 的真实签发、Freehand 和 Pi 回环证据沿用此前分段结果，本轮没有连跑真实渠道和框架。未安装常驻服务。
+
+### 签批后跨进程交付到已安装的请求方
+
+沿用上方专用引擎和 `za49:host-$f` 测试镜像。每轮只准备 requester 的空白 256 MiB 配额卷（属主 10001:10001），令 DOCKER_HOST 为 `unix://$ZAGENT_SOCKET`，OIT_SRC 指向含 225a0a4 的只读 oit-go 检出。对 codex、pi 分别运行 `python3 -B -m tests.rpc.disclosure --installed "$f"`。仅临时组合 #122 bbba4b1 和 #263 测试签发器，另建合成账套库。
+
+合成员工按 Review 展示签批，ApplySignedIntent 验签后 Stage。生产者退出后，独立进程通过 Ready 和 Deliver 冷启首次安装的请求方。回环端核对唯一用户输入为批准的颜色，检查原文标记未进入请求。再次停机后，另起进程按原 ID 回读和重投，核对容器仍停止、启动代次不变，审批和收件 SQL 仅对应一条有原生会话的完成记录。来源轮次、AB 现权和推理为合成，未验证真实员工渠道、供应商或跨机投递。

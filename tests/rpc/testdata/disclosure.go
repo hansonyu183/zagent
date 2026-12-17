@@ -120,6 +120,14 @@ print('{"type":"completed","session":"pi","reply":"private","usage":{}}')
 `)
 		}
 	}
+	onlyReady := func() {
+		t.Helper()
+		ready, e := d.Ready(ctx)
+		check(e)
+		if len(ready) != 1 || ready[0] != id {
+			t.Fatal("unexpected unclaimed work")
+		}
+	}
 	switch phase {
 	case "stage":
 		q := scheduler.Queue{DB: platform}
@@ -160,11 +168,7 @@ print('{"type":"completed","session":"pi","reply":"private","usage":{}}')
 			check(d.Stage(ctx, r))
 		}
 	case "installed":
-		ready, e := d.Ready(ctx)
-		check(e)
-		if len(ready) != 1 || ready[0] != id {
-			t.Fatal("unexpected queue")
-		}
+		onlyReady()
 		check(d.Deliver(ctx, id))
 	case "discover":
 		ready, e := d.Ready(ctx)
@@ -198,11 +202,7 @@ print('{"type":"completed","session":"pi","reply":"private","usage":{}}')
 		if !errors.Is(d.Deliver(ctx, id), governance.Forbidden) {
 			t.Fatal("revoked")
 		}
-		ready, e := d.Ready(ctx)
-		check(e)
-		if len(ready) != 1 || ready[0] != id {
-			t.Fatal("claimed work requeued")
-		}
+		onlyReady()
 	case "lost":
 		if d.Receipt(ctx, id) == nil || d.Deliver(ctx, id) == nil {
 			t.Fatal("source not checked")

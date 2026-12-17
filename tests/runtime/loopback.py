@@ -27,11 +27,11 @@ class Gateway(Chat, Responses):
         if Path("/workspace/check-disclosure").exists():
             codex = self.path == "/v1/responses"
             history = json.loads(data)["input" if codex else "messages"]
-            turns = [m["content"] for m in history if m.get("role") in ("user", "assistant")]
+            turns = [(m["role"], m["content"]) for m in history if m.get("role") in ("user", "assistant")]
             block = {"type": "input_text" if codex else "text", "text": "violet"}
             clean = not any(mark in data for mark in (b"AB-1", b"followup", b"buyer", b"green"))
             with open("/workspace/disclosure.calls", "a") as log:
-                print("color" if clean and turns == [[block]] else "unexpected", file=log)
+                print("color" if clean and turns == [("user", [block])] else "unexpected", file=log)
             if codex:
                 return self.respond(None, "received", 1)
             return self.stream(None, "received")
