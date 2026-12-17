@@ -65,10 +65,10 @@ func history(t *testing.T, r firstsend.Receiver, batch []signed) {
 	check(err)
 	sessions, err := r.Inbox.HistorySessions(ctx, s)
 	check(err)
-	data, err := json.Marshal(sessions)
+	sessionIDs, err := json.Marshal(sessions)
 	check(err)
 	collect := exec.CommandContext(ctx, "python3", "-B", "-m", "tests.freehand.history_inbox", s.Ledger, s.Operator, s.Agent)
-	collect.Stdin = bytes.NewReader(data)
+	collect.Stdin = bytes.NewReader(sessionIDs)
 	collect.Dir = os.Getenv("ZA44_ROOT")
 	collect.Stderr = os.Stderr
 	check(collect.Run())
