@@ -15,9 +15,9 @@
 
 按 [#20](https://github.com/hansonyu183/zagent/issues/20#issuecomment-7793575300)，仅在新建隔离库验证管理员交接清单中的任务部分。使用本提交的 Schema，不对旧库就地升级。未注册网络路由。管理员鉴权、预览、备份、封锁旧执行端和清单复核由上层负责，不能直接向 Agent 暴露转交入口。
 
-1. A 可复用 [collabfixture.New](../tests/management/collabfixture/fixture.go)，用 Batch 生成 bob 的 review/first 与 review/second 两次真实等待，Ask 将 buyer 的两个请求分别关联任务 UUID。保留原 BatchRef、任务及请求 ID，在此时取得转交前快照。
+1. A 可复用 [collabfixture.New](../tests/management/collabfixture/fixture.go)，用 Batch 生成 bob 的 review/first 与 review/second 两次真实等待，Ask 将 buyer 的两个请求分别关联任务 UUID。保留原 BatchRef、任务及请求 ID，在此时取得转交前快照。与 A [#120](https://github.com/hansonyu183/zagent/pull/120) f4bc87c 组合时使用 `-tags collaboration`，在 New 返回后、首次 Ask 前安装 scheduler.TaskSchema，确保登记时将任务 UUID 写入原批次。
 2. 由受信管理员调用 [Transfer(ctx, tx, spec)](../internal/collaboration/transfer.go)，失败回滚。TransferSpec.ID 是首次提交前固定的交接 UUID，From=bob，To=alice。Tasks 为空且 All=false 表示没有任务，单选传第一个任务 UUID，All=true 且 Tasks 为空表示原用户全部已登记的当前任务。相同交接 ID 和清单重试回读原 Manifest，不能换清单。任务归属、交接暂停、仍待批请求的处理权及清单在同一事务提交。历史决定不迁移。独立 Agent 不随负责人名下任务转交。
-3. 用原 BatchRef 向权威库调用 CurrentTask 或 LockTask。提交后 Owner 为 alice，原任务 ID 不变，Paused 为 true。旧端即使持有快照也必须核对 Owner，不能凭批次 ID 恢复。用原请求 ID 核对 Review 和 Decide 仅新处理人有效。审批与任务按交接 ID 匹配，不能重用此前批准。
+3. 用原 BatchRef 向权威库调用 CurrentTask 或 LockTask。未选任务仍归 bob。选中任务提交后 Owner 为 alice，原任务 ID 不变，Paused 为 true。旧端即使持有快照也必须核对 Owner，不能凭批次 ID 恢复。用原请求 ID 核对 Review 和 Decide 仅新处理人有效。审批与任务按交接 ID 匹配，不能重用此前批准。
 4. [内部接收确认](../internal/management/transfer.go) 使用接收人的在线 OIT 会话及明确的交接和任务 ID。仅覆盖同主账套、仅调度权限、处于 waiting 且无提交引用、进度和结果证据的合成批次。复核活动绑定和当前权限后只解除交接暂停。其他情况保留暂停，业务结果须另接权威核对。原有手动暂停、调度等待、协作批准和操作确认互不替代。
 
 按下方环境设置执行 `tests/management/collaboration.sh transfer`，回环端口 39557。三个独立库用实际管理登录、管理员保护及审计事务，进程内发起请求。仅文件的空任务清单、单任务、全部任务分别迁移 0、1、2 条待批。丢回执后重连按原 ID 复查。独立 psql 回读有效暂停以 collaboration_current_tasks 为准。未复制文件、记忆，未执行原用户归档、正式人员渠道、业务核验、调度放行或历史快照恢复。

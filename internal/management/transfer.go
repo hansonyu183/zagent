@@ -34,18 +34,16 @@ func (s *service) confirmTransfer(w http.ResponseWriter, r *http.Request) {
 func (u session) accept(ctx context.Context, tx pgx.Tx, q acceptance) (any, error) {
 	var owner string
 	err := tx.QueryRow(ctx, `SELECT t.owner FROM collaboration_tasks t
- JOIN collaboration_current_tasks c ON c.id=t.id
- JOIN scheduler_batches b ON b.id=t.batch_id
- JOIN scheduler_plans p ON (p.agent,p.plan)=(b.agent,b.plan)
+ JOIN collaboration_batches b ON (b.id,b.agent,b.plan,b.occurrence)=(t.batch_id,t.agent,t.plan,t.occurrence)
  JOIN gov_agents src ON src.id=t.agent
  JOIN gov_agents dst ON dst.id=t.owner
  JOIN oit_bindings i ON i.agent=dst.id AND i.ledger=dst.ledger AND i.operator=dst.operator
  JOIN oit_agents o ON o.agent=i.agent
  WHERE t.id=$1 AND t.transfer_id=$2 AND t.accepted_at IS NULL AND NOT t.paused
  AND src.ledger=$3 AND i.ledger=$3 AND i.operator=$4 AND i.is_primary AND i.state='active'
- AND dst.enabled AND dst.owner_id IS NULL AND o.kind='user'
- AND p.resource=$5 AND b.state='waiting' AND b.operation_ref='' AND b.evidence='' AND b.progress=''
- FOR UPDATE OF t FOR SHARE OF src,dst,i,o,b,p`, q.Task, q.Transfer, u.ledger, u.operator, scheduler.Permission).Scan(&owner)
+ AND dst.owner_id IS NULL AND o.kind='user'
+ AND b.resource=$5 AND b.clean_wait
+ FOR UPDATE OF t FOR SHARE OF src,dst,i,o,b`, q.Task, q.Transfer, u.ledger, u.operator, scheduler.Permission).Scan(&owner)
 	if err == pgx.ErrNoRows {
 		return nil, governance.Forbidden
 	}
