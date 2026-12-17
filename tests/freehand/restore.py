@@ -38,7 +38,7 @@ def management(root, socket, db, image):
         yield partial(http, token=token)
 
 
-def source(http, stack):
+def managed_sandbox(http, stack):
     http("/governance/create", {"kind": "user", "id": "owner"})
     http("/governance/create", {"kind": "dedicated", "id": AGENT, "owner": "owner", "department": "test"})
     http("/governance/activate", {"agent": AGENT, "enabled": True})
@@ -46,7 +46,11 @@ def source(http, stack):
     cid = http(BOX)["id"]
     stack.callback(docker, "rm", "-fv", cid)
     http(BOX + "/wake", b"", want=204)
+    return cid
 
+
+def source(http, stack):
+    cid = managed_sandbox(http, stack)
     # Native CLI in the stock image. Keep test inputs off the system layer.
     docker("exec", cid, "mkdir", "-p", "tmp", ".freehand")
     configuration.upload_capture(cid, "/workspace/tmp")
@@ -187,25 +191,29 @@ def verify(root, stack, target):
         print("restored history", image, old[:12], new[:12], len(record["rows"]), flush=True)
 
 
+def isolate(root):
+    clean = {k: os.environ[k] for k in ("PATH", "GOMODCACHE", "GOCACHE", "ZAGENT_SOCKET")}
+    os.environ.clear()
+    os.environ.update(
+        clean,
+        HOME=str(root),
+        TMPDIR=str(root),
+        DOCKER_HOST="unix://" + clean["ZAGENT_SOCKET"],
+        PGHOST=str(root),
+        PGUSER="postgres",
+        PGDATABASE="postgres",
+        GOPROXY="off",
+        LC_ALL="C",
+        GOTOOLCHAIN="local",
+    )
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("requires assertions")
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
         target = os.environ["ZA44_TARGET"]
-        clean = {k: os.environ[k] for k in ("PATH", "GOMODCACHE", "GOCACHE", "ZAGENT_SOCKET")}
-        os.environ.clear()
-        os.environ.update(
-            clean,
-            HOME=str(root),
-            TMPDIR=str(root),
-            DOCKER_HOST="unix://" + clean["ZAGENT_SOCKET"],
-            PGHOST=str(root),
-            PGUSER="postgres",
-            PGDATABASE="postgres",
-            GOPROXY="off",
-            LC_ALL="C",
-            GOTOOLCHAIN="local",
-        )
+        isolate(root)
         postgres(stack, root)
         verify(root, stack, target)

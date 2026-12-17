@@ -80,10 +80,14 @@ def verify_revocation(sql, ask, sync, search, alice):
     )
 
 
-def verify(stack, root, revoke):
+def verify(stack, root, args):
+    if args.periodic:
+        from tests.freehand import periodic, restore
+
+        restore.isolate(root)
     ctl = postgres(stack, root)
-    boxes = {"alice": history.sandbox(stack)}
-    relation = "readable" if revoke else "turns"
+    alice = periodic.managed(stack, root) if args.periodic else history.sandbox(stack)
+    boxes = {"alice": alice}
 
     def sql(statement, **params):
         args = ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"]
@@ -126,6 +130,12 @@ def verify(stack, root, revoke):
             )
         return len(rows)
 
+    sql(SCHEMA)
+    if args.periodic:
+        return periodic.verify(root, ctl, sql, ask, sync, checkpoint, APPROVED, alice)
+
+    relation = "readable" if args.revoke else "turns"
+
     def search(agent, sid, query):
         raw = sql(
             f"""SELECT json_agg(body ORDER BY n) FROM {relation}
@@ -136,9 +146,7 @@ def verify(stack, root, revoke):
         )
         return json.loads(raw) if raw else []
 
-    sql(SCHEMA)
-    alice = boxes["alice"]
-    if revoke:
+    if args.revoke:
         return verify_revocation(sql, ask, sync, search, alice)
     boxes["bob"] = history.sandbox(stack)
     sid = ask("alice", APPROVED[0])
@@ -186,9 +194,9 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("requires assertions")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--revoke", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--revoke", action="store_true")
+    mode.add_argument("--periodic", action="store_true")
     args = parser.parse_args()
     with ExitStack() as stack:
-        verify(
-            stack, Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve(), args.revoke
-        )
+        verify(stack, Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve(), args)

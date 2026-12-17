@@ -39,9 +39,13 @@ def delta(cid, sid, cursor=None, approved=MESSAGES, *, reader="/tmp/history.py")
 
 def sandbox(stack):
     cid = offline_sandbox(stack, "za44:native")
+    prepare(cid)
+    return cid
+
+
+def prepare(cid):
     upload(cid, "/tmp/history.py", Path("adapters/freehand/history.py").read_text())
     upload(cid, "/etc/zagent-freehand.json", json.dumps(SNAPSHOT))
-    return cid
 
 
 def verify(stack):
