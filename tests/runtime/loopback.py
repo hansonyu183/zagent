@@ -53,6 +53,14 @@ class Gateway(Chat, Responses):
             if self.path == "/v1/responses":
                 return self.respond(None, reply, 1)
             return self.stream(None, reply)
+        if Path("/workspace/check-history").exists():
+            messages = json.loads(data)["messages"]
+            turns = [m for m in messages if m["role"] != "system"]
+            text = {"type": "text", "text": "violet"}
+            clean = not any(mark in data for mark in (b"AB-1", b"AB-2", b"followup", b"violet-original", b"green-original"))
+            with open("/workspace/collab.calls", "a") as log:
+                print("color" if clean and turns == [{"role": "user", "content": [text]}] else "unexpected", file=log)
+            return self.stream(None, "received")
         if b"collab:" in data:
             # Synthetic trace only. Do not persist the prompt or headers.
             (task, phase, value), = re.findall(rb"collab:([a-z0-9-]+):(work|return):([a-z0-9-]+)", data)
