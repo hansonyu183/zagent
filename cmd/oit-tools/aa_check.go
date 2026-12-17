@@ -1,0 +1,49 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+
+	"github.com/hansonyu183/zagent/internal/oit"
+)
+
+// One trusted host invocation, never a tool in the sandbox catalog.
+func (h *host) aaCheck(ctx context.Context, ledger, operator string, in *json.Decoder) reply {
+	var login browserLogin
+	var q oit.AACheck
+	if in.Decode(&login) != nil {
+		return reply{State: "invalid"}
+	}
+	in.DisallowUnknownFields()
+	if in.Decode(&q) != nil {
+		return reply{State: "invalid"}
+	}
+	if h.sync(ctx) != nil {
+		return reply{State: "unavailable"}
+	}
+	version := h.Version
+	check := func() bool {
+		return h.onlinePolicy(ctx, "sup.v_ab."+q.Action) == "confirm" && h.onlinePolicy(ctx, "sup.v_ab.source") == "allow"
+	}
+	if !slices.Contains(h.Checks, q.Action) || !slices.Contains(h.candidates("sup", login).Tools, "sup.v_ab.source") || !check() {
+		return reply{State: "denied"}
+	}
+	p, err := h.session(ctx, ledger, operator, login, true)
+	if err != nil {
+		return failure(err)
+	}
+	if err = h.service.CheckAA(ctx, p, q); err != nil {
+		if q.Phase == "result" {
+			return reply{State: "unresolved"}
+		}
+		return failure(err)
+	}
+	if h.sync(ctx) != nil || version != h.Version || !check() || h.service.CheckBrowser(ctx, p, true) != nil {
+		return reply{State: "unavailable"}
+	}
+	if q.Phase == "permission" {
+		return reply{State: "confirmation-required"}
+	}
+	return reply{State: "snapshot-matched"}
+}
