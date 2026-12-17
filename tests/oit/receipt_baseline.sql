@@ -51,11 +51,16 @@ INSERT INTO edt_res VALUES ('P1','W','-','-','-','-','-',12.5,0);
 CREATE TABLE edt_io(voucher_id int,item_id int,edt_id text,res_id text,std_num numeric);
 CREATE TABLE edt_io_vir(voucher_id int,is_main text);
 CREATE TABLE sup_io(voucher_id int,item_id int,sup_id text,res_id text,std_num numeric,total_amount numeric);
+-- Opening projection only: DX creation and the C leg of a prior DB settlement.
+-- Neither source is the AA order or the AB to be tested.
 CREATE TABLE ebm_bill(bill_id int PRIMARY KEY,bill_type text,eba_id text,voucher_id int,
- amount numeric(14,2),finish_amount numeric(14,2));
--- Independent opening payable, unrelated to the order.
-INSERT INTO ebm_bill VALUES (1,'C','S1',NULL,50,10);
-CREATE TABLE ebm_io(voucher_id int,item_id int,bill_id int,bill_type text,bill_oper_type text,amount numeric);
+ amount numeric(14,2),finish_amount numeric(14,2),voucher_type text);
+INSERT INTO ebm_bill VALUES (1,'C','S1',81,50,10,'DX');
+CREATE TABLE ebm_io(voucher_id int,item_id int,bill_id int,bill_type text,bill_oper_type text,
+ amount numeric(14,2),eba_id text,voucher_type text,PRIMARY KEY(voucher_id,item_id));
+INSERT INTO ebm_io VALUES
+ (81,1,1,'C','A',50,'S1','DX'),
+ (82,2,1,'C','B',10,'S1','DB');
 CREATE TABLE ebs_v_oper_log(rec_id int PRIMARY KEY,voucher_id int,voucher_type text,voucher_no text,
  oper_date text,oper_time text,oper_user_id text,oper_type text);
 CREATE TABLE ebs_v_log(voucher_id int,voucher_type text,voucher_no text,state text);

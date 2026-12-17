@@ -21,7 +21,17 @@ tests/oit/receipt_baseline.sh
 | 金额 | 未税 1000.00，税率 13%，税额 130.00，含税 1130.00 |
 | 库存 | W 的 P1 为 12.5000，辅助量 0 |
 | 应付 | S1 独立期初账单 50.00，已结 10.00，未结与供应商应付余额均为 40.00 |
-| 待办理单据及副作用 | 无 AB，库存、虚拟库存、供应商和应付流水、审核快照及操作日志均为零 |
+| 待办理单据及副作用 | 无 AB，库存、虚拟库存、供应商流水、本次 AB 应付流水、审核快照及操作日志均为零 |
+
+### 期初与本单增量
+
+[上游 Payable](https://github.com/hansonyu183/oit-go/blob/03f20a68f0d34adf2f23158650865d0606558f47/internal/store/posting_payable.go#L57-L91) 在审核插入、反审核移除本单流水后，调用 [partyBalances](https://github.com/hansonyu183/oit-go/blob/03f20a68f0d34adf2f23158650865d0606558f47/internal/store/party_flows.go#L90-L126) 按供应商从 ebm_io 重算。C 计应付，D 计预付，各自 A 加、B 减。独立 SQL 逐行核对流水，再按供应商重算，与 sup 和账单回读对照。保留 9898fe1 的空流水输入作为只读反例，重算得 0，与未结 40.00 不符。
+
+与 9898fe1 的夹具差异如下。仅为 C 类历史投影，不包含完整付款凭证或其他账类。
+
+- ebm_bill 增加 voucher_type，账单 1 的 voucher_id 从 NULL 改为 81，对应 DX 期初。ebm_io 增加 eba_id、voucher_type，以 voucher_id 和 item_id 为主键，金额保留两位小数。
+- S1 账单 1 关联 [DX 期初](https://github.com/hansonyu183/oit-go/blob/03f20a68f0d34adf2f23158650865d0606558f47/internal/store/party_cx.go#L201-L213) 81 行 1，C/A 为 50.00，以及 [DB 核销](https://github.com/hansonyu183/oit-go/blob/03f20a68f0d34adf2f23158650865d0606558f47/internal/store/supplier_payment_posting.go#L246) 82 行 2，C/B 为 10.00。两条历史流水均须保留。
+- 后续按实际 AB 的 voucher_id 和新 bill_id 单列增量，正常审核应新增该单一笔 C/A，金额对照单头。反审核仅撤本单，历史未结仍为 40.00。此处未办理或预写 AB。
 
 ## 未解条件
 

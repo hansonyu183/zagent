@@ -35,19 +35,39 @@ WHERE c.tax_rate='13' AND c.is_tax_price='Y' AND c.item_res_edt_oper_flag='+'
  AND NOT EXISTS (SELECT FROM ebs_vr_ref_finish WHERE ref_voucher_id=v.voucher_id AND voucher_type=r.mix_id);
 SELECT edt_id,res_id,num,ass_num FROM edt_res
  WHERE (sub_attr_val_1,sub_attr_val_2,sub_attr_val_3,batch_no,edt_site_id)=('-','-','-','-','-');
-SELECT s.sup_id,s.should_out,s.pre_out,b.bill_type,b.voucher_id IS NULL,
+SELECT s.sup_id,s.should_out,s.pre_out,b.bill_id,b.bill_type,b.voucher_type,b.voucher_id,
  b.amount,b.finish_amount,b.amount-b.finish_amount
  FROM sup s JOIN ebm_bill b ON b.eba_id=s.sup_id;
+SELECT voucher_type,voucher_id,item_id,bill_id,eba_id,bill_type,bill_oper_type,amount
+ FROM ebm_io ORDER BY voucher_id,item_id;
+-- Recompute by supplier, independently of the bill projection. The second
+-- case replays 9898fe1's empty input without deleting any fixture rows.
+WITH flows AS (
+ SELECT eba_id,bill_type,CASE bill_oper_type WHEN 'A' THEN amount WHEN 'B' THEN -amount END AS delta
+ FROM ebm_io
+), balances AS (
+ SELECT sample,s.should_out,s.pre_out,
+  COALESCE(sum(delta) FILTER (WHERE i.bill_type='C'),0) AS payable,
+  COALESCE(sum(delta) FILTER (WHERE i.bill_type='D'),0) AS advance
+ FROM sup s CROSS JOIN (VALUES ('baseline',true),('empty',false)) cases(sample,include_flows)
+ LEFT JOIN flows i ON include_flows AND i.eba_id=s.sup_id
+ GROUP BY sample,s.sup_id
+)
+SELECT sample,payable,advance,payable=should_out AND advance=pre_out FROM balances ORDER BY sample;
 SELECT (SELECT count(*) FROM ebs_vr_item WHERE ref_voucher_id=91),
  (SELECT count(*) FROM ebs_v WHERE voucher_type='AB'),
  (SELECT count(*) FROM edt_io),(SELECT count(*) FROM edt_io_vir),(SELECT count(*) FROM sup_io),
- (SELECT count(*) FROM ebm_io),(SELECT count(*) FROM ebs_v_log),(SELECT count(*) FROM ebs_v_oper_log);
+ (SELECT count(*) FROM ebm_io WHERE voucher_type='AB'),(SELECT count(*) FROM ebs_v_log),(SELECT count(*) FROM ebs_v_oper_log);
 COMMIT;
 SQL
 diff -u - "$tmp/actual" <<'EXPECTED'
 91|AA-91|1|B|S1|W|P1|U|10.0000|1000.00|130.00|1130.00
 W|P1|12.5000|0
-S1|40.00|0.00|C|t|50.00|10.00|40.00
+S1|40.00|0.00|1|C|DX|81|50.00|10.00|40.00
+DX|81|1|1|S1|C|A|50.00
+DB|82|2|1|S1|C|B|10.00
+baseline|40.00|0|t
+empty|0|0|f
 0|0|0|0|0|0|0|0
 EXPECTED
 cat "$tmp/actual"
