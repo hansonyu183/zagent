@@ -1,4 +1,5 @@
 """Bounded #55 scheduler replay on an empty, dedicated engine. No business traffic."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from functools import partial
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from freehand.quota import management
@@ -79,15 +81,30 @@ def setup(stack, size, script, instance=None):
                                          input="".join(json.dumps(q) + "\n" for q in requests))
         assert [json.loads(line)["code"] for line in result.splitlines()] == [200] * len(requests)
 
-    def services():
+    def services(agent=None):
         assert proc.poll() is None
+        if agent is not None:
+            return api("/sandboxes/" + agent)
         return api("/status")["startedAt"]
 
     return boxes, control, services
 
 
 def replay(stack):
-    boxes, control, _ = setup(stack, 10, "load.sh")
+    boxes, control, services = setup(stack, 10, "load.sh")
+    pool = stack.enter_context(ThreadPoolExecutor(max_workers=5))
+    samples = []
+
+    def sample():
+        # Bracket each sweep on the same host clock as the private PostgreSQL trace.
+        begin = time.time_ns()
+        stats = list(pool.map(services, boxes))
+        end = time.time_ns()
+        for box, row in zip(boxes.values(), stats):
+            assert row["id"] == box and row["status"] in ("created", "running")
+        samples.append(dict(mid_ns=(begin + end) // 2, span_ms=(end - begin) / 1e6,
+                            cpu_ns=sum(r["cpuUsageNS"] for r in stats),
+                            memory_bytes=sum(r["memoryBytes"] for r in stats)))
 
     def schedule(plans):
         # Give the control requests a common release time before any task is due.
@@ -98,10 +115,17 @@ def replay(stack):
         assert sql(f"SELECT clock_timestamp() < '{at}'::timestamptz") == "t"
 
     def count(n, where):
-        wait(lambda: sql("SELECT count(*) FROM scheduler_batches WHERE " + where) == str(n), 30)
+        def observed():
+            matched = sql("SELECT count(*) FROM scheduler_batches WHERE " + where) == str(n)
+            sample()
+            return matched
+
+        wait(observed, 30)
 
     def release(name):
-        for box in boxes.values():
+        for i, box in enumerate(boxes.values()):
+            if i == len(boxes) // 2:
+                sample()
             docker("exec", box, "touch", name)
 
     assert sql("SELECT capacity FROM scheduler_host") == "10"
@@ -134,13 +158,15 @@ def replay(stack):
     count(10, "state='running' AND progress='full'")
     release("release")
     count(43, "state='done'")
-    report(boxes)
+    report(boxes, samples)
 
 
-def report(boxes):
-    rows = json.loads(sql("""
+def report(boxes, samples):
+    origin = samples[0]["mid_ns"]
+    rows = json.loads(sql(f"""
     SELECT json_agg(r ORDER BY claim_seq) FROM (
       SELECT b.agent,b.plan,b.id,b.attempt,b.evidence,b.scheduled,p.priority,
+        extract(epoch FROM b.scheduled)*1000 - {origin}/1000000.0 AS scheduled_ms,
         array_agg(phase ORDER BY seq) AS phases,
         min(seq) AS queue_seq,
         min(seq) FILTER (WHERE phase='running') AS claim_seq,
@@ -165,11 +191,35 @@ def report(boxes):
         assert ledger == [str(r["id"]) for r in sorted(jobs, key=lambda r: r["done_seq"])], jobs
 
     def p95(plans, field):
-        samples = sorted(r[field] for r in rows if r["plan"] in plans)
-        return samples[math.ceil(.95 * len(samples)) - 1]
+        values = sorted(r[field] for r in rows if r["plan"] in plans)
+        return values[math.ceil(.95 * len(values)) - 1]
 
-    print(json.dumps(dict(scheduler_only=True, rated_total_p95_ms=p95(["rated"], "total_ms"),
+    align(samples, rows, origin)
+    print(json.dumps(dict(scheduler_only=True, resources=samples, rated_total_p95_ms=p95(["rated"], "total_ms"),
                           excess_queue_p95_ms=p95(["first", "next"], "queue_ms"), batches=rows)))
+
+
+def align(samples, rows, origin):
+    previous = None
+    for sample in samples:
+        at = (sample.pop("mid_ns") - origin) / 1e6
+        sample.update(at_ms=at, queued=0, running=0, cpu_pct=None)
+        if previous:
+            delta = sample["cpu_ns"] - previous["cpu_ns"]
+            assert delta >= 0 and at > previous["at_ms"]
+            interval_ns = (at - previous["at_ms"]) * 1e6
+            sample["cpu_pct"] = round(100 * delta / interval_ns, 3)
+        previous = sample
+        for batch in rows:
+            elapsed = at - batch["scheduled_ms"]
+            if batch["dispatch_ms"] <= elapsed < batch["total_ms"]:
+                phase = "queued" if elapsed < batch["dispatch_ms"] + batch["queue_ms"] else "running"
+                sample[phase] += 1
+
+    full = [s for s in samples if s["running"] == 10 and s["memory_bytes"] > 0 and s["cpu_ns"] > 0]
+    rated_end = max(r["scheduled_ms"] + r["total_ms"] for r in rows if r["plan"] == "rated")
+    assert any(s["at_ms"] < rated_end for s in full), "missing rated sample"
+    assert any(s["queued"] == 20 for s in full), "missing excess sample"
 
 
 def run(scenario):
