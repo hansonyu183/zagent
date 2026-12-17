@@ -169,7 +169,14 @@ func (f FreehandInstaller) InstalledCommand(ctx context.Context, tx pgx.Tx, agen
 	if err != nil {
 		return nil, err
 	}
-	return f.docker(ctx, "exec", "-i", c.ID, "python", "-I", "/opt/freehand-runtime.py"), nil
+	// Docker IDs survive a stop. A command delayed after admission must
+	// not enter a later boot, including the private installation window.
+	const boot = `cat /proc/sys/kernel/random/boot_id; cut -d ' ' -f22 /proc/1/stat`
+	generation, err := f.docker(ctx, "exec", c.ID, "sh", "-ec", boot).Output()
+	if err != nil {
+		return nil, err
+	}
+	return f.docker(ctx, "exec", "-i", c.ID, "sh", "-ec", `test "$(`+boot+`)" = "$1" || exit 75; exec python -I /opt/freehand-runtime.py`, "turn", string(bytes.TrimSpace(generation))), nil
 }
 
 func (f FreehandInstaller) installed(ctx context.Context, tx pgx.Tx, agent string, version int64, digest string, wake bool) (container, error) {

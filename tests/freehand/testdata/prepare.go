@@ -75,10 +75,13 @@ func TestPrepareSigned(t *testing.T) {
 	m := prepare("one", "chat", first, "")
 	retry := prepare("one", "business", first, "")
 	ref = firstsend.Context{}
-	data, err := json.Marshal([]signed{
-		m, retry,
-		prepare("two", "business", next, m.Message.ConversationID), prepare("two", "chat", next, ""),
-	})
+	messages := []signed{m, retry, prepare("two", "business", next, m.Message.ConversationID)}
+	if os.Getenv("ZA40_UPDATE") == "1" {
+		messages = append(messages, prepare("three", "chat", "fresh-marker", ""))
+	} else {
+		messages = append(messages, prepare("two", "chat", next, ""))
+	}
+	data, err := json.Marshal(messages)
 	check(err)
 	check(os.WriteFile(os.Getenv("ZA40_PREPARED"), data, 0600))
 }

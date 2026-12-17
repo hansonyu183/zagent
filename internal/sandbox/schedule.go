@@ -69,15 +69,21 @@ func lockSchedule(ctx context.Context, tx pgx.Tx, id string, checkHold bool) (cu
 		return current, 503
 	}
 	if checkHold {
-		var held bool
-		if tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM sandbox_holds WHERE agent=$1)", id).Scan(&held) != nil {
-			return current, 503
-		}
-		if held {
-			return current, 409
-		}
+		return current, checkScheduleHold(ctx, tx, id)
 	}
 	return current, 200
+}
+
+// Check after locking the schedule row so a concurrent hold is visible.
+func checkScheduleHold(ctx context.Context, tx pgx.Tx, id string) int {
+	var held bool
+	if tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM sandbox_holds WHERE agent=$1)", id).Scan(&held) != nil {
+		return 503
+	}
+	if held {
+		return 409
+	}
+	return 200
 }
 
 func (m *manager) schedule(ctx context.Context, id, action string, p policy, write bool) (current policy, status int) {
