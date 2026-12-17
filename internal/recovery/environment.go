@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -33,7 +34,7 @@ func excluded(name string) bool {
 	return false
 }
 
-func durable(in io.Reader, out io.Writer) error {
+func copyWorkspace(in io.Reader, out io.Writer, skip func(string) bool) error {
 	src, dst := tar.NewReader(in), tar.NewWriter(out)
 	for {
 		h, err := src.Next()
@@ -44,7 +45,7 @@ func durable(in io.Reader, out io.Writer) error {
 			return err
 		}
 		name := path.Clean(h.Name)
-		if name == "." || excluded(name) {
+		if name == "." || skip(name) {
 			continue
 		}
 		if !filepath.IsLocal(name) || h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir {
@@ -99,7 +100,7 @@ func (s *Service) workspace(ctx context.Context, e sandbox.Environment, file str
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	err = durable(r, f)
+	err = copyWorkspace(r, f, excluded)
 	if err == nil {
 		_, err = io.Copy(io.Discard, r)
 	}
@@ -216,6 +217,17 @@ func (s *Service) populate(ctx context.Context, id, file string) error {
 	}
 	defer f.Close()
 	put := s.docker(ctx, "cp", "-a", "-", id+":/workspace")
-	put.Stdin = f
-	return put.Run()
+	w, err := put.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err = put.Start(); err != nil {
+		return err
+	}
+	// Keep historical copies in the archive, but never seed native Freehand
+	// settings or managed instructions before the current publication.
+	err = copyWorkspace(f, w, func(name string) bool {
+		return name == ".freehand/config.json" || name == ".freehand/AGENTS.md"
+	})
+	return errors.Join(err, w.Close(), put.Wait())
 }

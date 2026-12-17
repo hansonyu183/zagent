@@ -24,12 +24,7 @@ import (
 
 func TestMain(m *testing.M) { oittest.Run(m) }
 
-func TestOITRecovery(t *testing.T) {
-	name := os.Getenv("ZA39_DATABASE")
-	if name == "" {
-		t.Skip("run tests/oit/identity.sh recovery")
-	}
-	ctx := context.Background()
+func recoveryFixture(t *testing.T, ctx context.Context) (func(error), func(string) *pgxpool.Pool) {
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -42,6 +37,16 @@ func TestOITRecovery(t *testing.T) {
 		t.Cleanup(db.Close)
 		return db
 	}
+	return check, pool
+}
+
+func TestOITRecovery(t *testing.T) {
+	name := os.Getenv("ZA39_DATABASE")
+	if name == "" {
+		t.Skip("run tests/oit/identity.sh recovery")
+	}
+	ctx := context.Background()
+	check, pool := recoveryFixture(t, ctx)
 	execSQL := func(db *pgxpool.Pool, sql string) {
 		t.Helper()
 		_, err := db.Exec(ctx, sql)
