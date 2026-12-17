@@ -178,3 +178,13 @@ probe_freehand_native freehand acp <<'JSON'
 JSON
 docker image rm za40:native
 ```
+
+### 本人偏好记忆（#44 草稿）
+
+在受信 Freehand 宿主停机升级私有库 `freehand.Schema` 后，为本人入口设置 `Receiver.Inbox.PersonalMemory = true`。沿用 `firstsend.Receiver.DeliverPrepared` 和 `Read` 的签名、ResolveSelf、现权与原 ID，所有收件进程须统一版本。当前未启用外部渠道，热态探测尚未覆盖新增的 memory_version、preferences 和 freehand_revisions。管理服务和沙箱均不持有记忆库连接。
+
+本人在无附件 chat 中用 `/记忆 记住 格式 表格` 新建，`/记忆` 查看，`/记忆 表` 搜索，`/记忆 修改 格式 列表` 更新，`/记忆 忘记 格式` 删除。格式、语言、详略和顺序仅接受[指定值](../adapters/freehand/memory.go)。不采集自由文本、业务资料、工具输出或模型自述。命令在原登记事务内本地回执，保留此前来源范围，不生成原生轮次。变更按本人账套、操作员和 Agent 保存版本快照，并发争用同版最多提交一次。忘记从当前快照移除，原消息和变更历史保留，回读仍须复核现权。
+
+新会话首轮在宿主登记时读取当前偏好，随后由 Freehand 沿用原生上下文。记忆版本改变后旧会话续接返回 ErrMemoryChanged，需要另开会话。已进入执行的请求不追溯取消。模型继续由治理配置指定。运行 `python3 -B -m tests.freehand.memory` 使用真实断网 Freehand 0.1.5、临时 PostgreSQL 和合成身份及授权，独立读取 SQL 与 deepseek-chat 回环请求。未调用供应商，未验管理员读取、自动归纳和恢复。
+
+扩展选型依据（2026-12-17，发行包静态核对）。Freehand 0.1.5 通过 Bash 调用 MCP stdio（2025-06-18），同一用户能直接读写本地文件。[mcp-memory-service 13.4.0](https://pypi.org/project/mcp-memory-service/13.4.0/) 支持本地 sqlite_vec，需新增 Python 依赖和向量扩展，stdio 没有远程 OAuth 范围。[参考服务 2.2.3](https://www.npmjs.com/package/@modelcontextprotocol/server-memory/v/2.2.3) 需要 Node 24 以上，读写整份 JSONL 图。每 Agent 分库可隔离文件，二者均缺少对本人逐次验签及原来源撤权的强制检查。采用私有宿主存储，未安装第三方服务或同步资料。
