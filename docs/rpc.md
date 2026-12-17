@@ -191,8 +191,23 @@ ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:host-$f") python3 -B -m t
 
 2026-12-17，Docker 29.5.2、隔离 PostgreSQL 和 oit-go ce56d94 合成账套。Codex 0.177.1 和 Pi 1.10.0 各覆盖用户和独立 Agent。首次安装后核对治理回读、安装表及加载表，断网回环完成冷发和同一启动代次热续聊。用户未安装时拒绝探测和唤醒，撤销 shell 后保持停止。独立 Agent 换到相同摘要的另一框架后版本递增、旧安装不可用。未执行跨框架业务交接。
 
+## 正式安装后的 OIT 本人交付（#49 与 #46 隔离联验）
+
+2026-12-17，基于 239e2f8 和本次验收改动，在独立临时树组合 [D #67 c0c91da](https://github.com/hansonyu183/zagent/commit/c0c91da7cd3f19459489f59b790d99c6c42d9e96)。[首次安装夹具](../tests/runtime/first_install.py)允许用 `ZA49_TEST_FRAMEWORK` 选择测试框架，显式参数优先，默认 Freehand。沿用上节环境和镜像。每次运行前准备全新的 alice 配额卷。两个渠道脚本仅在组合树可用。
+
+```sh
+f=codex            # codex 或 pi
+scenario=channel   # channel 或 channel_hot
+ZA49_TEST_FRAMEWORK="$f" ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:host-$f") \
+  python3 -B -m "tests.management.$scenario"
+```
+
+- [channel](https://github.com/hansonyu183/zagent/blob/c0c91da/tests/management/channel.py) 使用 oit-go a3693f0。真实登录、本人绑定和正式安装加载后停止沙箱。Channel.Dispatch 走上文签名唤醒表内四条路径。管理 Presence 仅接收 status 或 wake 及对应证明。复探后签名交付，丢失首个确认后按原 ID 回读。业务页热续聊成功。两次跨入口重试均只读。各框架渠道与 Inbox 的身份、消息 ID、会话 ID 和指纹对应，两次模型调用、两条回复、一个原生会话。
+- [channel_hot](https://github.com/hansonyu183/zagent/blob/c0c91da/tests/management/channel_hot.py) 使用 oit-go ce56d94。在管理进程退出且端口关闭后，聊天进程直达已安装宿主，持久化后断连。新业务页进程以原键回读原回复。各框架只有一次模型调用，沙箱 ID 和启动时间不变。
+- 两项均直接使用主线 local.Host.Probe 和 freehandhost.Command，无 RPC 专用宿主替换。冷唤醒在进程内组合，停管理热直达使用测试匿名管道。合成账套和临时签名密钥，推理为断网 TLS 回环。未验证正式客户端、生产传输、跨进程冷唤醒、业务执行或崩溃恢复。
+
 ## 待联验
 
 - 生产网关、真实供应商、已有工作区的跨框架迁移仍待验证。
-- #46 仍需正式宿主接线及逐渠道端到端验收。结果未知时只按原 ID 对账，原生线程续接不能证明业务完成。
+- #46 仍需正式 OIT 客户端和渠道传输验收。个人微信、企业微信的身份、直达、唤醒与去重尚未联验。结果未知时只按原 ID 对账，原生线程续接不能证明业务完成。
 - #51 四种协作组合、批准后限定披露、未批拒绝和任务审批记录独立回读待联验。未进行 OIT 业务读写。
