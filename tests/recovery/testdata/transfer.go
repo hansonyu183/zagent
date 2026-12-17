@@ -35,6 +35,38 @@ func TestTransferHistory(t *testing.T) {
 	check(err)
 	service := &recovery.Service{DB: db, Socket: "unused", Image: "unused"}
 	check(service.Setup(ctx))
+	capture := func() (string, string) {
+		dir := t.TempDir()
+		check(recovery.CapturePlatform(service, ctx, dir))
+		data, err := os.ReadFile(filepath.Join(dir, "platform.dump"))
+		check(err)
+		snapshot := fmt.Sprintf("%x", sha256.Sum256(data))
+		return dir, snapshot
+	}
+	activate := func(dst *pgxpool.Pool, agent string) {
+		identities, e := oit.New(ctx, dst, oittest.Server, nil, nil)
+		check(e)
+		directory := governance.Directory{Identities: identities}
+		u := f.Users[agent]
+		check(pgx.BeginFunc(ctx, dst, func(tx pgx.Tx) error {
+			_, err := directory.Associate(ctx, tx, governance.Association{Agent: agent, Ledger: u.Ledger, Operator: u.Operator})
+			return err
+		}))
+		check(identities.Connect(ctx, oit.Binding{Agent: agent, Identity: u}, oittest.LoginAs(t, u.Ledger, u.Operator).Token))
+		check(pgx.BeginFunc(ctx, dst, func(tx pgx.Tx) error {
+			enabled := true
+			if _, err := directory.Activate(ctx, tx, governance.Activation{Agent: agent, Enabled: &enabled}); err != nil {
+				return err
+			}
+			if _, err := governance.SaveTemplate(ctx, tx, governance.Template{Name: "schedule", Rules: map[string]string{"tool:scheduler": "allow"}}); err != nil {
+				return err
+			}
+			_, err := governance.Assign(ctx, tx, governance.Assignment{Scope: "agent:" + agent, Template: "schedule"})
+			return err
+		}))
+
+	}
+	// EXECUTION HISTORY
 	request, task := f.Ask("buyer", f.Batch("bob", "first", ""))
 	f.Ask("buyer", f.Batch("bob", "second", "existing-receipt"))
 	var reply scheduler.Request
@@ -64,11 +96,7 @@ func TestTransferHistory(t *testing.T) {
 			return e
 		}))
 	}
-	dir := t.TempDir()
-	check(recovery.CapturePlatform(service, ctx, dir))
-	data, err := os.ReadFile(filepath.Join(dir, "platform.dump"))
-	check(err)
-	snapshot := fmt.Sprintf("%x", sha256.Sum256(data))
+	dir, snapshot := capture()
 	spec := collaboration.TransferSpec{From: "bob", To: "alice", Tasks: []string{task.TaskID, queued}}
 	check(db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&spec.ID))
 	transfer := s.protected(command(s, collaboration.Transfer))
@@ -112,26 +140,7 @@ func TestTransferHistory(t *testing.T) {
 			defer dst.Close()
 			release := func(plan string) error { return recovery.Reconcile(ctx, target, name, snapshot, "bob", plan) }
 			check(release(""))
-			identities, e := oit.New(ctx, dst, oittest.Server, nil, nil)
-			check(e)
-			directory := governance.Directory{Identities: identities}
-			u := f.Users["bob"]
-			check(pgx.BeginFunc(ctx, dst, func(tx pgx.Tx) error {
-				_, err := directory.Associate(ctx, tx, governance.Association{Agent: "bob", Ledger: u.Ledger, Operator: u.Operator})
-				return err
-			}))
-			check(identities.Connect(ctx, oit.Binding{Agent: "bob", Identity: u}, oittest.LoginAs(t, u.Ledger, u.Operator).Token))
-			check(pgx.BeginFunc(ctx, dst, func(tx pgx.Tx) error {
-				enabled := true
-				if _, err := directory.Activate(ctx, tx, governance.Activation{Agent: "bob", Enabled: &enabled}); err != nil {
-					return err
-				}
-				if _, err := governance.SaveTemplate(ctx, tx, governance.Template{Name: "schedule", Rules: map[string]string{"tool:scheduler": "allow"}}); err != nil {
-					return err
-				}
-				_, err := governance.Assign(ctx, tx, governance.Assignment{Scope: "agent:bob", Template: "schedule"})
-				return err
-			}))
+			activate(dst, "bob")
 			for _, plan := range []string{"review", "move"} {
 				if release(plan) != recovery.Conflict {
 					t.Fatal("released transferred plan", plan)
