@@ -1,4 +1,4 @@
-# Sourced by the two dedicated OIT replays. Only the temporary archive is patched.
+# Sourced by the dedicated OIT replays. Only the temporary archive is patched.
 : "${ZAGENT_SOCKET:?dedicated empty Docker engine required}"
 : "${ZAGENT_IMAGE:?preloaded Alpine fixture required}"
 [[ -S $ZAGENT_SOCKET ]]
@@ -28,6 +28,7 @@ pg_ctl -D "$tmp/pg" -l "$tmp/log" -o "-k $tmp -h 127.0.0.1 -p $PGPORT" -w start
 ZA55_PORT=$(port)
 export ZA55_PORT
 cd -P "$tmp/src"
+if [[ $scenario == collaboration ]]; then return; fi
 python3 - "$scenario" <<'PY'
 import sys
 from pathlib import Path
