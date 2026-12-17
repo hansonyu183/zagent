@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -84,6 +85,11 @@ func TestFreehandInstall(t *testing.T) {
 	id := inspect("{{.Id}}")
 	run := func(script string) string { return docker("exec", id, "sh", "-ec", script) }
 	run("test ! -e " + path)
+	// A missing loaded field is not an explicit false validation result.
+	incomplete := f
+	incomplete.Adapter = filepath.Join(t.TempDir(), "incomplete.py")
+	check(os.WriteFile(incomplete.Adapter, []byte(fmt.Sprintf(`print('{"type":"configuration","valid":true,"digest":"%s"}')`, p.Digest)), 0600))
+	publish(incomplete, p, "probe", false)
 	wrong := f
 	wrong.Image = docker("image", "inspect", "-f", "{{.Id}}", "za40:base")
 	publish(wrong, p, "probe", false)

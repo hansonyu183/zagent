@@ -41,13 +41,14 @@ type FreehandInstaller struct{ Socket, Image, Adapter, Gateway, FrameworkVersion
 
 type configurationReceipt struct {
 	Type, Digest, Model, FrameworkVersion string
-	Valid, Loaded                         bool
+	Valid                                 bool
+	Loaded                                *bool
 }
 
 func verifyConfiguration(cmd *exec.Cmd, digest string, load bool) (configurationReceipt, error) {
 	var r configurationReceipt
 	out, err := cmd.Output()
-	if err != nil || json.Unmarshal(out, &r) != nil || r.Type != "configuration" || !r.Valid || r.Loaded != load || r.Digest != digest || digest == "" {
+	if err != nil || json.Unmarshal(out, &r) != nil || r.Type != "configuration" || !r.Valid || r.Loaded == nil || *r.Loaded != load || r.Digest != digest || digest == "" {
 		return r, errors.New("Freehand configuration not confirmed")
 	}
 	return r, nil
@@ -131,27 +132,25 @@ func (f FreehandInstaller) Install(ctx context.Context, tx pgx.Tx, p Publication
 		return empty, errors.New("untrusted configuration volume")
 	}
 	var loaded configurationReceipt
-	// Reserve the version before exposing any bytes. A savepoint removes
-	// this provisional record on failure, including a rejected native load.
-	err := pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error {
-		tag, err := inner.Exec(ctx, `INSERT INTO sandbox_installations VALUES($1,$2,$3,$4)
+	// Reserve the version before exposing any bytes. The caller rolls
+	// back the publication transaction on failure.
+	tag, err := tx.Exec(ctx, `INSERT INTO sandbox_installations VALUES($1,$2,$3,$4)
  ON CONFLICT(agent) DO UPDATE SET container_id=$2,version=$3,digest=$4
  WHERE sandbox_installations.version<$3 OR (sandbox_installations.version=$3 AND sandbox_installations.digest=$4)`, p.AgentID, c.ID, p.Version, p.Digest)
-		if err != nil || tag.RowsAffected() != 1 {
-			return errors.New("stale or conflicting installation")
+	if err != nil || tag.RowsAffected() != 1 {
+		return empty, errors.New("stale or conflicting installation")
+	}
+	err = f.stage(ctx, volume, p.Snapshot, func() error {
+		var err error
+		loaded, err = verifyConfiguration(f.docker(ctx, "exec", c.ID, "python", "-I", "/opt/freehand-runtime.py", "--load"), p.Digest, true)
+		if err != nil || loaded.Model != model || loaded.FrameworkVersion != f.FrameworkVersion {
+			return errors.New("native Freehand load mismatch")
 		}
-		return f.stage(ctx, volume, p.Snapshot, func() error {
-			var err error
-			loaded, err = verifyConfiguration(f.docker(ctx, "exec", c.ID, "python", "-I", "/opt/freehand-runtime.py", "--load"), p.Digest, true)
-			if err != nil || loaded.Model != model || loaded.FrameworkVersion != f.FrameworkVersion {
-				return errors.New("native Freehand load mismatch")
-			}
-			actual, status := m.inspect(ctx, p.AgentID)
-			if status != 200 || actual.ID != c.ID || actual.State.Status != "running" || actual.State.StartedAt != c.State.StartedAt {
-				return errors.New("sandbox changed during installation")
-			}
-			return nil
-		})
+		actual, status := m.inspect(ctx, p.AgentID)
+		if status != 200 || actual.ID != c.ID || actual.State.Status != "running" || actual.State.StartedAt != c.State.StartedAt {
+			return errors.New("sandbox changed during installation")
+		}
+		return nil
 	})
 	if err != nil {
 		return empty, err
@@ -159,6 +158,6 @@ func (f FreehandInstaller) Install(ctx context.Context, tx pgx.Tx, p Publication
 	return Installation{
 		AgentID: p.AgentID, ContainerID: c.ID, Image: c.Image, Framework: p.Framework,
 		InstalledVersion: p.Version, Digest: loaded.Digest, Model: loaded.Model,
-		FrameworkVersion: loaded.FrameworkVersion, Valid: loaded.Valid, Loaded: loaded.Loaded,
+		FrameworkVersion: loaded.FrameworkVersion, Valid: loaded.Valid, Loaded: *loaded.Loaded,
 	}, nil
 }
