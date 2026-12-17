@@ -29,7 +29,8 @@ CREATE OR REPLACE VIEW collaboration_batches AS
 
 CREATE OR REPLACE VIEW collaboration_current_tasks AS
  SELECT t.id,t.agent,t.plan,t.occurrence,t.batch_id,t.owner,t.transfer_id,
-        t.paused OR (t.transfer_id IS NOT NULL AND t.accepted_at IS NULL) AS paused
+        t.paused OR (t.transfer_id IS NOT NULL AND t.accepted_at IS NULL) AS paused,
+        t.parent_id,t.dispatched_by
  FROM collaboration_tasks t JOIN collaboration_batches b USING(agent,plan,occurrence)
  WHERE b.id=t.batch_id AND t.withdrawn_at IS NULL;
 
