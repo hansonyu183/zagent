@@ -88,5 +88,12 @@ class Gateway(Chat, Responses):
 
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain("/etc/ssl/certs/ca-certificates.crt", "/opt/test.key")
-with Loopback(("127.0.0.1", 3128), Gateway) as server:
-    server.serve_forever()
+
+
+def serve(handler):
+    with Loopback(("127.0.0.1", 3128), handler) as server:
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    serve(Gateway)

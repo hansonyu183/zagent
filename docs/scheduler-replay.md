@@ -217,3 +217,19 @@ c.Manage = channel.Manage(binary, socket, EntryPending, EntrySleeping, EntryRead
 - `s.Times()` 只输出四个单调时钟耗时，JSON 单位纳秒，零表示缺失。每轮按十个不同的额定 Agent 各保留一行，增加合成 slot（load0 至 load9）组成 JSON 数组。运行 `python3 -B tests/scheduler/employee.py Completed < wave.json`，其余三项传对应字段名。缺席、重复、缺点或超过上表目标时退出非零。另核同轮并发、调度记录、用户可见内容与独立业务回读。不得混合不同场景、超额组、跨进程断点或只取成功子集。
 
 从仓库根目录设置 OIT_SRC 指向本地只读 oit-go，执行 `tests/scheduler/channel.sh`。临时归档 ae86e70、隔离 PostgreSQL、真实 Channel.Dispatch、签名和 zagent-presence 子进程。测试管理端验两份证明，首次复探仍冷，原键再次调用后由上游测试接收端回复，重读不重投。SQL 核实唯一尝试记录。此处只计到测试渠道返回，未接员工客户端、实际管理唤醒或真实推理，不进入额定报告。
+
+## 员工终端冷启动首响
+
+按[首次安装](freehand-install.md#定向验收)准备空白独占引擎、za40:install 和卷根属主，卷改为 load0 至 load9 各 256 MiB。设置 OIT_SRC 指向只读 oit-go，保留本机 18737 端口空闲。按 [Freehand 本地模型](freehand.md) 准备仅含 model.gguf 的目录 MODEL_DIR，构建时校验摘要。引擎需能容纳十个独立推理进程。仅供一次性测试，结束后销毁引擎及卷。
+
+```sh
+docker build -t za40:loop -f tests/runtime/host.Dockerfile .
+docker build --build-context model="$MODEL_DIR" -t za55:real -f tests/scheduler/testdata/desk.Dockerfile .
+export ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' za55:real)
+GOPROXY=off python3 -B -m tests.scheduler.desk wave.json
+python3 -B tests/scheduler/employee.py FirstReply < wave.json
+```
+
+复用 #169 常规提交的 oit-desk c2c0a1d 和 employee 4b1957c。十个合成非管理员分别登录绑定、安装 Freehand 并停箱。十个终端都到达发送确认后放行。计时进程读取确认页请求键，在写入发送前调用 Begin，在终端首次显示整行模型文本时调用 Receive。起点偏移 start_ns 使用同机墙钟，仅核对十笔在途重叠。FirstReply 使用单调时钟，含本地存档、实际状态探测与唤醒、沙箱和模型启动、推理及回复回传。没有单独的 accepted 事件，Accepted 为零。
+
+每箱禁网，测试 HTTPS 代理只向箱内 llama.cpp 转发推理正文。逐项核对提交映射、私库首轮、原生 assistant 文本、终端 HELLO 及独立生成计数，并核对十次状态探测和十次唤醒。仅输出完整组，耗时超标仍保留样本，由 employee.py 判定。此场景不含生产供应商、OIT 业务查询或进度通知。

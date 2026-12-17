@@ -23,7 +23,8 @@ def keys():
     return base64.b64encode(der[-32:]).decode(), public[-32:]
 
 
-def submit(root, host, record, conversation=None, *, resume=False, original=None, expected_exit=0):
+def submit(root, host, record, conversation=None, *, resume=False, original=None, expected_exit=0,
+           operator="worker", chat=None, measure=None):
     args = [root / "desk", "-employee", root / "employee", "-config", root / "ledger",
             "-employee-host", root / "host", "-record", record]
     if original:
@@ -32,29 +33,33 @@ def submit(root, host, record, conversation=None, *, resume=False, original=None
         args.append("-resume")
     master, slave = pty.openpty()
     transcript = bytearray()
+    sample = None
 
-    def enter(prompt, value):
+    def enter(prompt, value, observe=None):
         start = len(transcript)
         while prompt.encode() not in transcript[start:]:
             assert select.select([master], [], [], 10)[0], prompt
             transcript.extend(os.read(master, 4096))
+        if observe:
+            return observe(master, transcript.decode())
         os.write(master, (value + "\r").encode())
 
     try:
         with subprocess.Popen(args, stdin=slave, env=host) as process:
             try:
                 enter("账套", "trial")
-                enter("操作员", "worker")
+                enter("操作员", operator)
                 enter("OIT 口令", "abc123")
                 if original:
                     enter("原消息 ID", original[0])
                     enter("原会话 ID", original[1])
                 else:
                     if not resume:
-                        enter("聊天", "1" if conversation else "2")
+                        enter("聊天", "1" if conversation or chat else "2")
                         enter("续聊", conversation or "")
-                        enter("交办内容", "hot-marker" if conversation else "cold-marker")
-                    enter("其他输入取消", "发送")
+                        body = "hot-marker" if conversation else "cold-marker"
+                        enter("交办内容", chat or body)
+                    sample = enter("其他输入取消", "发送", measure)
                 code = process.wait(timeout=60)
                 while select.select([master], [], [], .1)[0]:
                     transcript.extend(os.read(master, 4096))
@@ -65,10 +70,10 @@ def submit(root, host, record, conversation=None, *, resume=False, original=None
     finally:
         os.close(master)
         os.close(slave)
-    return transcript.decode()
+    return sample if sample is not None else transcript.decode()
 
 
-def verify(stack, reconcile):
+def fixture(stack, reconcile=False):
     if reconcile:
         root, upstream = workspace(stack, "6bc849fb1b91ef70029fd9c8af1590bcbbae3c6d")
         desk = upstream
@@ -85,9 +90,7 @@ def verify(stack, reconcile):
     sql(inbox, subprocess.check_output(["go", "run", "tests/channel/testdata/schema.go"], text=True))
     seed, public = keys()
     socket = str(root / "presence")
-    host, manager, _, cmd = prepare(stack, "alice", presence=(socket, base64.urlsafe_b64encode(public).decode().rstrip("=")))
-    cid = json.loads(subprocess.check_output(cmd, env=host))["containerId"]
-    stack.callback(docker, "rm", "-fv", cid)
+    host, manager, govern, cmd = prepare(stack, "alice", presence=(socket, base64.urlsafe_b64encode(public).decode().rstrip("=")))
     subprocess.run(["createdb", "channel"], env=host, check=True)
     mapping = dict(host, PGDATABASE="channel")
     sql(mapping, (upstream / "internal/firstsend/schema.sql").read_text())
@@ -103,6 +106,13 @@ def verify(stack, reconcile):
     ledger["ledgers"][0]["dsn"] += " default_transaction_read_only=on"
     (root / "ledger").write_text(json.dumps(ledger))
 
+    return root, host, manager, mapping, inbox, govern, cmd
+
+
+def verify(stack, reconcile):
+    root, host, manager, mapping, inbox, _, cmd = fixture(stack, reconcile)
+    cid = json.loads(subprocess.check_output(cmd, env=host))["containerId"]
+    stack.callback(docker, "rm", "-fv", cid)
     receipts = []
 
     def deliver(phase):
