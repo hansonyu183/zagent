@@ -26,14 +26,19 @@ with HTTPServer(("127.0.0.1", 8080), Capture) as server:
 """
 
 
-def verify(stack, govern, profile, limit):
-    agent = profile["id"]
+def offline_sandbox(stack, image):
     name = docker(
-        "run", "-d", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "za40:config"
+        "run", "-d", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", image
     )
     stack.callback(docker, "rm", "-f", name)
     upload(name, "/tmp/chat.py", Path("tests/frameworks/chat.py").read_text())
     upload(name, "/tmp/capture.py", CAPTURE)
+    return name
+
+
+def verify(stack, govern, profile, limit):
+    agent = profile["id"]
+    name = offline_sandbox(stack, "za40:config")
     assert profile["enabled"]
     snapshot = {
         "enterprise": "公司指令",

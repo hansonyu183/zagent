@@ -23,6 +23,24 @@
 - stdout 为当前用户的私有 JSON 行，含 session、model_call、tool_start、tool_end、text 增量及 completed 最终回复。stderr 为操作日志，正常完成含模型及会话累计用量。按会话取差额，未知美元费用返回 null。不要把正文或原生轨迹送入管理日志。当前轮取消时由可信调用端向该轮适配进程发送 SIGINT，等 cancelled 和退出码 130。失败为 failed 和退出码 1，核实在途副作用后再决定是否续办。
 - 升级先停止旧容器，保留私卷和配置备份，以固定新版镜像挂原卷并重新提供快照。用 session 续接并核对结果，不能同时运行两个版本。验证失败暂停并恢复升级前卷及镜像。此处只演练同一 Agent 保卷换镜像，未改变 A1 的容器或网络契约。
 
+## 受信宿主校验与原生加载回执（#40）
+
+宿主发布对象为 `agentId/framework/version/digest/snapshot`。只将 `snapshot` 安装为上面的 JSON 文件，其中 `agent` 是指令。目标标识、框架选择、发布版本和预期摘要留在宿主。D 持久化、审计并管理 desiredVersion，A 核对目标并管理安装及 installedVersion。以下是 C 的两个独立入口。
+
+1. D/A 在宿主复用同版[适配器](../adapters/freehand/runtime.py)的 `--validate`。按 #41 取得当前模型，从受信部署配置取得 HTTPS 网关，作为两个独立实参传入，禁止从待校验快照提取实参。stdin 只接收快照。成功返回 `type=configuration, valid=true, loaded=false, digest`，无需安装 Freehand。
+2. A 安装后在同一目标容器执行 `--load`，与消息轮次共用锁。适配器生成原生设置，通过 Freehand 的 `session.new_config`、`context_block`、Hooks 和 MCP 解析入口核对新会话配置与指令。无需发消息、执行扩展或调用模型。成功返回 `type=configuration, valid=true, loaded=true, frameworkVersion, model, digest`。这是本次原生加载结果，不代表在途会话已切换。
+3. 仅当受信宿主确认目标与框架一致、发布版本仍为当前 desiredVersion 且等于 installedVersion、预期摘要与加载摘要一致、框架版本和治理模型匹配，且本次加载进程退出 0、回执 valid 和 loaded 均为 true，D 才可记 appliedVersion。拒绝过期结果。校验或加载失败退出非零，缺失或异常回执均不能确认。禁止使用沙箱文件、消息或历史日志单独确认。
+
+```sh
+python3 -I adapters/freehand/runtime.py --validate "$MODEL" "$GATEWAY" < snapshot.json
+# 在已核对的容器内
+python -I /opt/freehand-runtime.py --load
+```
+
+字段和摘要以 `snapshot()` 为唯一实现。沿用 #77 会话 revision，对解析后的快照递归排序对象键，按 Python `json.dumps(config, sort_keys=True)` 的默认 ASCII 转义和分隔符取 UTF-8 字节，计算小写十六进制 SHA-256。重复键拒绝。相同内容的 JSON 排版、键序或宿主版本变化不改变会话。字段缺省与显式空对象属于不同内容。
+
+当前发布面沿用示例的网关根地址或 /v1，不接收用户信息、查询串或片段。HTTP 仅供既有隔离实验直接注入。三级指令合并后不能超出原生 40000 字符上限。Hooks 使用命令字符串数组，MCP 使用本地 stdio 命令及可选参数数组。发布端仍须保证自由文本和命令无密钥，结构校验无法识别任意文本中的秘密。
+
 ## 接入受控出口和授权工具
 
 按 [#42](runtime.md) 在 Linux 镜像提供 /usr/local/bin/zagent-bridge，启动宿主 zagent-runtime -egress。每个 Agent 保持独立网络命名空间、none 网络和私卷。正式网关使用 HTTPS，治理模板只允许目标主机与端口，确保沙箱信任其证书。适配器为原生进程设置 HTTPS_PROXY=http://127.0.0.1:3128，关闭自动请求重试、流重试和无限等待重连。代理只支持 CONNECT，普通 HTTP 配置仅用于独立实验网络。授权按建连时判断，存量连接不会被切断，模型仍须逐请求准入。
@@ -91,7 +109,17 @@ docker image rm za40:config
 
 - **实际执行**。Freehand 0.1.5，oit-go `d323679`。两个绑定启用后，管理员用 zagentctl 分别选模和换模。验收端按 Agent 回读 `govern models` 填入快照。检查四次实际发出的请求，模型分别从 `probe-alice`、`probe-bot` 变为 `new-alice`、`new-bot`，企业、部门和 Agent 指令依次出现，未混入另一组指令。专属设置映射到请求的 `max_tokens`，用户 Agent 为 256 → 257，独立 Agent 为 512 → 513。仅改部门指令后，两者均拒绝续接旧会话，均拒绝用 `native.model` 覆盖治理选择。
 - **合成输入与模拟**。验收端直接安装快照，指令及输出上限由测试提供，容器内模拟推理响应。只证明快照消费，不覆盖自动分发、逐请求准入或计费。
-- **待协调**。建议与 D 确认复用管理鉴权和审计，支持按范围维护指令、按 Agent 选择框架并分框架保留配置、按 Agent 回读带版本的生效配置。模型沿用 #41。与 A 确认目标沙箱、镜像和快照安装边界，C 核验 Freehand 字段和实际请求。管理员保存至生效仍待联验。
+- **仍开放**。管理员按范围维护指令、按 Agent 选择框架和保留专属配置，直至发布、安装和生效登记仍待联验。分工见[加载回执](#受信宿主校验与原生加载回执40)。
+
+### 加载回执定向验收
+
+在专用引擎运行[固定摘要向量和加载验收](../tests/freehand/load.py)。Freehand 0.1.5 实测宿主校验与原生加载摘要一致。仅保留有效安装文件、让原生指令不可读时，加载确认失败。元数据混入、模型或网关不符、凭证型 URL 和非法专属字段均拒绝。重排同一快照后真实 CLI 会话续接成功，推理为回环模拟。未联验 D/A 发布、安装与版本登记。
+
+```sh
+docker build -t za40:load adapters/freehand
+python3 -B -m tests.freehand.load
+docker image rm za40:load
+```
 
 ### 原生插件和子代理入口核查
 
