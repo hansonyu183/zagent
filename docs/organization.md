@@ -30,7 +30,7 @@
 
 停用保留原任务和提交引用。独立 Agent 在负责人交接期间由人员门禁暂停，不修改协作任务的撤回或暂停标志。仅有临时组合树接入了 #122 的任务登记与核验，缺失该适配时调度器拒绝协作任务。
 
-隔离复跑使用 [协作环境](../tests/rpc/collaboration.md) 的 Codex 回环镜像 za49:host-codex，独占引擎和 alice、bot 两个空的 256 MiB 配额卷，保留本机回环端口 18737 给合成账套。设置 ZAGENT_SOCKET 和 OIT_SRC 后执行 tests/oit/inflight.sh。合成离职事件只验证宿主联动，正式人员源及常驻接线仍待验。
+隔离复跑使用 [协作环境](../tests/rpc/collaboration.md) 的 Codex 回环镜像 za49:host-codex，独占引擎和 alice、bot 两个空的 256 MiB 配额卷，保留本机回环端口 18737 给合成账套。设置 ZAGENT_SOCKET 和指向干净 7c31386 检出的 OIT_SRC，在干净的仓库根目录执行 python3 -B -m tests.oit.inflight。合成离职事件只验证宿主联动，正式人员源及常驻接线仍待验。
 
 ## 业务 4 的在线准备边界
 
