@@ -248,8 +248,9 @@ func TestCollaboration(t *testing.T) {
 		proof := sign(original)
 		changed := original
 		changed.Shown.Responder = "alice"
-		denied(submit(changed, proof))
-		denied(submit(changed, sign(changed)))
+		changedProof := sign(changed)
+		denied(submit(original, changedProof)) // frozen display differs
+		denied(submit(changed, changedProof))  // database differs
 		check(submit(original, proof))
 		denied(submit(original, proof))
 		inspect(id, want.TaskID, "audit", false, want)
