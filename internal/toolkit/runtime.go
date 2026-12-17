@@ -2,7 +2,9 @@ package toolkit
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -41,12 +43,12 @@ func (rt Runtime) docker(ctx context.Context, input string, args ...string) (str
 	if cmd.Wait() != nil || err != nil || len(out) == 1024 {
 		return "", unavailable
 	}
-	return strings.TrimSpace(string(out)), nil
+	return string(out), nil
 }
 
 func artifact(tool, version string) string { return "/opt/zagent/" + tool + "/" + version }
 
-func (rt Runtime) prepare(ctx context.Context, tool, agent string, i Install, program string) (Install, error) {
+func (rt Runtime) prepare(ctx context.Context, tool, agent string, i Install, program, expected string) (Install, error) {
 	if i.Mode == "sandbox" {
 		id, code := sandbox.OwnedID(ctx, rt.Socket, agent)
 		if code != 200 {
@@ -60,25 +62,30 @@ func (rt Runtime) prepare(ctx context.Context, tool, agent string, i Install, pr
 		if err != nil {
 			return i, unavailable
 		}
-		i.Container = id
+		i.Container = strings.TrimSpace(id)
 	}
 	_, err := rt.docker(ctx, program, "exec", "-i", i.Container, "sh", "-ec", `mkdir -p "${1%/*}"; cat > "$1.new"; chmod 755 "$1.new"; mv -f "$1.new" "$1"`, "sh", artifact(tool, i.Version))
 	if err != nil {
 		return i, dependency
 	}
-	_, err = rt.execute(ctx, tool, i, "health")
+	_, err = rt.execute(ctx, tool, i, "health", expected)
 	return i, err
 }
 
-func (rt Runtime) execute(ctx context.Context, tool string, i Install, data string) (string, error) {
+func (rt Runtime) execute(ctx context.Context, tool string, i Install, data, expected string) (string, error) {
 	args := []string{"exec", "-i", i.Container}
 	if i.Mode == "sandbox" {
-		args = append(args, artifact(tool, i.Version))
+		program, e := rt.docker(ctx, "", "exec", i.Container, "cat", artifact(tool, i.Version))
+		if e != nil || fmt.Sprintf("%x", sha256.Sum256([]byte(program))) != expected {
+			return "", dependency
+		}
+		// Execute the verified bytes, never reopen the mutable path.
+		args = append(args, "sh", "-c", program)
 	} else {
 		args = append(args, "nc", "-w", "3", "127.0.0.1", "9010")
 	}
 	out, err := rt.docker(ctx, data+"\n", args...)
-	version, result, ok := strings.Cut(out, " ")
+	version, result, ok := strings.Cut(strings.TrimSpace(out), " ")
 	if err != nil || !ok || version != i.Version || result == "" {
 		return "", dependency
 	}

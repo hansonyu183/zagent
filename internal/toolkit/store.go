@@ -123,7 +123,7 @@ func next(c Command, i Install) (Install, error) {
 // A release is prepared alongside the current one. Only the committed snapshot
 // routes calls. FOR SHARE lets concurrent calls finish before a version switch.
 func (l Library) Apply(ctx context.Context, c Command) (result error) {
-	if !identifier.MatchString(c.Tool) || (c.Version != "" && !identifier.MatchString(c.Version)) {
+	if !identifier.MatchString(c.Tool) || !identifier.MatchString(c.Action) || (c.Version != "" && !identifier.MatchString(c.Version)) {
 		return invalid
 	}
 	tx, err := l.DB.Begin(ctx)
@@ -247,11 +247,11 @@ func (l Library) stage(ctx context.Context, c Command, s State, d Directory, ids
 			if i.Mode == "shared" && shared[i.Version] != "" {
 				i.Container = shared[i.Version]
 				if notChecked[i.Version] {
-					_, err = l.Runtime.execute(ctx, c.Tool, i, "health")
+					_, err = l.Runtime.execute(ctx, c.Tool, i, "health", s.Releases[i.Version])
 					delete(notChecked, i.Version)
 				}
 			} else {
-				i, err = l.Runtime.prepare(ctx, c.Tool, agent, i, program)
+				i, err = l.Runtime.prepare(ctx, c.Tool, agent, i, program, s.Releases[i.Version])
 				if i.Container != "" {
 					staged = append(staged, i)
 				}
