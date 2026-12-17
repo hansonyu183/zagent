@@ -35,6 +35,9 @@ src = src.replace('queries++', '''number, err := runs.Run(ctx, db, k, i.Shown.Sc
         if number != fmt.Sprint(q.BillID) {
             t.Fatal("finance selected another bill")
         }
+        if err := commit(admit); err != nil {
+            return err
+        }
         queries++''')
 rpc = Path("tests/rpc/testdata/collaboration.go").read_text()
 checkpoint = rpc[rpc.index("func checkpoint("):rpc.index("type trial struct")]
