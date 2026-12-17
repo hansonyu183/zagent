@@ -28,6 +28,10 @@ type Install struct {
 type Runtime struct{ Socket, Image string }
 
 func (rt Runtime) docker(ctx context.Context, input string, args ...string) (string, error) {
+	return rt.dockerBounded(ctx, input, 1024, args...)
+}
+
+func (rt Runtime) dockerBounded(ctx context.Context, input string, limit int64, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", append([]string{"-H", "unix://" + rt.Socket}, args...)...)
@@ -36,11 +40,11 @@ func (rt Runtime) docker(ctx context.Context, input string, args ...string) (str
 	if err != nil || cmd.Start() != nil {
 		return "", unavailable
 	}
-	out, err := io.ReadAll(io.LimitReader(pipe, 1024))
-	if err != nil || len(out) == 1024 {
+	out, err := io.ReadAll(io.LimitReader(pipe, limit))
+	if err != nil || int64(len(out)) == limit {
 		cancel()
 	}
-	if cmd.Wait() != nil || err != nil || len(out) == 1024 {
+	if cmd.Wait() != nil || err != nil || int64(len(out)) == limit {
 		return "", unavailable
 	}
 	return string(out), nil
@@ -75,7 +79,7 @@ func (rt Runtime) prepare(ctx context.Context, tool, agent string, i Install, pr
 func (rt Runtime) execute(ctx context.Context, tool string, i Install, data, expected string) (string, error) {
 	args := []string{"exec", "-i", i.Container}
 	if i.Mode == "sandbox" {
-		program, e := rt.docker(ctx, "", "exec", i.Container, "cat", artifact(tool, i.Version))
+		program, e := rt.dockerBounded(ctx, "", 8192, "exec", i.Container, "cat", artifact(tool, i.Version))
 		if e != nil || fmt.Sprintf("%x", sha256.Sum256([]byte(program))) != expected {
 			return "", dependency
 		}
