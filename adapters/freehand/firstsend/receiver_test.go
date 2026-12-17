@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
+	"github.com/hansonyu183/zagent/adapters/rpc"
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/oit"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -82,6 +83,10 @@ func TestFirstSend(t *testing.T) {
 				calls++
 			}
 		},
+	}
+	target := os.Getenv("ZA49_TARGET")
+	if target != "" {
+		b.Inbox.Command = rpc.Command(os.Getenv("ZAGENT_SOCKET"), target)
 	}
 	payable := os.Getenv("ZA40_PAYABLE") == "1"
 	checks := 0
@@ -162,6 +167,12 @@ func TestFirstSend(t *testing.T) {
 		}
 		allowed = true
 	case "hot":
+		if target != "" {
+			first := messages[0]
+			if err := b.DeliverPrepared(ctx, first.Message, first.Deliver); err != nil || calls != 0 {
+				t.Fatal("restart replay", err)
+			}
+		}
 		pair, entry, want = messages[2:], "business", "continued"
 	default:
 		t.Fatal("missing delivery phase")
@@ -169,6 +180,28 @@ func TestFirstSend(t *testing.T) {
 	var original freehand.Message
 	if json.Unmarshal(pair[0].Message, &original) != nil || original.Entry != entry || (len(pair) == 2 && !bytes.Equal(pair[0].Message, pair[1].Message)) {
 		t.Fatal("cross-entry retry changed original delivery")
+	}
+	if target != "" {
+		command := b.Inbox.Command
+		if command(ctx, "bot") != nil {
+			t.Fatal("wrong agent reached pinned sandbox")
+		}
+		started := false
+		b.Inbox.Command = func(ctx context.Context, agent string) *exec.Cmd {
+			if started {
+				t.Fatal("duplicate RPC execution")
+			}
+			started = true
+			var pending bool
+			if err := db.QueryRow(ctx, `SELECT native_session IS NULL AND reply IS NULL FROM freehand_messages
+ WHERE agent=$1 AND message_id=$2 AND conversation=$3`, agent, original.MessageID, original.ConversationID).Scan(&pending); err != nil || !pending {
+				t.Fatal("claim missing before RPC execution", err)
+			}
+			if err := b.DeliverPrepared(ctx, pair[len(pair)-1].Message, pair[len(pair)-1].Deliver); !errors.Is(err, freehand.ErrUnknown) {
+				t.Fatal("in-flight retry", err)
+			}
+			return command(ctx, agent)
+		}
 	}
 	for _, data := range pair {
 		if err := b.DeliverPrepared(ctx, data.Message, data.Deliver); err != nil {

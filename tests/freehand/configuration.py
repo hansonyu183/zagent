@@ -18,7 +18,9 @@ from codex_probe import Responses
 
 class Capture(Chat, Responses):
     def do_POST(self):
-        Path("/tmp/request").write_bytes(self.rfile.read(int(self.headers["Content-Length"])))
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        if sys.argv[1] != "--inbox":
+            Path("/tmp/request").write_bytes(data)
         if sys.argv[1] == "--gate":
             for _ in range(500):
                 if Path("/tmp/release").exists():
@@ -27,18 +29,27 @@ class Capture(Chat, Responses):
             else:
                 return self.send_error(504)
         command, self.server.command = self.server.command, None
+        reply = "recorded"
+        if sys.argv[1] == "--inbox":
+            assert b"cold-marker" in data
+            if b"hot-marker" in data:
+                assert b"recorded" in data
+                reply = "continued"
+            with Path("/workspace/calls").open("a") as log:
+                print(reply, file=log)
         if self.path == "/v1/responses":
-            self.respond(command, "recorded", 1)
+            self.respond(command, reply, 1)
         elif self.path == "/v1/chat/completions":
-            self.stream(command, "recorded")
+            self.stream(command, reply)
         else:
             self.send_error(404)
 
 Path("/tmp/request").unlink(missing_ok=True)
 with HTTPServer(("127.0.0.1", 8080), Capture) as server:
     server.command = None
-    if sys.argv[1] == "--tool":
-        server.command = sys.argv[2]
+    if sys.argv[1] in ("--tool", "--inbox"):
+        if sys.argv[1] == "--tool":
+            server.command = sys.argv[2]
         Path("/tmp/ready").touch()
         server.serve_forever()
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -46,9 +57,10 @@ with HTTPServer(("127.0.0.1", 8080), Capture) as server:
 """
 
 
-def offline_sandbox(stack, image):
+def offline_sandbox(stack, image, *, agent=None):
+    owner = ["--name", "zagent-" + agent, "--label", "com.zagent.agent=" + agent] if agent else []
     name = docker(
-        "run", "-d", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", image
+        "run", "-d", *owner, "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", image
     )
     stack.callback(docker, "rm", "-f", name)
     for script in ("chat.py", "codex_probe.py"):
