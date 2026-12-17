@@ -86,7 +86,7 @@ func (h *host) resume(ctx context.Context, key string) reply {
 	}
 	raw, err := h.requests.seal.Open(nil, sealed[:n], sealed[n:], []byte(h.agent+"\x00"+key))
 	var t abTarget
-	if err != nil || json.Unmarshal(raw, &t) != nil || h.sync(ctx) != nil || h.policy(ctx) != "confirm" {
+	if err != nil || json.Unmarshal(raw, &t) != nil || h.sync(ctx) != nil || !h.validNumber(t.Number) || h.policy(ctx) != "confirm" {
 		return reply{State: "unavailable"}
 	}
 	// A resumed operation can never enter the ordinary allow path.
