@@ -81,7 +81,7 @@ func (h *host) dispatch(ctx context.Context, line []byte, started *string) reply
 		if started != nil {
 			*started = r.key
 		}
-		if h.confirm(ctx, r, managementWait) != nil {
+		if h.confirm(ctx, r, managementWait, nil) != nil {
 			return reply{State: "unavailable"}
 		}
 	}

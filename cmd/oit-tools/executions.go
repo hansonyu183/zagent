@@ -77,20 +77,25 @@ func (h *host) request(key string, t abTarget) abRequest {
 	}
 }
 
-func (h *host) resume(ctx context.Context, key string) reply {
+func (h *host) restore(ctx context.Context, key string) (abRequest, error) {
 	var sealed []byte
 	err := h.db.QueryRow(ctx, "SELECT sealed FROM oit_ab_requests WHERE request_key=$1 AND agent=$2", key, h.agent).Scan(&sealed)
 	n := h.requests.seal.NonceSize()
 	if err != nil || len(sealed) < n {
-		return reply{State: "unavailable"}
+		return abRequest{}, oit.ErrUnavailable
 	}
 	raw, err := h.requests.seal.Open(nil, sealed[:n], sealed[n:], []byte(h.agent+"\x00"+key))
 	var t abTarget
 	if err != nil || json.Unmarshal(raw, &t) != nil || h.sync(ctx) != nil || !h.validNumber(t.Number) || h.policy(ctx) != "confirm" {
-		return reply{State: "unavailable"}
+		return abRequest{}, oit.ErrUnavailable
 	}
+	return h.request(key, t), nil
+}
+
+func (h *host) resume(ctx context.Context, key string) reply {
+	r, err := h.restore(ctx, key)
 	// A resumed operation can never enter the ordinary allow path.
-	if h.confirm(ctx, h.request(key, t), managementReconcile) != nil {
+	if err != nil || h.confirm(ctx, r, managementReconcile, nil) != nil {
 		return reply{State: "unavailable"}
 	}
 	return reply{State: "confirm"}

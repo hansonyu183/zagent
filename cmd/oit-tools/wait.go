@@ -22,7 +22,7 @@ type abRequest struct {
 // cross the boundary. Neither digest identifies an execution.
 type abCurrent func(context.Context, string) (target, projection [32]byte, err error)
 
-func (h *host) confirm(ctx context.Context, r abRequest, check abCheck) error {
+func (h *host) confirm(ctx context.Context, r abRequest, check abCheck, result *[]oit.Receipt) error {
 	b := r.binding
 	if strings.TrimSpace(r.key) == "" || check == nil || r.digestKey == [32]byte{} ||
 		b.Agent != h.agent || b.Ledger == "" || b.Operator == "" {
@@ -50,6 +50,10 @@ func (h *host) confirm(ctx context.Context, r abRequest, check abCheck) error {
 		}
 		if rows[0].Source != b.Identity {
 			return target, projection, oit.ErrDenied
+		}
+		// Only a single Consume call supplies private storage for its own read.
+		if result != nil {
+			*result = rows
 		}
 		return digest("number", r.number), digest("amount", rows[0].NativeAmount), nil
 	})
