@@ -1,6 +1,7 @@
 package oit
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -31,13 +32,13 @@ func TestPlanOnly(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := Service{endpoint: srv.URL}
-	if match, err := s.PayableMatch(t.Context(), m, r, "due", key, secret); !match || err != nil {
+	if match, err := s.PayableMatch(context.Background(), m, r, "due", key, secret); !match || err != nil {
 		t.Fatal(err)
 	}
-	if match, err := s.PayableMatch(t.Context(), m, r, "revoked", key, secret); match || err == nil {
+	if match, err := s.PayableMatch(context.Background(), m, r, "revoked", key, secret); match || err == nil {
 		t.Fatal("revoked")
 	}
-	if _, err := s.PayableMatch(t.Context(), m, r, "due", key, key); err == nil {
+	if _, err := s.PayableMatch(context.Background(), m, r, "due", key, key); err == nil {
 		t.Fatal("reused key")
 	}
 }
