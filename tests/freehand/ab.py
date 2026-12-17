@@ -1,4 +1,4 @@
-"""Run only in the disposable integration tree containing B #69 at a3b6430."""
+"""Exercise the signed Receiver against the isolated #69 source service."""
 
 import json
 import os
@@ -20,6 +20,13 @@ def verify(stack):
         check=True,
     )
     root, env, box = fixture(stack)
+    env["ZA40_INBOX_BOX"] = box
+    exercise(src, root, env)
+    request = docker("exec", box, "cat", "/tmp/request")
+    assert request.index("AB-2") < request.index("AB-1")
+
+
+def exercise(src, root, env):
     files, channel = signer(root, src, env)
     subprocess.run(["createdb", "inbox"], env=env, check=True)
     subprocess.run(
@@ -56,20 +63,17 @@ def verify(stack):
         files,
         OIT_SRC=str(src),
         ZA40_RECEIVE=str(root / "receive"),
-        ZA40_INBOX_BOX=box,
         PWD=str(Path.cwd()),
         GOFLAGS=f"-overlay={overlay}",
     )
     subprocess.run(["bash", "tests/oit/identity.sh", "reference"], env=env, check=True)
     inbox = dict(env, PGDATABASE="inbox")
-    cols = "message_id,ab_number,ab_selection,fingerprint"
+    cols = "ledger,operator_id,message_id,ab_number,ab_selection,fingerprint"
     rows = sql(inbox, f"SELECT {cols} FROM freehand_messages ORDER BY message_id")
     assert len(rows) == 2 and rows == sql(
-        channel, f"SELECT {cols} FROM oit_channel.first_send ORDER BY message_id"
+        channel, f"SELECT {cols} FROM oit_channel.first_send WHERE client_request_id IN ('one','two') ORDER BY message_id"
     )
     assert sql(inbox, "SELECT count(DISTINCT native_session),count(reply) FROM freehand_messages") == ["1|2"]
-    request = docker("exec", box, "cat", "/tmp/request")
-    assert request.index("AB-2") < request.index("AB-1")
     print("Ordered AB selection and follow-up matched upstream, two replies in one native session")
 
 
