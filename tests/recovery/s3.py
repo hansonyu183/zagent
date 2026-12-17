@@ -9,7 +9,7 @@ import subprocess
 from isolated import command, isolated, management, port, repositories, service, sql, wait
 
 
-def run(root):
+def run(root, check):
     cert = root / "cert.pem"
     tls_key = root / "key.pem"
     command("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
@@ -31,7 +31,7 @@ def run(root):
         os.environ.update(RESTIC_CACERT=str(cert), AWS_ACCESS_KEY_ID=access,
                           AWS_SECRET_ACCESS_KEY=secret, AWS_DEFAULT_REGION="us-east-1",
                           AWS_EC2_METADATA_DISABLED="true")
-        verify(root, f"s3:https://127.0.0.1:{endpoint}/backup")
+        check(root, f"s3:https://127.0.0.1:{endpoint}/backup")
 
 
 def verify(root, remote):
@@ -78,4 +78,4 @@ def verify(root, remote):
 
 
 if __name__ == "__main__":
-    isolated(run)
+    isolated(lambda root: run(root, verify))
