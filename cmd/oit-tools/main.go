@@ -150,6 +150,7 @@ var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 
 func main() {
 	monitor := flag.Bool("monitor-online", false, "private online check only: agent ledger operator plan recipient recipient-operator")
+	planCheck := flag.Bool("payable-monitor", false, "private plan check: agent ledger operator plan recipient recipient-operator")
 	agentOnline := flag.Bool("freehand-online", false, "private browser logins for a running sandbox: agent ledger operator")
 	online := flag.Bool("online", false, "private browser sign-in then scoped reads: agent ledger operator module")
 	payables := flag.Bool("payables", false, "online payable sign-in and verified filters on private stdin: agent ledger operator")
@@ -176,6 +177,9 @@ func main() {
 		return
 	}
 	byKey := *resume || *deliver
+	if *planCheck {
+		*monitor = true
+	}
 	if *monitor {
 		if flag.NArg() != 6 || slices.Contains(flag.Args(), "") {
 			log.Fatal("invalid monitor arguments")
@@ -215,7 +219,7 @@ func main() {
 		}
 		in := json.NewDecoder(os.Stdin)
 		if *monitor {
-			err = h.monitorOnline(ctx, flag.Args(), in, out)
+			err = h.monitor(ctx, flag.Args(), in, out, *planCheck)
 		} else if *agentOnline {
 			err = h.freehandOnline(ctx, flag.Arg(1), flag.Arg(2), in, out)
 		} else if *online {

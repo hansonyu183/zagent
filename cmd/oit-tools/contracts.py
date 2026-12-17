@@ -318,6 +318,7 @@ def verify(index, docs, report):
     number = params.pop(("path", "number"))
     require(not params and number["minLength"] == 1 and number["maxLength"] == 20)
     summary = dict(version=version, model=index["browserModelVersion"], module=tool["module"],
+                   hostOperations=index.get("hostOperations", {}),
                    tool=tool["tool"], limit=number["maxLength"])
     if "onlineTools" in index:
         entries = {e["tool"]: e for e in index["onlineTools"]}

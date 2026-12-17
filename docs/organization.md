@@ -6,13 +6,7 @@
 
 管理服务 cmd/zagent 启动时初始化组织目录。管理端不保存 OIT 密码或离线组织凭证，冷启动等待已配置 OIT_ADMIN 的 POST /sessions 登录。该会话连接后立即刷新，此后每五分钟及同账套用户连接时刷新。重登替换定时任务，退出该会话或过期后停止。普通用户只触发信号，不接收目录。管理员仍通过 POST /governance/sync 提交空对象手动刷新，响应 created 为本次新增的候选数。首次连接前先登记专属账号和已有用户的关联，见[治理说明](governance.md)。
 
-按 oit-go 43631b0 的[管理员目录](https://github.com/hansonyu183/oit-go/blob/43631b0/internal/store/browser_system.go)和[员工资料](https://github.com/hansonyu183/oit-go/blob/43631b0/internal/store/master.go)读取。
-
-- 浏览器模型 28 的 GET /api/v1/mup/mup_user/users 需要该账套目录读取权。仅此未分页操作员目录决定同步成员。A 启用，B、D 停用，未识别状态拒绝发布。重新启用不自动恢复旧授权。
-- 同一会话从启用 masterData 的 GET /api/v1/pdu/app_dept_emp/employees 按 next 分页，要求 app_dept_emp 的 A 权限。只按同账套 emp_id 补充可见员工的部门、岗位及离职事实。未获权、分页失败或未匹配均保持资料未知。按用户决定，员工 state 对应 app_emp.stop_flag，Y 即离职。组织资料不覆盖治理模板。
-- 主账套直属关系待 oit-go 正式发布。需要授权账套、操作员、上级操作员或明确无上级或未知、完整性及一致分页标记。不能从部门、岗位、组织单元或缺行推断。无人登录时持续拉取还需要受信只读授权及其撤销约定。
-
-- [应付未结查询](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/internal/store/party.go) 在 partyLedgers 开启时核 ebm_rep.pay 的 A 权限与对象范围。[授权 v1](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/agent-grants.md) 只允许身份和受限 AB 读取，未提供离线应付查询或按收件人复核范围的授权。不会以管理员、负责人或其他账套代办。
+按 [oit-go #267](https://github.com/hansonyu183/oit-go/blob/ccb71c3/docs/organization.md) 在主账套开启 organization 并核对结构。仅在线管理员通过 GET /api/v1/_admin/organization 读取同一完整快照。失败不发布，不能以部分目录补齐。state 只管该账套，重新启用不恢复旧授权。按 employeeId 关联的部门和岗位不覆盖治理模板。仅 employment=departed（app_emp.stop_flag=Y）触发主账套离职。superiors 包含间接关系，selfRelation 不代表顶级，直属及明确无上级均保持未知。无人登录时持续拉取仍缺授权。
 
 ## 独立规则
 
@@ -36,13 +30,17 @@
 
 隔离复跑使用 [协作环境](../tests/rpc/collaboration.md) 的 Codex 回环镜像 za49:host-codex，独占引擎和 alice、bot 两个空的 256 MiB 配额卷，保留本机回环端口 18737 给合成账套。设置 ZAGENT_SOCKET 和指向干净 7c31386 检出的 OIT_SRC，在干净的仓库根目录执行 python3 -B -m tests.oit.inflight。合成离职事件只验证宿主联动，正式连接与手动刷新由管理服务负责。
 
-## 业务 4 的在线准备边界
+## 业务 4 的监控边界
+
+按上述 #267 配置计划授权。受信宿主每次执行 `oit-tools -payable-monitor agent ledger operator plan recipient recipient-operator`，私有标准输入仅一份原始 #47 Batch 后关闭。由宿主独立注入 OIT_AGENT_KEY 与本计划的 ZAGENT_MONITOR_CREDENTIAL。按当前发布契约 POST /api/v1/_agent/payable-monitor，服务端确定账套当天、双方现权交集及 C 类逾期命中。无登录令牌、明细或在线回退。核验前后均要求有效专属及本人绑定、计划、租约、交接和平台权限。输出同下，发送前须另行核验。
+
+### 独立在线检查
 
 受信宿主启动 `oit-tools -monitor-online agent ledger operator plan recipient recipient-operator`，以私有标准输入逐次提交 #47 领取的 Batch、账套当前业务日 Day（YYYYMMDD）及 Monitor、Recipient 两份浏览器登录信封（同 [OIT 登录目录](oit-identity.md)）。计划与双方主账套身份由宿主固定，不解析任务文本。每批按执行时现权查询，不重建历史余额。
 
 查询前后查验计划、定时批次、预定时间、领取次数、租约、平台工具权限和交接记录。负责人正式离职后仅重新启用独立 Agent 仍不可用。监控专属操作员与指定用户须分别通过登录目录、当前绑定、会话与 CSRF 检查。复用主线 ebm.pay.DX.bills 分页读取当前未结，仅双方可见且内容一致、有效到期日早于业务日的正余额触发候选。到期当天、日期缺失、已结、贷余和单方可见均不触发。普通在线工具仍限本人，不开放专属身份明细。
 
-仅在 #47 接受原批次 wait 后，私有输出返回 pending 或 no-match。两者均以相同的中性进度暂停，不保存提醒正文、不标记完成。拒绝或不可核时不交付、不代替调度端处理租约。pending 不能作为后续发送凭据。无离线应付与收件人范围核验、渠道授权和投递契约时，不唤醒沙箱、不发送、不开放明细。
+仅在 #47 接受原批次 wait 后，私有输出返回 pending 或 no-match。两者均以相同的中性进度暂停，不保存提醒正文、不标记完成。拒绝或不可核时不交付、不代替调度端处理租约。pending 不能作为后续发送凭据。未获渠道授权和投递契约时，不唤醒沙箱、不发送、不开放明细。
 
 ## 隔离回归
 
