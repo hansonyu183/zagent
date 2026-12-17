@@ -16,6 +16,14 @@ send := func(agent string, r scheduler.Request, want int) any {
 	return reply.Data
 }
 resume := scheduler.Request{Action: "resume", ID: prior.ID, Attempt: prior.Attempt}
+// Corrupt only the disposable marker with another live task still owned by bob.
+mark := func(id string) {
+	_, e := db.Exec(ctx, "UPDATE scheduler_batches SET collaboration_id=$1 WHERE id=$2", id, prior.ID)
+	check(e)
+}
+mark(tasks[1])
+send(q.From, resume, 403)
+mark(tasks[0])
 send(q.From, resume, 403)
 send(q.To, resume, 409)
 send(q.From, scheduler.Request{Action: "cancel", ID: prior.ID}, 403)
