@@ -66,6 +66,24 @@ python3 -B -m tests.freehand.history_pg --periodic
 
 重启前后第二轮游标一致。补采后核对三轮正文、回复、用量和最终游标，与原生读取一致。仅验证专用单计划队列、预先许可的已结束轮次和批次间重启。未验证多计划路由、执行中断回执丢失、线上持续采集或平台会话授权。调度许可不授予会话读取权限。
 
+### 人员访问的身份前置（#37、#41、#44）
+
+按 [#29 引用的权限决策](https://github.com/hansonyu183/zagent/issues/14#issuecomment-7793061788)，本人查询限本人，系统管理员查看全部历史无需另行审批，其他 Agent 含上级不能凭关系直接读取或引用。这里仅核对现有身份入口，人员对同步记录的查询和引用仍未验收。
+
+2026-12-17，main 63ae713、oit-go f537c7f、PostgreSQL 18.4。用 [management](../tests/freehand/quota.py) 在私有集群、动态回环端口启动实际平台服务，传入 [bind](../tests/freehand/linked.py) 使用的本机 OIT 地址。仅用合成账套 trial，不设置 OIT_ADMIN。复用 [TestConnect](../tests/management/binding_test.go) 核验首次本人绑定，SQL 确认用户 alice 和独立 Agent bot 均启用且绑定 active。分别 POST /sessions，持各自令牌调用以下两个管理入口。
+
+| 合成登录身份 | 登录 | GET /status | POST /governance/agents |
+|---|---|---|---|
+| worker，绑定 alice | 200 | 403 | 403 |
+| manager，绑定 bot 的专属操作员 | 200 | 403 | 403 |
+| 本地系统管理员 | 200 | 200 | 200 |
+
+三次登录响应均只有 token。worker 登录额外提交 agent 字段返回 400，管理审计独立回读四条 403 和一条 400。manager 只是账号名，未构造 OIT 上级关系。
+
+[管理服务](../internal/management/service.go)内部保存会话，受保护的管理请求复核 OIT 身份后仍要求管理员权限。[已发布契约](../contracts/openapi.yaml)没有从管理令牌取得普通用户本人身份的入口。[Lookup](../internal/oit/registry.go)需要可信账套与操作员，返回结果还包含未激活的预留绑定。调用方填写的 Agent、操作员、审计摘要或管理请求状态码均不能作为本人证明。
+
+待 D 确认如何在受信宿主逐请求取得系统管理员判定或当前启用、已绑定的本人用户 Agent。C 侧取得可信身份后才能在检索和旧引用解析时限定访问范围。本轮未发布路由、传递上游凭证或修改共享权限。
+
 ### 已同步副本撤权
 
 使用同一夹具单独运行 `python3 -B -m tests.freehand.history_pg --revoke`。按 [#29 引用的决策第 12 条](https://github.com/hansonyu183/zagent/issues/14#issuecomment-7793061788)保留历史。验收端预设 alice 同一原生会话的第一轮来自 A，第二、三轮来自 B。入库正文沿用合成许可清单。读取时，全文检索和旧引用解析共用同一个视图，按受信来源映射与当前许可联查。引用只保存定位信息，不能作为授权凭据。
