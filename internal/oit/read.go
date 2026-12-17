@@ -1,0 +1,173 @@
+package oit
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+// Request is assembled by the trusted channel adapter. Current is empty
+// outside OIT. Sessions holds only live proofs from authenticated connections.
+type Request struct {
+	Agent    string
+	Current  string
+	Ledgers  []string
+	Sessions map[string]string `json:"-"`
+}
+
+type Receipt struct {
+	Source               Identity
+	Number, NativeAmount string
+}
+
+var client = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func (s *Service) get(ctx context.Context, ledger, token, path string, out any) error {
+	if token == "" {
+		return ErrDenied
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint+"/api/v1/"+path, nil)
+	if err != nil {
+		return ErrUnavailable
+	}
+	req.Header.Set("X-OIT-Client", "service")
+	req.Header.Set("X-OIT-Ledger", ledger)
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := client.Do(req)
+	if err != nil {
+		return ErrUnavailable
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case 401, 403:
+		return ErrDenied
+	case 200:
+		if json.NewDecoder(res.Body).Decode(out) == nil {
+			return nil
+		}
+	}
+	return ErrUnavailable
+}
+
+func (s *Service) verify(ctx context.Context, id Identity, token string) error {
+	var actual Identity
+	if err := s.get(ctx, id.Ledger, token, "_session", &actual); err != nil {
+		return err
+	}
+	if actual != id || actual.Operator == "" || actual.Ledger == "" {
+		return ErrDenied
+	}
+	return nil
+}
+
+func (s *Service) primary(ctx context.Context, agent string) (string, error) {
+	var ledger string
+	err := s.db.QueryRow(ctx, "SELECT ledger FROM oit_bindings WHERE agent=$1 AND is_primary", agent).Scan(&ledger)
+	return ledger, err
+}
+
+// Recheck after upstream I/O so Stop during exchange or a multi-ledger
+// read cannot release the result under a now inactive binding.
+func (s *Service) active(ctx context.Context, agent string, ledgers []string) error {
+	var n int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM oit_bindings WHERE agent=$1 AND ledger=ANY($2) AND state='active'`, agent, ledgers).Scan(&n)
+	if err != nil {
+		return err
+	}
+	if n != len(ledgers) {
+		return ErrDenied
+	}
+	return nil
+}
+
+func (s *Service) access(ctx context.Context, r Request, ledger string, readAB bool) (Identity, string, error) {
+	id := Identity{Ledger: ledger}
+	var sealed []byte
+	err := s.db.QueryRow(ctx, `SELECT operator,sealed FROM oit_bindings
+ WHERE agent=$1 AND ledger=$2 AND state='active'`, r.Agent, ledger).Scan(&id.Operator, &sealed)
+	if err != nil {
+		return Identity{}, "", err
+	}
+	token, online := r.Sessions[id.Ledger]
+	if !online {
+		b := Binding{r.Agent, id}
+		grant, err := s.open(b, sealed)
+		if err != nil {
+			return Identity{}, "", err
+		}
+		// Always exchange afresh, including after expiry or restart. Do not replay operations.
+		a, err := s.grants.Exchange(ctx, b, grant)
+		if err != nil {
+			return Identity{}, "", ErrOffline
+		}
+		if readAB && !a.CanReadAB {
+			return Identity{}, "", ErrDenied
+		}
+		if err := s.active(ctx, r.Agent, []string{ledger}); err != nil {
+			return Identity{}, "", err
+		}
+		token = a.Token
+	}
+	if err := s.verify(ctx, id, token); err != nil {
+		return Identity{}, "", err
+	}
+	return id, token, nil
+}
+
+// Organization resolves only the primary. It does not grant access to personnel data.
+func (s *Service) Organization(ctx context.Context, r Request) (Identity, error) {
+	ledger, err := s.primary(ctx, r.Agent)
+	if err != nil {
+		return Identity{}, err
+	}
+	id, _, err := s.access(ctx, r, ledger, false)
+	if err != nil {
+		return Identity{}, err
+	}
+	if err = s.active(ctx, r.Agent, []string{id.Ledger}); err != nil {
+		return Identity{}, err
+	}
+	return id, nil
+}
+
+// Receipts reads one predefined operation per ledger and never returns partial results.
+func (s *Service) Receipts(ctx context.Context, r Request, number string) ([]Receipt, error) {
+	if number == "" || number == "." || number == ".." {
+		return nil, ErrDenied
+	}
+	ledgers := r.Ledgers
+	if len(ledgers) == 0 {
+		current := r.Current
+		if current == "" {
+			var err error
+			current, err = s.primary(ctx, r.Agent)
+			if err != nil {
+				return nil, err
+			}
+		}
+		ledgers = []string{current}
+	}
+	var result []Receipt
+	for _, target := range ledgers {
+		id, token, err := s.access(ctx, r, target, true)
+		if err != nil {
+			return nil, err
+		}
+		var row Receipt
+		if err = s.get(ctx, id.Ledger, token, "sup/v_ab/by-number/"+url.PathEscape(number), &row); err != nil {
+			return nil, err
+		}
+		if row.Number != number || row.NativeAmount == "" {
+			return nil, ErrUnavailable
+		}
+
+		row.Source = id
+		result = append(result, row)
+	}
+	if err := s.active(ctx, r.Agent, ledgers); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
