@@ -57,7 +57,7 @@ type toolReply struct {
 	Rows  []Receipt `json:"rows,omitempty"`
 }
 
-func toolProcesses(t *testing.T, db *pgxpool.Pool, key []byte) (func(any) toolReply, func()) {
+func toolCommand(t *testing.T, db *pgxpool.Pool, key []byte, args ...string) (*exec.Cmd, func()) {
 	t.Helper()
 	dir := os.Getenv("ZA39_BIN")
 	env := append(os.Environ(), "PGDATABASE="+os.Getenv("ZA39_DATABASE"), "OIT_URL="+oittest.Server)
@@ -95,8 +95,19 @@ func toolProcesses(t *testing.T, db *pgxpool.Pool, key []byte) (func(any) toolRe
  INSERT INTO gov_templates VALUES('reader','{"tool:oit":"allow"}');
  INSERT INTO gov_assignments VALUES('agent:buyer','reader')`)
 	must(t, err)
-	cmd := exec.Command(dir+"/oit-tools", "buyer")
+	cmd := exec.Command(dir+"/oit-tools", args...)
 	cmd.Env = append(env, "OIT_AGENT_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
+	return cmd, func() {
+		stop()
+		if conn, err := net.DialTimeout("tcp", address, time.Second); err == nil {
+			conn.Close()
+			t.Fatal("management still reachable")
+		}
+	}
+}
+
+func toolProcesses(t *testing.T, db *pgxpool.Pool, key []byte) (func(any) toolReply, func()) {
+	cmd, stop := toolCommand(t, db, key, "buyer")
 	in, err := cmd.StdinPipe()
 	must(t, err)
 	out, err := cmd.StdoutPipe()
@@ -106,18 +117,12 @@ func toolProcesses(t *testing.T, db *pgxpool.Pool, key []byte) (func(any) toolRe
 	responses := json.NewDecoder(out)
 	responses.DisallowUnknownFields()
 	return func(q any) toolReply {
-			t.Helper()
-			must(t, json.NewEncoder(in).Encode(q))
-			var r toolReply
-			must(t, responses.Decode(&r))
-			return r
-		}, func() {
-			stop()
-			if conn, err := net.DialTimeout("tcp", address, time.Second); err == nil {
-				conn.Close()
-				t.Fatal("management still reachable")
-			}
-		}
+		t.Helper()
+		must(t, json.NewEncoder(in).Encode(q))
+		var r toolReply
+		must(t, responses.Decode(&r))
+		return r
+	}, stop
 }
 
 // Use the same running client across shutdown, permission changes and expiry.

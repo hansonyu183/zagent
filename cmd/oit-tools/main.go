@@ -9,12 +9,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"log"
 	"os"
 
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -82,8 +84,33 @@ func failure(err error) reply {
 	return reply{State: "unavailable"}
 }
 
+// Freehand's tool client uses a code/data envelope and a private stdio pipe.
+// Bind only the host-selected sandbox, never a command or identity from a request.
+func (h host) freehand(ctx context.Context) error {
+	socket := os.Getenv("ZAGENT_SOCKET")
+	id, code := sandbox.OwnedID(ctx, socket, h.agent)
+	if code != 200 || id == "" {
+		return errors.New("sandbox unavailable")
+	}
+	return sandbox.ServeClient(ctx, socket, id, []string{"python", "-I", "/opt/tool.py", "serve"}, func(line []byte) (any, error) {
+		r := h.handle(ctx, line)
+		status := 503
+		switch r.State {
+		case "ok":
+			status = 200
+		case "invalid":
+			status = 400
+		case "denied":
+			status = 403
+		}
+		return map[string]any{"code": status, "data": r}, nil
+	})
+}
+
 func main() {
-	if len(os.Args) != 2 || os.Args[1] == "" {
+	freehand := flag.Bool("freehand", false, "serve the Freehand client in this Agent's sandbox")
+	flag.Parse()
+	if flag.NArg() != 1 || flag.Arg(0) == "" {
 		log.Fatal("host principal required")
 	}
 	ctx := context.Background()
@@ -100,7 +127,13 @@ func main() {
 	if err != nil {
 		log.Fatal("authorization unavailable")
 	}
-	h := host{os.Args[1], db, service}
+	h := host{flag.Arg(0), db, service}
+	if *freehand {
+		if h.freehand(ctx) != nil {
+			log.Fatal("Freehand client failed")
+		}
+		return
+	}
 	lines := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	for lines.Scan() {

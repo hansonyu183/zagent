@@ -29,7 +29,7 @@ tests/oit/identity.sh
 
 ## 独立进程隔离验证
 
-[oit-tools](../cmd/oit-tools) 只供受信主机按已核实的单一 Agent 启动，使用独占标准输入输出管道。宿主传 Agent 编号作为唯一参数，提供平台 PostgreSQL 环境、回环 OIT_URL、OIT_AGENT_KEY 及独立随机 32 字节十六进制 ZAGENT_OIT_SEAL_KEY。不得把主机命令、环境或身份选择权交给沙箱。先按 #39 建立授权，管理侧按 [治理规则](governance.md) 核对 tool:oit 与 operation:oit:sup.v_ab.by-number。每行一个 JSON 请求。
+[oit-tools](../cmd/oit-tools) 只供受信主机按已核实的单一 Agent 启动，使用独占标准输入输出管道。默认模式由宿主传 Agent 编号作为唯一参数，提供平台 PostgreSQL 环境、回环 OIT_URL、OIT_AGENT_KEY 及独立随机 32 字节十六进制 ZAGENT_OIT_SEAL_KEY。不得把主机命令、环境或身份选择权交给沙箱。先按 #39 建立授权，管理侧按 [治理规则](governance.md) 核对 tool:oit 与 operation:oit:sup.v_ab.by-number。每行一个 JSON 请求。
 
 ```json
 {"action":"catalog","module":"sup","ledger":"east"}
@@ -52,7 +52,23 @@ ZA43_SOCKET=/path/to/dedicated/docker.sock tests/oit/identity.sh sandbox
 
 客户端先按号读 west 的 AB-1，再尝试冒充其他 Agent。工具端拒绝冒充请求，宿主停止管理进程并验证端口关闭。验收端单独取得同一绑定的短令牌，等待 61 秒并确认本人会话拒绝旧令牌后，客户端再发查询。每次成功均对照独立登录 API 及账套 SQL，核对单号、来源和合成金额 22.50。收回 v_ab 的 A 权限后下一次为 denied，恢复原权限后可读。仅在签发端撤销离线授权后下一次为 unavailable，客户端要求没有数据。现有工具将换取令牌失败统一映射为 unavailable，不能单凭该状态区分撤销和故障。
 
+## Freehand 按号调用
+
+受信宿主在上述环境中另设专用 Docker 的 ZAGENT_SOCKET，运行 `oit-tools -freehand buyer`。沙箱归属由宿主按 Agent 校验，固定容器 ID 后经 ServeClient 运行镜像自带的 `python -I /opt/tool.py serve`。此接法独占该沙箱的 zagent-tool 通道，不能同时启动通用 toolhost 的同名监听。共享适配器不变，通用工具并存需另行协调。
+
+Freehand 通过原生 bash 工具将上文一行请求送入 `python -I /opt/tool.py`。响应沿用 code 和 data 外层，data 是原工具结论。成功为 200，非法请求为 400，明确拒绝为 403，其余为 503。客户端遇到非 200 退出 1，不能因失败重放、转用其他身份或跳过确认。
+
+按 [Freehand 运行环境](freehand.md) 和 [隔离账套](oit-identity.md) 准备同一专用引擎和干净的 oit-go 发布源码。以下仅运行真实框架用例，使用回环 39434 和随机管理端口。
+
+```sh
+export ZA43_SOCKET=/path/to/dedicated/docker.sock
+docker -H "unix://$ZA43_SOCKET" build -t za43:freehand adapters/freehand
+tests/oit/identity.sh freehand
+```
+
+TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工具进程。沙箱回环模拟模型只给出调用命令并回显实际 tool 消息，不提供期望金额。验收端独立登录 API 并读 SQL，按金额、来源、单号核对完整回包。随后收回合成角色 v_ab 的 A 权限，同容器新会话重查，避免携带上一轮可见数据。仅允许 403 和 denied，无单据、身份或凭证字段。两轮各两次模拟模型请求、一次真实工具调用。
+
 ## 未通过项
 
 1. 上游未发布完整 OpenAPI、逐操作权限映射和可同步的版本化清单。登录资源、原始角色行和管理员标记不足以生成授权。离线仅开放本人会话及上述 AB 读取，缺其他业务、浏览器、脚本、权限管理、报表和写操作的令牌范围。
-2. ZAgent 尚未完成基于上游发布物自动同步、登录与重登全量重建、全部动态对象核对。本次仅验证真实容器中的合成客户端，不含正式工具包部署、框架推理、平台审批等待队列和恢复对账。接入共享入口前需与对应模块协调。保留草稿，不关闭 #43。
+2. ZAgent 尚未完成基于上游发布物自动同步、登录与重登全量重建、全部动态对象核对。已验合成客户端和 Freehand 的 AB 只读路径，未验真实付费模型、正式工具包部署、平台审批等待队列和恢复对账。接入共享入口前需与对应模块协调。保留草稿，不关闭 #43。

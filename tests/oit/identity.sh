@@ -4,6 +4,12 @@ cd "$(dirname "$0")/../.."
 : "${PGHOST:?use an isolated local PostgreSQL instance}"
 case "${1:-identity}" in
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
+  freehand)
+    : "${ZA43_SOCKET:?set a dedicated test Docker socket}"
+    export ZA39_PORT=39434 DOCKER_HOST="unix://$ZA43_SOCKET"
+    unset DOCKER_CONTEXT
+    suite=(-run '^TestFreehandAB$' ./internal/oit)
+    ;;
   sandbox)
     : "${ZA43_SOCKET:?set a dedicated test Docker socket}"
     export ZA39_PORT=39433
@@ -24,7 +30,13 @@ cleanup() {
   rm -r "$tmp"
 }
 trap cleanup EXIT
-if [[ ${1:-identity} == sandbox ]]; then
+if [[ ${1:-identity} == freehand ]]; then
+  engine=(docker -H "unix://$ZA43_SOCKET")
+  container=$("${engine[@]}" run --pull=never -d --init --name zagent-buyer --label com.zagent.agent=buyer \
+    --network none --cap-drop ALL --security-opt no-new-privileges --memory 512m --pids-limit 128 \
+    za43:freehand)
+  export ZA43_FREEHAND="$container"
+elif [[ ${1:-identity} == sandbox ]]; then
   engine=(docker -H "unix://$ZA43_SOCKET")
   GOOS=linux CGO_ENABLED=0 go build -o "$tmp/client" ./tests/oit/client
   chmod 0555 "$tmp/client"
@@ -44,7 +56,9 @@ fi
 psql -XqAt -d "$db" -c 'SELECT version()'
 psql -Xq -d "${db}_east" -v ON_ERROR_STOP=1 -v amount=11.25 -f tests/oit/identity.sql
 psql -Xq -d "${db}_west" -v ON_ERROR_STOP=1 -v amount=22.50 -f tests/oit/identity.sql
-if [[ ${1:-identity} != recovery ]]; then go build -o "$tmp/" ./cmd/oit-tools ./cmd/zagent; fi
+case "${1:-identity}" in
+  identity|sandbox|freehand) go build -o "$tmp/" ./cmd/oit-tools ./cmd/zagent ;;
+esac
 (cd "${OIT_SRC:-../oit-go}" && go build -mod=readonly -o "$tmp/oit" ./cmd/oit)
 go version -m "$tmp/oit" | grep -E 'go1\.|vcs\.'
 cat >"$tmp/config" <<JSON
