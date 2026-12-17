@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"testing"
+
+	"github.com/hansonyu183/zagent/tests/oit"
 )
 
 // Inject revocation during exchange and revocation failures separately from the live suite.
@@ -48,7 +50,7 @@ func TestSimulatedIssuer(t *testing.T) {
 	key := make([]byte, 32)
 	_, err := rand.Read(key)
 	must(t, err)
-	token := loginAs(t, "east", "worker").token
+	token := oittest.LoginAs(t, "east", "worker").Token
 	issuer := &trialIssuer{token: token, allowed: true}
 	start := func() *Service {
 		s, err := New(ctx, db, server, key, issuer)
