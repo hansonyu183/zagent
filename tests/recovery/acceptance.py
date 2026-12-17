@@ -96,15 +96,17 @@ def run(root, restored, processes, owned):
      VALUES ('alpha','test','one',now(),now(),'waiting'),('alpha','test','two',now(),now(),'done');
     INSERT INTO gov_keys(id,provider,account,sealed) VALUES ('key','test','test','never-archive');""")
     sql("""INSERT INTO scheduler_plans(agent,plan,task,resource,priority,trigger_kind,next_at,period_seconds)
-         VALUES ('alpha','keep','keep','','1','time',now(),300),
-                ('alpha','blocked','blocked','operation:files:call',1,'time',now(),300);
+         VALUES ('alpha','keep','keep','','1','event',NULL,0),
+                ('alpha','blocked','blocked','operation:files:call',1,'time',now(),300),
+                ('alpha','changed','changed','',1,'event',NULL,0);
         INSERT INTO scheduler_batches(agent,plan,occurrence,scheduled,available,state,attempt,operation_ref,progress)
          VALUES ('alpha','keep','a',now(),now(),'queued',0,'','pending'),
                 ('alpha','keep','b',now(),now(),'waiting',1,'','waiting'),
                 ('alpha','keep','c',now(),now(),'running',1,'ref1','sent'),
                 ('alpha','keep','d',now(),now(),'done',1,'ref2','done'),
                 ('alpha','keep','e',now(),now(),'running',1,'ref3','later completed'),
-                ('alpha','keep','f',now(),now(),'verify',1,'ref4','unknown')""")
+                ('alpha','keep','f',now(),now(),'verify',1,'ref4','unknown'),
+                ('alpha','keep','g',now(),now(),'waiting',1,'','awaiting review')""")
     http("/recovery/manual", {}, want=401)
     first = backup("weekly")
     assert len(first) == 2
@@ -133,7 +135,7 @@ def run(root, restored, processes, owned):
 
     flip_packs()
     govern("template", name="work", rules={"tool:files": "deny", "tool:scheduler": "allow"})
-    sql("UPDATE scheduler_plans SET cancelled=true,next_at=NULL WHERE plan='test'; UPDATE scheduler_batches SET state='cancelled' WHERE plan='test' AND state='waiting'; UPDATE scheduler_batches SET state='done' WHERE operation_ref='ref3' ")
+    sql("UPDATE scheduler_plans SET cancelled=true,next_at=NULL WHERE plan='test'; UPDATE scheduler_batches SET state='cancelled' WHERE plan='test' AND state='waiting'; UPDATE scheduler_batches SET state='done' WHERE operation_ref='ref3'; UPDATE scheduler_batches SET state='running',attempt=2,operation_ref='ref5' WHERE occurrence='g' ")
     govern("activate", agent="alpha", enabled=False)
     wait(lambda: sql("SELECT phase FROM sandbox_holds WHERE agent='alpha'") == "failed")
     assert sql("SELECT enabled FROM gov_agents WHERE id='alpha'") == "f"
@@ -178,7 +180,7 @@ def run(root, restored, processes, owned):
     assert sql("SELECT count(*) FROM scheduler_plans WHERE NOT cancelled OR next_at IS NOT NULL", restored) == "0"
     assert sql("SELECT count(*) FROM scheduler_batches", restored) == "0"
     assert sql("SELECT original->>'state' FROM recovery_batches ORDER BY id", restored).splitlines() == [
-        "waiting", "done", "queued", "waiting", "running", "done", "running", "verify"]
+        "waiting", "done", "queued", "waiting", "running", "done", "running", "verify", "waiting"]
     assert sql("SELECT original->>'operation_ref' FROM recovery_batches WHERE id=5", restored) == "ref1"
     assert sql("SELECT releases->>'1',installs FROM tool_library WHERE name='files'", restored) == "synthetic|{}"
     for table in ("gov_keys", "gov_assignments", "oit_bindings"):
@@ -211,12 +213,16 @@ def run(root, restored, processes, owned):
     api("/governance/assign", {"scope": "agent:alpha", "template": "reviewed"}, admin)
     reconcile("test", False)
     reconcile("blocked", False)
+    sql("""INSERT INTO scheduler_batches(agent,plan,occurrence,scheduled,available,state)
+           VALUES ('alpha','changed','after-snapshot',now(),now(),'done')""")
+    reconcile("changed", False)
     reconcile("keep")
     reconcile("keep", False)
     assert sql("select plan from scheduler_plans", restored) == "keep"
     assert sql("select id,state,attempt,operation_ref from scheduler_batches order by id", restored).splitlines() == [
-        "3|queued|1|", "4|waiting|2|", "5|verify|2|ref1", "8|verify|2|ref4"]
-    assert sql("select count(*) from recovery_batches", restored) == "8"
+        "3|queued|1|", "4|waiting|2|", "5|verify|2|ref1", "6|done|2|ref2", "7|done|2|ref3",
+        "8|verify|2|ref4", "9|verify|3|ref5"]
+    assert sql("select count(*) from recovery_batches", restored) == "9"
 
     def queue(**q):
         raw = subprocess.check_output([root / "zagent-scheduler", "-control", "alpha"],
@@ -224,7 +230,10 @@ def run(root, restored, processes, owned):
         return json.loads(raw)
 
     assert queue(action="resume", id=4, attempt=1)["code"] == 409
-    for batch, ref in ((5, "ref1"), (8, "ref4")):
+    for event in ("d", "e"):
+        assert queue(action="signal", kind="event", plan="keep", event=event)["code"] == 409
+    assert queue(action="resume", id=9, attempt=1)["code"] == 409
+    for batch, ref in ((5, "ref1"), (8, "ref4"), (9, "ref5")):
         check = queue(action="claim")["data"]
         assert (check["ID"], check["State"], check["Reference"]) == (batch, "checking", ref)
         assert queue(action="submit", id=batch, attempt=check["Attempt"], reference=ref)["code"] != 200
@@ -242,7 +251,7 @@ def run(root, restored, processes, owned):
     backup("destroy", agent="alpha")
     assert sql("SELECT count(*) FROM gov_agents WHERE id='alpha'") == "1"
     impact = backup("impact", agent="alpha")
-    assert impact["Batches"] == 8
+    assert impact["Batches"] == 10
     backup("delete", 409, agent="alpha", confirm="wrong")
     backup("delete", agent="alpha", confirm=impact["Confirm"])
     assert sql("SELECT count(*) FROM gov_agents WHERE id='alpha'") == "0"
