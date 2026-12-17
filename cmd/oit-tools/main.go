@@ -142,6 +142,7 @@ func (h *host) freehand(ctx context.Context) error {
 var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 
 func main() {
+	online := flag.Bool("online", false, "private browser sign-in then scoped reads: agent ledger operator module")
 	payables := flag.Bool("payables", false, "online payable sign-in and verified filters on private stdin: agent ledger operator")
 	login := flag.Bool("login-catalog", false, "read trusted browser sign-ins on private stdin: agent ledger module")
 	reference := flag.Bool("ab-reference", false, "serve private AB source checks for trusted hosts")
@@ -166,7 +167,11 @@ func main() {
 		return
 	}
 	byKey := *resume || *deliver
-	if *login || *payables {
+	if *online {
+		if flag.NArg() != 4 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" || (flag.Arg(3) != "sup" && flag.Arg(3) != "ebm") {
+			log.Fatal("expected agent ledger operator and sup or ebm")
+		}
+	} else if *login || *payables {
 		if flag.NArg() != 3 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" {
 			log.Fatal("expected agent ledger and module or operator")
 		}
@@ -189,20 +194,22 @@ func main() {
 		log.Fatal("invalid database configuration")
 	}
 	defer db.Close()
-	if *payables || (*login && flag.Arg(2) == "rep_ds") {
+	if *online || *payables || (*login && flag.Arg(2) != "sup") {
 		service, err := oit.New(ctx, db, os.Getenv("OIT_URL"), nil, nil)
 		h := host{agent: flag.Arg(0), db: db, service: service}
 		if err != nil {
 			log.Fatal("online database unavailable")
 		}
 		in := json.NewDecoder(os.Stdin)
-		if *login {
+		if *online {
+			err = h.serveOnline(ctx, flag.Arg(1), flag.Arg(2), flag.Arg(3), in, out)
+		} else if *login {
 			err = h.loginCatalog(ctx, flag.Arg(1), flag.Arg(2), in, out)
 		} else {
 			err = h.servePayables(ctx, flag.Arg(1), flag.Arg(2), in, out)
 		}
 		if err != nil {
-			log.Fatal("online payables unavailable")
+			log.Fatal("online tools unavailable")
 		}
 		return
 	}

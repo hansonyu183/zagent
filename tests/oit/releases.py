@@ -39,6 +39,8 @@ def publish(tag):
     read = path["get"]
     if tag == "compatible":
         docs["browser"]["info"]["description"] += " (fixture)"
+    elif tag == "wrong-read":
+        next(t for t in index["onlineTools"] if t["tool"] == "sup.v_ab.list")["operationPermission"] = "get"
     elif tag in ("ambiguous-payable", "wrong-init"):
         entry = next(t for t in index["onlineTools"] if t["tool"] == "rep_ds.ds_012.query")
         if tag == "ambiguous-payable":

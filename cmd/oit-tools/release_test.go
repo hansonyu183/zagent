@@ -28,6 +28,9 @@ func TestContractSync(t *testing.T) {
 	if original.Payables.Tool != "" {
 		invalid = append(invalid, "ambiguous-payable", "wrong-init")
 	}
+	if len(original.Reads) > 0 {
+		invalid = append(invalid, "wrong-read")
+	}
 	fixture := exec.Command("python3", append([]string{"-I", "../../tests/oit/releases.py", repo}, invalid...)...)
 	if out, err := fixture.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v", out, err)

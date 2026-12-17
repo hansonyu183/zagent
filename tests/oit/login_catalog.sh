@@ -24,9 +24,7 @@ db=(mysql --no-defaults -uroot --socket="$ZA43_LOGIN" -N)
 {
   echo "SET @digest='999A5E2ACCC63C3C28EE1216C4B83CCB';"
   cat tests/oit/sample.sql
-  # Same creator restriction as #91, without importing unrelated documents.
-  echo "INSERT INTO mup_user_limit (user_limit_id,user_id,obj_id,attr_id) VALUES (1,'reader','v_ab','visible_create_user_id');"
-  echo "INSERT INTO mup_user_limit_val (user_limit_id,val) VALUES (1,'reader');"
+  cat tests/oit/online_ab.sql
   echo "INSERT INTO app_grid_fmt_def(fmt_id,col_id,visible) VALUES('voucher_grid_def_AB','res_id','1');"
   echo "CREATE USER 'probe'@'localhost' IDENTIFIED BY 'localonly'; GRANT SELECT ON za35.* TO 'probe'@'localhost';"
 } | "${db[@]}" za35

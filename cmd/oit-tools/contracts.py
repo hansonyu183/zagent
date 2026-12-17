@@ -178,6 +178,62 @@ def payables(index, operations, browser):
     return dict(tool=entry["tool"], revision=revision, route=route)
 
 
+def browser_reads(index, operations):
+    entries = {e["tool"]: e for e in index["onlineTools"]}
+    require(len(entries) == len(index["onlineTools"]))
+    for tool, response in (("sup.v_ab.list", "BrowserReceiptList"), ("sup.v_ab.by-id", "BrowserReceiptDetail"),
+                           ("ebm.pay.DX.parties", "SummaryResult"), ("ebm.pay.DX.bills", "BillResult")):
+        if tool not in entries:
+            continue
+        module, view = tool.split(".")[0], tool.split(".")[-1]
+        operation = "get" if view == "by-id" else "query"
+        expected = dict(tool=tool, module=module, operationId="browser." + tool, readOnly=True, session="browser-self")
+        side, method, path, op = operations[expected["operationId"]]
+        policy = dict(action="A", checks=["sessionLedger", "activeOperator", "objectLimit"])
+        if module == "sup":
+            resource = "voucher-type-AB"
+            policy.update(allVouchers=["AB"], creatorFilter="AB", objectSource="app_voucher_type.obj_id")
+            policy["checks"].append("creatorScope")
+            expected.update(voucher="AB", routeKey="voucher:AB")
+            require(method == "get" and "requestBody" not in op and
+                    path == "/api/v1/sup/v_ab" + ("/{id}" if view == "by-id" else ""))
+            params = {(p["in"], p["name"]): p for p in op["parameters"] if p["in"] != "header"}
+            if view == "list":
+                expected.update(arguments=["from", "to"], pagination=dict(cursor="before", size="pageSize", source="data.next"))
+                require(all(not p.get("required") for p in params.values()))
+                for key in expected["arguments"]:
+                    require(params["query", key]["schema"]["pattern"] == "^[0-9]{8}$")
+                require(params["query", "before"]["schema"]["maximum"] == 2147483647 and
+                        params["query", "pageSize"]["schema"]["maximum"] == 100)
+            else:
+                expected.update(arguments=["id"], supplier=dict(field="eba_id", requires=dict(eba_type="B"), section="物资头（金额为存储值）"))
+                require(len(params) == 1 and params["path", "id"]["required"] is True and
+                        params["path", "id"]["schema"]["pattern"] == "^[1-9][0-9]{0,9}$")
+        else:
+            resource = "party-ledgers:party:DX:" + view
+            policy.update(object="ebm_rep.pay", billType="C")
+            expected.update(object=policy["object"], arguments=["partyId", "brandId", "through"], argumentField="fields",
+                            pagination=dict(cursor="after", size="limit", source="data.next"))
+            require(method == "post" and path == "/api/v1/ebm/ebm_rep.pay/books/" + view + "/read")
+            require(all(p["in"] == "header" for p in op["parameters"]))
+            spec = op["requestBody"]["content"]["application/json"]["schema"]
+            props = spec["properties"]
+            require(op["requestBody"]["required"] is True and spec["additionalProperties"] is False and
+                    set(spec["required"]) == {"domain", "kind", "view", "limit"} and props["domain"]["enum"] == ["party-ledgers"]
+                    and props["kind"]["enum"] == ["DX"] and props["view"]["enum"] == [view] and
+                    props["limit"]["maximum"] == 100 and props["after"]["maxLength"] == 2048)
+            fields = props["fields"]["properties"]
+            require(props["fields"]["additionalProperties"] is False and set(fields) == set(expected["arguments"]) and
+                    fields["partyId"]["maxLength"] == 16 and fields["brandId"]["maxLength"] == 8 and
+                    fields["through"]["pattern"] == "^[0-9]{8}$")
+        prefix = "permissions.resources." + resource
+        expected.update(permission=prefix + ".read", operationPermission=prefix + ".operations." + operation)
+        require(side == "browser" and entries[tool] == expected and entries[tool]["readOnly"] is True)
+        require({k: v for k, v in op["x-online-permissions"].items() if k != "sources"} == policy)
+        require(op["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/" + response})
+        yield dict(tool=tool, module=module, resource=resource, operation=operation)
+
+
 def verify(index, docs, report):
     version = index.pop("version")
     require(type(index["formatVersion"]) is int and index["formatVersion"] == 1 and index["scope"] == "identity-ab-v1")
@@ -220,12 +276,27 @@ def verify(index, docs, report):
     summary = dict(version=version, model=index["browserModelVersion"], module=tool["module"],
                    tool=tool["tool"], limit=number["maxLength"])
     if "onlineTools" in index:
+        summary["reads"] = list(browser_reads(index, operations))
         summary["payables"] = payables(index, operations, docs["browser"])
-    if report is None:
+    if report is not None:
+        bound = {"browser." + r["tool"]: r["tool"] for r in summary.get("reads", [])}
+        if "payables" in summary:
+            ds = summary["payables"]["tool"]
+            for action in ("initialize", "query", "results"):
+                bound["browser." + ds.rsplit(".", 1)[0] + "." + action] = ds
+        report["closed"] = []
+        for route, row in report["operations"].items():
+            if row["operationId"] in bound:
+                row["onlineTool"] = bound[row["operationId"]]
+            elif row["mapping"] == "unmapped":
+                report["closed"].append(route)
+    else:
         root = "/api/v1/" + tool["module"] + "/" + tool["object"]
         reads = {"query": [], "get": []}
         for suffix, tail in (("list", ""), ("by-id", "/{id}"), ("by-number", "/by-number/{number}")):
             name = "browser." + tool["module"] + "." + tool["object"] + "." + suffix
+            if any(name == "browser." + item["tool"] for item in summary.get("reads", [])):
+                continue
             if name in operations and operations[name][:3] == ("browser", "get", root + tail):
                 reads["query" if suffix == "list" else "get"].append(name)
         summary.update(object=tool["object"], voucher=tool["voucher"], browserReads=reads)

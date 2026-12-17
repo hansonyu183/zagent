@@ -199,16 +199,3 @@ func (s *Service) CheckReceiptAccess(ctx context.Context, agent, ledger string) 
 	}
 	return s.active(ctx, agent, []string{ledger})
 }
-
-// CheckBoundLogin verifies the live session without activating a binding
-// or granting tool access.
-func (s *Service) CheckBoundLogin(ctx context.Context, b Binding, token string) error {
-	id, _, err := s.access(ctx, Request{Agent: b.Agent, Sessions: map[string]string{b.Ledger: token}}, b.Ledger, false)
-	if err != nil {
-		return err
-	}
-	if id != b.Identity {
-		return ErrDenied
-	}
-	return nil
-}
