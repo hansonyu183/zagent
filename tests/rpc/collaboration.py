@@ -24,7 +24,7 @@ def calls_log(cid):
     return docker("exec", cid, "sh", "-ec", "if test -f collab.calls; then cat collab.calls; fi")
 
 
-def prepare(stack, ledger, schema):
+def prepare(stack, ledger, schema, package="./tests/rpc"):
     assert not docker("ps", "-aq")
     settings = dict(ZAGENT_SOCKET=os.environ["ZAGENT_SOCKET"], ZAGENT_RPC_GATEWAY="https://gateway.test/v1",
                     ZAGENT_FREEHAND_GATEWAY="https://gateway.test/v1")
@@ -37,7 +37,7 @@ def prepare(stack, ledger, schema):
     subprocess.run(["go", "build", "-mod=readonly", "-o", root / "oit", "./cmd/oit"], cwd=src, check=True)
     subprocess.run(["go", "build", "-o", root / "first", "./cmd/zagent-first-install"], check=True)
     subprocess.run(["go", "test", "-race", "-tags", "collaboration", "-c", "-o", root / "driver",
-                    "./tests/rpc"], check=True)
+                    package], check=True)
     for db, path in (("postgres_grants", src / "internal/agentgrant/schema.sql"), ("postgres_" + ledger, schema)):
         subprocess.run(["createdb", db], env=host, check=True)
         subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", db, "-v", "amount=11.25", "-f", path], env=host, check=True)

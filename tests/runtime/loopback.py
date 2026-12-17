@@ -24,23 +24,27 @@ class Loopback(HTTPServer):
 class Gateway(Chat, Responses):
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
-        if Path("/workspace/check-balance").exists():
+        allocation = Path("/workspace/check-allocation").exists()
+        if allocation or Path("/workspace/check-balance").exists():
             body = json.loads(data)
             finance = self.path == "/v1/responses"
             history = body["input" if finance else "messages"]
             stage = "unexpected"
             if finance:
-                if all(s in str(history[-1]) for s in ("trial ds_012 S1", "2025-10-01", "2026-01-31")):
+                scope = ("east 供应商 S1 分类 B1 发生日 20260101 至 20260103 原账单 101",) if allocation else (
+                    "trial ds_012 S1", "2025-10-01", "2026-01-31")
+                if all(s in str(history[-1]) for s in scope):
                     stage = "scoped"
             else:
                 turns = [m for m in history if m["role"] != "system"]
-                text = {"type": "text", "text": "ds_012 报表余额合计 10.0000"}
+                expected = "核销分配 凭证号 DB-11 行号 2 发生日 20260102 分配金额 30.00" if allocation else "ds_012 报表余额合计 10.0000"
+                text = {"type": "text", "text": expected}
                 if turns == [{"role": "user", "content": [text]}]:
-                    stage = "total-only"
+                    stage = "four-only" if allocation else "total-only"
             with open("/workspace/collab.calls", "a") as log:
                 print(stage, file=log)
             if finance:
-                return self.respond(None, "S1", 1)
+                return self.respond(None, "101" if allocation else "S1", 1)
             return self.stream(None, "received")
         if Path("/workspace/check-report").exists():
             # Read the actual inference body. Retain only synthetic field markers.
