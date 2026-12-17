@@ -136,8 +136,34 @@ docker image rm za49:ab-pi za49:ab-codex
 - Codex 与 Pi 各收到有序 AB-2、AB-1 和同会话续聊。回环端检查引用顺序及原回答。两入口同键重试后各两次推理、两条回复、一个原生会话。渠道与收件库按身份、消息 ID、引用及指纹独立比对。
 - 首次允许、改为需确认、恢复允许、限制制单人四阶段，各框架执行次数依次为 2、0、0、0。第二张单据失权时拒绝整组重试、原回复与后续回复回读，预签但尚未交付的另一条消息同样拒绝，收件库未新增登记。独立 API 返回 404，账套 SQL 确认原单及角色仍在。
 
+## RPC 只读探测与签名唤醒联验（#49）
+
+受信宿主核实本人、当前许可、部署镜像和固定容器 ID 后调用 [rpc.Probe](../adapters/rpc/probe.go)。期望摘要取自受信配置，沿用单轮适配器隔离原生 HOME 的算法，即 Python `json.dumps(config, sort_keys=True)` 的 UTF-8 字节的 SHA-256 小写十六进制。不得以沙箱自报的摘要作为期望值。
+
+- 先检查错误。归属或 ID 不符、状态查询失败、启动代次改变等均不可用。仅明确的 created 或 exited 返回冷态。探测不启动或续期。
+- running 时执行 `python -I /opt/agent-runtime.py --probe`。检查框架可执行文件、已有运行锁和快照，复核启动时间。运行中但锁忙、命令失败或摘要不符时等待，禁止按冷态唤醒。探测不创建原生会话，不预留执行机会，也不证明推理或渠道服务可用。
+- [独立验收](../tests/rpc/probe.py)沿用本人收件的独占引擎环境。两框架均验证 created、正常运行、锁忙、exited、错误目标和摘要不匹配，核对探测前后工作区文件未变化。无需渠道或模型。
+
+```sh
+for framework in pi codex; do
+  docker build --build-arg FRAMEWORK="$framework" -t "za49:dispatch-$framework" adapters/rpc
+done
+python3 -B -m tests.rpc.probe
+docker image rm za49:dispatch-pi za49:dispatch-codex
+```
+
+**临时组合证据**。2026-12-17，主线 1933c98 加本次 C 探测、[D #67 固定候选](https://github.com/hansonyu183/zagent/commit/937b2e60e0dad0ca022435605dd562901c098602) 和 [oit-go ce56d94](https://github.com/hansonyu183/oit-go/commit/ce56d94584e000f95d5ad8e362d2a841edd99f96)。复用 D 的 channel.py 文本场景、Channel.Dispatch、管理 Presence 验签、local.Host.Probe 和签名 Receiver。仅在临时树将 Freehand 专属状态及执行接线换成 RPC。沿用本人绑定锁、shell 策略、独占目标、sandbox.Wake 和唤醒后复探。未把该接线或 D 草稿合入主线。
+
+| 实际路径 | Codex CLI 0.177.1 与 Pi 1.10.0 各自结果 |
+|---|---|
+| 聊天冷发，完成后丢失首个确认 | probe → status → wake → probe → deliver → read |
+| 业务页热续聊 | probe → deliver → read |
+| 两次跨入口原键重试 | 各 probe → read，无额外交付或唤醒 |
+
+临时 PostgreSQL 18.4、Docker 29.5.2、Go 1.26.6 竞态检测。合成员工身份 trial/worker → alice，真实登录、签发及逐用途验签。另核正式向量，跨用途、错误受众、附带目标、过期和篡改均拒绝。各框架渠道与 Inbox 独立 SQL 核对身份、消息和会话 ID、指纹一致，两次 attempted、两条回复、一个原生会话，调度为活动。容器断网，回环模拟端各收到两次推理请求。此为进程内组合，未验正式 RPC 安装登记、并发换容器、跨进程渠道传输或生产客户端。
+
 ## 待联验
 
 - 两类 Agent 由验收端按框架分别部署。生产网关、真实供应商和管理员统一框架选择仍待验证。
-- #46 仍需逐渠道联验直达、唤醒与唯一交付。结果未知时只按原 ID 对账，原生线程续接不能证明业务完成。
+- #46 仍需正式宿主接线及逐渠道端到端验收。结果未知时只按原 ID 对账，原生线程续接不能证明业务完成。
 - #51 四种协作组合、批准后限定披露、未批拒绝和任务审批记录独立回读待联验。未进行 OIT 业务读写。
