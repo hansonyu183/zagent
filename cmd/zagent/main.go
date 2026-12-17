@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
+	"github.com/hansonyu183/zagent/internal/abgate"
 	"github.com/hansonyu183/zagent/internal/endpoint"
 	"github.com/hansonyu183/zagent/internal/management"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,5 +39,29 @@ func main() {
 	}
 
 	server := http.Server{Addr: endpoint.Address(), Handler: mux, ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
+	if path := os.Getenv("ZAGENT_CONFIRM_SOCKET"); path != "" {
+		httpListener, err := net.Listen("tcp", server.Addr)
+		if err != nil {
+			log.Fatal(err)
+		}
+		receipts, err := abgate.Listen(path)
+		if err != nil {
+			log.Fatal("private confirmation socket unavailable")
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		defer receipts.Close()
+		defer server.Close()
+		failed := make(chan error, 2)
+		go func() { failed <- management.ServeReceipts(receipts, db) }()
+		go func() { failed <- server.Serve(httpListener) }()
+		select {
+		case <-ctx.Done():
+		case err := <-failed:
+			receipts.Close()
+			log.Fatal(err)
+		}
+		return
+	}
 	log.Fatal(server.ListenAndServe())
 }

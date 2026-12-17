@@ -104,7 +104,7 @@ createdb "$PGDATABASE" &&
 
 停机前、重启后、再次领取时的策略检查审计前缀为 1a4aace7、f5cb21c8、5712da99，撤权后为 417027ec。调度状态转换只按 Agent、批次、attempt 和等待状态防重，宿主 resume 不验证业务确认。再次领取时[队列](../internal/scheduler/queue.go)复核计划资源，具体操作的现权由验收端另行查询。
 
-**调度未接入业务确认。** 下节的 D 内部记录独立于批次和 attempt，尚无面向渠道或 B 执行侧的确认接口。调度等待只能处理一次的证据不能证明批准只执行一次。未实测员工确认、停机期间业务执行拦截、来源权限或业务写入。
+**调度未接入业务确认。** 下节的 D 内部记录独立于批次和 attempt，已为 B 受信宿主提供等待和对账入口，尚未接通渠道决定和 B 执行侧消费。调度等待只能处理一次的证据不能证明批准只执行一次。未实测员工确认、停机期间业务执行拦截、来源权限或业务写入。
 
 ### #46 D 内部操作确认记录
 
@@ -171,3 +171,11 @@ export PGHOST=127.0.0.1 PGPORT=5493 PGDATABASE=za46host
 ZA46_HOST=1 go test -race -count=1 -run '^TestConfirmationHost$' ./internal/management
 psql -XAtc 'SELECT request_key,state,decided_at IS NULL,consumed_at IS NULL FROM management_confirmations'
 ```
+
+### #46 独立宿主等待和管理恢复对账
+
+#69 的受信宿主与 zagent 使用同一平台库及受信系统账号，在受信父目录下为该实例准备独占 0700 目录。两端设置同一个绝对路径 `ZAGENT_CONFIRM_SOCKET`，独立于恢复 AB 套接字。管理进程启动后持有私有监听，正常退出关闭。强杀残留路径须先由宿主确认无人使用再清理。未配置时不启用。不得将路径、连接或凭证交给沙箱。
+
+B 在首次调用前持久化原执行键及恢复材料。用原 `Confirmations{DB: pool, Current: current}`，首次调用 `Wait(ctx, key)`，管理停机期间仍可登记。恢复或登记结果未知时调用 `Reconcile(ctx, key)`，重新核验现权与摘要，只读原记录，不补建。每次连接只发送不含业务内容的短执行键（JSON 编码含换行不超过 4096 字节），管理进程按键独立查询，宿主比较两端读数，确认 ID 和状态一致才返回回执。失败保留原键待核，不能换键重投。两者均不授权披露。不要把对账接为 Ready，员工意图证明与消费仍未接通。
+
+在专用本机 PostgreSQL 上执行 `tests/oit/identity.sh reconcile`（oit-go 回环 39468，管理 HTTP 动态端口）。[独立宿主测试](../internal/management/reconcile_test.go)使用真实 Receipts、本人 API 和账套 SQL，保持工具进程运行，停管理、登记、重启管理并按原键对账。工具跨重启的原请求恢复由 B 另验。

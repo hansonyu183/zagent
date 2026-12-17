@@ -92,6 +92,10 @@ func (s Confirmations) scope(ctx context.Context, tx pgx.Tx, request string) (oi
 
 // Wait registers or reads the same request with fresh matching evidence.
 func (s Confirmations) Wait(ctx context.Context, request string) (Confirmation, error) {
+	return s.receipt(ctx, request, true)
+}
+
+func (s Confirmations) receipt(ctx context.Context, request string, register bool) (Confirmation, error) {
 	var result Confirmation
 	if s.DB == nil {
 		return result, governance.Forbidden
@@ -101,9 +105,11 @@ func (s Confirmations) Wait(ctx context.Context, request string) (Confirmation, 
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO management_confirmations(request_key,digest) VALUES($1,$2) ON CONFLICT(request_key) DO NOTHING`, request, digest)
-		if err != nil {
-			return err
+		if register {
+			_, err = tx.Exec(ctx, `INSERT INTO management_confirmations(request_key,digest) VALUES($1,$2) ON CONFLICT(request_key) DO NOTHING`, request, digest)
+			if err != nil {
+				return err
+			}
 		}
 		err = tx.QueryRow(ctx, `SELECT id::text,state FROM management_confirmations WHERE request_key=$1 AND digest=$2`, request, digest).Scan(&result.ID, &result.State)
 		if errors.Is(err, pgx.ErrNoRows) {
