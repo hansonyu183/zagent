@@ -6,7 +6,7 @@
 
 - [oit-go d323679](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/agent-grants.md) 和 [B2](oit-identity.md) 支持绑定授权。独立工具服务可换取 `identity-ab-v1` 短令牌，核验本人会话、按号读取获授权的 AB。授权 status 只说明绑定授权状态。会话查询成功本身不能证明员工在线。
 - [A3 已合入的运行契约](https://github.com/hansonyu183/zagent/blob/2e35093/docs/runtime.md)提供管理员 wake。204 或 running 均不证明渠道入口就绪。[治理](governance.md)的 confirm 只表达策略。[Freehand](freehand.md) 已有单轮执行接口。
-- [#69](https://github.com/hansonyu183/zagent/pull/69) 仍为草稿。下文引用其 AB 按号读取边界。纯文本已在内部联验，完整双入口仍待接入。
+- [#69](https://github.com/hansonyu183/zagent/pull/69) 仍为草稿。下文引用其 AB 按号读取边界。[#109](https://github.com/hansonyu183/zagent/pull/109) 已合入 03ab300。纯文本、AB 单张与有序多选、ds_012 筛选均有内部联验记录，完整双入口仍待接入。
 
 ## 建议一 · 在线身份与路由
 
@@ -185,7 +185,7 @@ psql -XAtc 'SELECT request_key,state,decided_at IS NOT NULL,consumed_at IS NOT N
 
 2026-12-17，基线 8f5446c、Go 1.26.6、PostgreSQL 18.4。数据库及测试进程重启后，确认 ID 前缀 8022be30 仍为 waiting。并发重复决定和并发重复消费各一次成功、一次冲突。错误处理人、同名跨账套、含糊意图、错误请求键、操作或目标或参数或基线变更均未获准。独立 SQL 回读三条记录分别为 consumed、rejected、approved，拒绝后反向决定无效，停用或撤权后未消费。
 
-本节并发测试使用合成的身份与来源证据。下节另验 AB 按号读取的来源现权。真实员工决定证明和写入基线仍缺，未联验 B 侧执行。
+本节并发测试使用合成的身份与来源证据。下节另验 AB 按号读取的来源现权。该并发用例未覆盖员工签发、写入基线或 B 侧执行。
 
 ### #46 AB 只读确认的来源复核
 
@@ -214,7 +214,7 @@ PGHOST=127.0.0.1 PGPORT=5499 tests/oit/identity.sh confirmation
 - B 按次构造 `management.Confirmations{DB: pool, Current: current, Ready: ready}`。`Current(ctx, request)` 按原执行键重核来源身份与可见范围，返回 `management.OperationEvidence` 或错误。各阶段使用一致的摘要口径，同一请求跨重启可核对。AB 测试的临时摘要密钥仅用于该轮验收。
 - `Wait(ctx, request)` 返回 `(management.Confirmation, error)`。管理不可用时，若数据库及现权复核仍可用，可登记或回读。任何状态都不能直接披露。决定方法和处理人证明核验留在 D 包内。
 - `Consume(ctx, id, request)` 在事务前、来源复核后写入前和提交成功后检查 `Ready() error`。仅当返回 nil 且披露时管理仍可用，B 才能返回本次 Consume 内 Current 核验的同一份数据。不得使用 Wait 留存的结果或再查另一份数据。缺少可信可用性信号、拒绝、提交未知等任何错误均丢弃结果。提交后管理不可用时记录可能已消费，只能按原键对账，不能补发。
-- Ready 必须来自受信管理生命周期。数据库连通或请求未取消不能证明管理可用。独立进程使用下文的 WatchManager，真实员工操作与 B 的结果披露仍待联验。
+- Ready 必须来自受信管理生命周期。数据库连通或请求未取消不能证明管理可用。独立进程使用下文的 WatchManager，下文停机联验覆盖 B 的结果披露，员工选择来自合成夹具。
 
 [独立包测试](../internal/management/confirmation_host_test.go)使用专用空库、合成摘要及进程内生命周期，未创建批准。2026-12-17 在 PostgreSQL 18.4 上验证缺少 Ready、仍在等待、生命周期结束时消费均失败，同键可回读，摘要变化冲突。独立 SQL 只见一条 waiting，决定和消费时间均为空。未注入提交丢回执或验证真实跨进程停机。
 
@@ -265,3 +265,24 @@ if err := watch.Ready(); err != nil { return err }
 [验收](../internal/management/employee_test.go)限定合成 west/worker、buyer 按号读取 AB-1。控件动作由测试用例明确给出，不代表真实员工操作。缺 CSRF 或当次口令错误均不签发。D 对同一实际 waiting ID 先提交同意，再提交相反的拒绝，复核当前来源、原记录及 SQL 决定时间，未消费。
 
 B 的临时集成检出可用 `tests/management/employee.sh <验收命令及参数>` 提供签发测试二进制，沿用 identity.sh 的 ZA39_BIN/config。在 `internal/management` 同包测试中以 `decideEmployeeAB(t, store, key)` 接入已登记的原执行键及其受信 Current。该函数只读定位原记录，不能补建。不得向工具暴露决定入口。实际员工界面、正式公钥部署、跨项目递交和 B 的消费另验。
+
+### #46 同一 AB 确认跨两次管理停机
+
+在已提交的 D 分支根目录，给专用本机 PostgreSQL 设置 PGHOST=127.0.0.1、PGPORT、PGUSER、PGPASSWORD，确保 39494 空闲。执行 [tests/management/employee_recovery.sh](../tests/management/employee_recovery.sh)。脚本在临时目录组合当前 HEAD 和 [B #69 b7db826](https://github.com/hansonyu183/zagent/blob/b7db8269d303c6f2eff2c89b243bfa552eecf9cd/internal/oit/execution_test.go)，用 Go overlay 在 TestABEmployeeDelivery 中加入两个停机点。沿用上节 oit-go #245 签发夹具。工具按 `oit_wait` 构建，管理、工具和上游分别运行，停管理期间保留 PostgreSQL 和 oit-go。
+
+2026-12-17，macOS arm64、Go 1.26.6、PostgreSQL 18.4。使用已有 AB 读权的合成 west/worker，平台策略始终要求确认。按原执行键和确认 ID 核对工具输出及平台 SQL。
+
+| 阶段 | 隔离验收结果 |
+|---|---|
+| buyer 按号读取 AB-1 | `-begin` 登记 waiting。停止管理，`-resume` 返回 unavailable，原记录未决定、未消费 |
+| 第一次重启 | `-resume` 只返回 confirm，`-deliver` 无数据，仍为同一 waiting。上游签发同意，D 验签后记录 approved，相反决定冲突 |
+| 再次停管理 | `-deliver` 仅返回 unavailable，原记录仍 approved，无消费时间 |
+| 第二次重启 | `-resume` 返回 confirm，SQL 仍为 approved。`-deliver` 返回一条 west/worker 的 AB-1，金额 22.50 与独立本人 API 和账套 SQL 一致。原记录转为 consumed，有消费时间，重复交付无数据 |
+
+此处 confirm 是工具对账响应，决定状态以原记录为准。该路径仅验证受信宿主对合成 AB 的一次只读披露，未接真实员工界面或正式决定传输，也未执行单据写入。
+
+### #46 整单剩余验收
+
+- 按 #16 验证正式聊天与业务页直达、管理不可用时的热态交付，以及跨进程重试和回读。现有渠道证据来自内部测试接线。
+- 待 #69 正式接入后，从实际 Agent、脚本及扩展逐步核对允许、确认、禁止及撤权。确认回执不可替代业务提交回执。
+- #40 仍开放。与 A2、A3、B4、C3 联验两类 Agent、多用户隔离、业务 1–3、Web 与 CLI 的权限及审计一致性、会话与记忆恢复，纳入 #29 自动化验收后再判定隔离试用。
