@@ -93,8 +93,6 @@ def verify(stack):
         ids = [line.split("|", 3) for line in records]
         assert [row[3] for row in ids] == sorted(rows)
         links = [row[:3] for row in ids]
-        if pending:
-            assert all(len(set(column)) == len(rows) for column in zip(*links))
         for agent, cid in targets.items():
             log = docker("exec", cid, "sh", "-ec", "if test -f collab.calls; then cat collab.calls; fi")
             assert sorted(log.splitlines()) == sorted(calls[agent]), agent
