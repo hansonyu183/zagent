@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,7 +23,8 @@ const Schema = `
 CREATE TABLE freehand_messages (
  ledger text NOT NULL, operator_id text NOT NULL, message_id text NOT NULL,
  agent text NOT NULL, conversation text NOT NULL, fingerprint bytea NOT NULL,
- ab_number text, ab_selection jsonb, turn bigint, native_session text, reply text,
+ ab_number text, ab_selection jsonb, payable_filters boolean NOT NULL DEFAULT false,
+ turn bigint, native_session text, reply text,
  PRIMARY KEY (ledger,operator_id,message_id)
 );
 CREATE UNIQUE INDEX freehand_pending ON freehand_messages(ledger,operator_id,agent,conversation)
@@ -47,12 +50,29 @@ func (d Document) valid(ledger string) bool {
 	return d.Ledger == ledger && d.Type == "AB" && d.Number != "" && !strings.ContainsRune(d.Number, 0)
 }
 
+// PayableFilters describes a requested scope, never permission to query or export.
+type PayableFilters struct {
+	Ledger     string `json:"ledger"`
+	Report     string `json:"report"`
+	Supplier   string `json:"supplier"`
+	DueThrough string `json:"due_through"`
+}
+
 type References struct {
+	Filters   *PayableFilters
 	Document  *Document
 	Selection []Selected
 }
 
 func (r References) valid(ledger string) bool {
+	if f := r.Filters; f != nil {
+		_, err := time.Parse(time.DateOnly, f.DueThrough)
+		// ds_012 starts at the first of the month three months before due_through.
+		return r.Document == nil && r.Selection == nil && f.Ledger == ledger && f.Report == "ds_012" &&
+			f.Supplier != "" && utf8.ValidString(f.Supplier) && utf8.RuneCountInString(f.Supplier) <= 16 &&
+			f.Supplier == strings.TrimSpace(f.Supplier) && strings.IndexFunc(f.Supplier, unicode.IsControl) < 0 &&
+			err == nil && f.DueThrough >= "0001-04-01"
+	}
 	if r.Document != nil {
 		return r.Selection == nil && r.Document.valid(ledger)
 	}
@@ -80,8 +100,12 @@ type Message struct {
 	ReplyTo                                string
 }
 
-// Fingerprint binds the original first-send entry and exact text bytes, including the optional OIT AB domain.
+// Fingerprint binds the original first-send entry and exact text bytes, including the optional OIT reference domain.
 func (m Message) Fingerprint() [sha256.Size]byte {
+	if f := m.Context.Filters; f != nil {
+		fields := []string{"oit.filters.v1", m.Entry, f.Ledger, f.Report, f.Supplier, f.DueThrough, m.Text}
+		return sha256.Sum256([]byte(strings.Join(fields, "\x00")))
+	}
 	if rows := m.Context.Selection; rows != nil {
 		fields := []string{"oit.ab.selection.v1", m.Entry, strconv.Itoa(len(rows))}
 		for _, r := range rows {
@@ -109,13 +133,16 @@ type Inbox struct {
 	Current func(ctx context.Context, purpose, messageID, conversationID string) (Scope, error)
 	// CheckAB must reauthorize each original reference with the current caller.
 	CheckAB func(context.Context, Scope, string) error
+	// CheckPayables rechecks non-export access to ds_012 for this caller.
+	// Missing access denies use of the original turn and all derived replies.
+	CheckPayables func(context.Context, Scope) error
 	// Command resolves the verified Agent to its private Freehand runtime stdin/stdout.
 	Command func(ctx context.Context, agent string) *exec.Cmd
 	// Observe runs synchronously only on the executing delivery.
 	Observe func(scope Scope, messageID, conversationID string, progress Progress)
 }
 
-var errAB = errors.New("AB source unavailable")
+var errSource = errors.New("message source unavailable")
 var ErrConflict = errors.New("conflicting delivery")
 
 // ErrCancelled confirms only native interruption, never a business rollback.
@@ -161,7 +188,10 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	var number *string
 	var selection []byte
 	text := m.Text
-	if d := m.Context.Document; d != nil {
+	if f := m.Context.Filters; f != nil {
+		filters, _ := json.Marshal(f)
+		text += "\ncontext.filters: " + string(filters)
+	} else if d := m.Context.Document; d != nil {
 		number = &d.Number
 		locator, _ := json.Marshal(d)
 		text += "\ncontext.document: " + string(locator)
@@ -178,24 +208,25 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	// sources. A denial rolls back a new claim. Commit before starting Freehand.
 	err = pgx.BeginFunc(ctx, b.DB, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO freehand_messages
- (ledger,operator_id,message_id,agent,conversation,fingerprint,ab_number,ab_selection)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`, append(key, digest[:], number, selection)...)
+ (ledger,operator_id,message_id,agent,conversation,fingerprint,ab_number,ab_selection,payable_filters)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`, append(key, digest[:], number, selection, m.Context.Filters != nil)...)
 		if err != nil {
 			return err
 		}
 		fresh = tag.RowsAffected() == 1
 		var refs []string
+		var payable bool
 		if fresh {
 			// The pending index excludes another turn. Retained claims give the
 			// next position, and all completed rows share one native session.
-			err = tx.QueryRow(ctx, `SELECT COALESCE(max(turn),0)+1,COALESCE(max(native_session),''),`+orderedNumbers+` `+sourceRows+`
+			err = tx.QueryRow(ctx, `SELECT COALESCE(max(turn),0)+1,COALESCE(max(native_session),''),`+sourceColumns+` `+sourceRows+`
  WHERE ledger=$1 AND operator_id=$2 AND agent=$3 AND conversation=$4`,
-				s.Ledger, s.Operator, s.Agent, m.ConversationID).Scan(&turn, &sid, &refs)
+				s.Ledger, s.Operator, s.Agent, m.ConversationID).Scan(&turn, &sid, &refs, &payable)
 		} else {
 			var matches bool
 			err = tx.QueryRow(ctx, `SELECT agent=$4 AND conversation=$5 AND fingerprint=$6,
- native_session IS NOT NULL, reply IS NOT NULL, `+sources+`
- FROM freehand_messages m WHERE ledger=$1 AND operator_id=$2 AND message_id=$3`, append(key, digest[:])...).Scan(&matches, &terminal, &done, &refs)
+ native_session IS NOT NULL, reply IS NOT NULL, history.numbers,history.payable
+ FROM freehand_messages m `+sources+` WHERE ledger=$1 AND operator_id=$2 AND message_id=$3`, append(key, digest[:])...).Scan(&matches, &terminal, &done, &refs, &payable)
 			if err == nil && !matches {
 				return ErrConflict
 			}
@@ -203,10 +234,10 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 		if err != nil {
 			return err
 		}
-		return b.checkAB(ctx, s, refs)
+		return b.checkSources(ctx, s, refs, payable)
 	})
 	if err != nil {
-		if err == ErrConflict || err == errAB {
+		if err == ErrConflict || err == errSource {
 			return err
 		}
 		return ErrUnknown
@@ -242,17 +273,20 @@ const sourceRows = `FROM freehand_messages p
  LEFT JOIN LATERAL jsonb_array_elements(p.ab_selection) WITH ORDINALITY AS sel(item,pos) ON true`
 
 // Keep the signed order within each turn. The pending claim sorts last.
-const orderedNumbers = `COALESCE(array_agg(COALESCE(p.ab_number,sel.item->>'number') ORDER BY p.turn,sel.pos)
- FILTER (WHERE p.ab_number IS NOT NULL OR p.ab_selection IS NOT NULL),'{}')`
+const sourceColumns = `COALESCE(array_agg(COALESCE(p.ab_number,sel.item->>'number') ORDER BY p.turn,sel.pos)
+ FILTER (WHERE p.ab_number IS NOT NULL OR p.ab_selection IS NOT NULL),'{}'),bool_or(p.payable_filters)`
 
-const sources = `(SELECT ` + orderedNumbers + ` ` + sourceRows + `
+const sources = `CROSS JOIN LATERAL (SELECT ` + sourceColumns + ` ` + sourceRows + `
  WHERE p.ledger=m.ledger AND p.operator_id=m.operator_id AND p.agent=m.agent
- AND p.conversation=m.conversation AND (m.turn IS NULL OR p.turn<=m.turn))`
+ AND p.conversation=m.conversation AND (m.turn IS NULL OR p.turn<=m.turn)) history(numbers,payable)`
 
-func (b Inbox) checkAB(ctx context.Context, s Scope, refs []string) error {
+func (b Inbox) checkSources(ctx context.Context, s Scope, refs []string, payable bool) error {
+	if payable && (b.CheckPayables == nil || b.CheckPayables(ctx, s) != nil) {
+		return errSource
+	}
 	for _, number := range refs {
 		if b.CheckAB == nil || b.CheckAB(ctx, s, number) != nil {
-			return errAB
+			return errSource
 		}
 	}
 	return nil
@@ -266,13 +300,14 @@ func (b Inbox) Read(ctx context.Context, id, conversation string) (string, error
 	}
 	var reply *string
 	var refs []string
-	err = b.DB.QueryRow(ctx, `SELECT reply, `+sources+` FROM freehand_messages m
+	var payable bool
+	err = b.DB.QueryRow(ctx, `SELECT reply,history.numbers,history.payable FROM freehand_messages m `+sources+`
  WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND native_session IS NOT NULL`,
-		s.Ledger, s.Operator, id, s.Agent, conversation).Scan(&reply, &refs)
+		s.Ledger, s.Operator, id, s.Agent, conversation).Scan(&reply, &refs, &payable)
 	if err != nil {
 		return "", ErrUnknown
 	}
-	if err = b.checkAB(ctx, s, refs); err != nil {
+	if err = b.checkSources(ctx, s, refs, payable); err != nil {
 		return "", err
 	}
 	if reply == nil {

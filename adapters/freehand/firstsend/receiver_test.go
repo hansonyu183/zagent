@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
@@ -65,6 +66,28 @@ func TestFirstSend(t *testing.T) {
 			}
 		},
 	}
+	payable := os.Getenv("ZA40_PAYABLE") == "1"
+	checks := 0
+	if payable {
+		b.Inbox.CheckPayables = func(ctx context.Context, s freehand.Scope) error {
+			checks++
+			cmd := exec.CommandContext(ctx, os.Getenv("PGHOST")+"/sign", "-test.run=^TestPayableAccess$")
+			cmd.Env = []string{"PGHOST=" + os.Getenv("PGHOST"), "PGUSER=postgres", "ZA40_LEDGER=" + s.Ledger, "ZA40_OPERATOR=" + s.Operator}
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal("permission probe failed", err)
+			}
+			switch string(out) {
+			case "allowed\nPASS\n":
+				return nil
+			case "forbidden\nPASS\n":
+				return errors.New("forbidden")
+			default:
+				t.Fatal("missing upstream decision")
+				return denied
+			}
+		}
+	}
 	pair, entry, want := messages[:2], "chat", "recorded"
 	switch os.Getenv("ZA40_PHASE") {
 	case "cold":
@@ -76,11 +99,23 @@ func TestFirstSend(t *testing.T) {
 				t.Fatal("unexpected field accepted")
 			}
 		}
-		ref := bytes.Replace(messages[0].Message, []byte(`"context":{}`), []byte(`"context":{"document":{}}`), 1)
-		if b.DeliverPrepared(ctx, ref, messages[0].Deliver) == nil {
-			t.Fatal("business reference accepted")
-		}
 		first := messages[0]
+		var ref []byte
+		if payable {
+			ref = bytes.Replace(first.Message, []byte(`"filters":`), []byte(`"selection":[],"filters":`), 1)
+		} else {
+			ref = bytes.Replace(first.Message, []byte(`"context":{}`), []byte(`"context":{"document":{}}`), 1)
+		}
+		if b.DeliverPrepared(ctx, ref, first.Deliver) == nil {
+			t.Fatal("ambiguous or incomplete context accepted")
+		}
+		if payable {
+			missing := b
+			missing.Inbox.CheckPayables = nil
+			if missing.DeliverPrepared(ctx, first.Message, first.Deliver) == nil || calls != 0 {
+				t.Fatal("missing payable checker accepted")
+			}
+		}
 		if b.DeliverPrepared(ctx, first.Message, first.Read) == nil || b.DeliverPrepared(ctx, messages[2].Message, first.Deliver) == nil ||
 			b.DeliverPrepared(ctx, bytes.Replace(first.Message, []byte(`"chat"`), []byte(`"business"`), 1), first.Deliver) == nil ||
 			b.DeliverPrepared(ctx, bytes.Replace(first.Message, []byte("cold-marker"), []byte("changed"), 1), first.Deliver) == nil {
@@ -110,6 +145,9 @@ func TestFirstSend(t *testing.T) {
 	if got, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[0].Deliver); err == nil || got != "" {
 		t.Fatal("delivery proof read reply")
 	}
+	if payable && checks != 3 {
+		t.Fatal("expected recheck on delivery, retry and read", checks)
+	}
 	if entry == "chat" {
 		return
 	}
@@ -119,6 +157,34 @@ func TestFirstSend(t *testing.T) {
 	}
 	if got, err := b.Read(ctx, first.MessageID, first.ConversationID, messages[0].Read); err != nil || got != "recorded" {
 		t.Fatal("lost original reply", err)
+	}
+	if payable {
+		ledger, err := pgxpool.New(ctx, "dbname=ledger")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ledger.Close()
+		tag, err := ledger.Exec(ctx, `DELETE FROM isolated.mup_role_priv WHERE role_id='buyer' AND priv_obj_id='ebm_rep.pay'`)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatal("revoke failed", err)
+		}
+		for _, data := range messages {
+			var m freehand.Message
+			if err = json.Unmarshal(data.Message, &m); err != nil {
+				t.Fatal(err)
+			}
+			if b.DeliverPrepared(ctx, data.Message, data.Deliver) == nil {
+				t.Fatal("revoked retry accepted")
+			}
+			if got, err := b.Read(ctx, m.MessageID, m.ConversationID, data.Read); err == nil || got != "" {
+				t.Fatal("revoked history disclosed")
+			}
+		}
+		if calls != 1 || checks != 12 {
+			t.Fatal("unexpected executions or checks", calls, checks)
+		}
+		t.Log("payable scope revoked: both original and derived replies withheld")
+		return
 	}
 	allowed = false
 	if got, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[0].Read); err == nil || got != "" {
@@ -142,11 +208,11 @@ func TestFirstSend(t *testing.T) {
 }
 
 func TestMessageVector(t *testing.T) {
-	path := os.Getenv("ZA40_VECTOR")
+	path := os.Getenv("ZA40_VECTORS")
 	if path == "" {
 		t.Skip("run tests.freehand.firstsend")
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path + "/message-v1.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,12 +255,12 @@ func TestMessageVector(t *testing.T) {
 	}
 }
 
-func TestABVector(t *testing.T) {
-	path := os.Getenv("ZA40_AB_VECTORS")
+func TestReferenceVectors(t *testing.T) {
+	path := os.Getenv("ZA40_VECTORS")
 	if path == "" {
 		t.Skip("run tests.freehand.ab")
 	}
-	for _, name := range []string{"ab-document-v1", "ab-selection-v1"} {
+	for _, name := range []string{"ab-document-v1", "ab-selection-v1", "payable-filters-v1"} {
 		t.Run(name, func(t *testing.T) {
 			raw, err := os.ReadFile(path + "/" + name + ".json")
 			if err != nil {
@@ -218,10 +284,32 @@ func TestABVector(t *testing.T) {
 			}
 			digest := m.Fingerprint()
 			if hex.EncodeToString(digest[:]) != v.Fingerprint {
-				t.Fatal("wrong AB fingerprint")
+				t.Fatal("wrong reference fingerprint")
 			}
 			if _, err = verify(key, v.Deliver, "deliver", m.MessageID, m.ConversationID, v.Fingerprint, v.Now); err != nil {
 				t.Fatal(err)
+			}
+			rejectChange := func() {
+				t.Helper()
+				altered := m.Fingerprint()
+				if _, err := verify(key, v.Deliver, "deliver", m.MessageID, m.ConversationID, hex.EncodeToString(altered[:]), v.Now); err == nil {
+					t.Fatal("accepted altered reference")
+				}
+			}
+			if f := m.Context.Filters; f != nil {
+				supplier, date := *f, *f
+				supplier.Supplier = "S2"
+				date.DueThrough = "2026-02-01"
+				for _, changed := range []*freehand.PayableFilters{&supplier, &date, nil} {
+					m.Context.Filters = changed
+					rejectChange()
+				}
+				for _, extra := range []string{`"supplier":"S2",`, `"Supplier":"S1",`, `"sql":"ignored",`} {
+					if _, err = prepared(bytes.Replace(v.Message, []byte(`"supplier"`), []byte(extra+`"supplier"`), 1)); err == nil {
+						t.Fatal("accepted ambiguous filters")
+					}
+				}
+				return
 			}
 			for _, extra := range []string{`"number":"AB-2",`, `"Number":"AB-1",`, `"rows":[],`} {
 				if _, err = prepared(bytes.Replace(v.Message, []byte(`"number"`), []byte(extra+`"number"`), 1)); err == nil {
@@ -231,10 +319,7 @@ func TestABVector(t *testing.T) {
 			if rows := m.Context.Selection; len(rows) == 2 {
 				for _, changed := range [][]freehand.Selected{{rows[1], rows[0]}, {rows[0]}, {rows[0], rows[0]}} {
 					m.Context.Selection = changed
-					altered := m.Fingerprint()
-					if _, err := verify(key, v.Deliver, "deliver", m.MessageID, m.ConversationID, hex.EncodeToString(altered[:]), v.Now); err == nil {
-						t.Fatal("accepted altered selection")
-					}
+					rejectChange()
 				}
 			}
 		})

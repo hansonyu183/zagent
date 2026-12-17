@@ -35,7 +35,7 @@ var denied = errors.New("invalid OIT message proof")
 
 // Decode exact keys once at every level. The standard struct decoder folds
 // case, ignores extras and overwrites duplicate keys.
-func object(raw []byte, optional bool, fields map[string]any) bool {
+func object(raw []byte, zeroOrOne bool, fields map[string]any) bool {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return false
@@ -48,21 +48,30 @@ func object(raw []byte, optional bool, fields map[string]any) bool {
 			return false
 		}
 		delete(fields, key)
+		if zeroOrOne && d.More() {
+			return false
+		}
 	}
 	_, err := d.Token()
-	return err == nil && (optional || len(fields) == 0) && d.Decode(new(any)) == io.EOF
+	return err == nil && (zeroOrOne || len(fields) == 0) && d.Decode(new(any)) == io.EOF
 }
 
 func prepared(raw []byte) (freehand.Message, error) {
 	var m freehand.Message
-	var contextRaw, doc, selection json.RawMessage
+	var contextRaw, doc, selection, filters json.RawMessage
 	if !utf8.Valid(raw) || !object(raw, false, map[string]any{
 		"messageId": &m.MessageID, "conversationId": &m.ConversationID,
 		"entry": &m.Entry, "text": &m.Text, "context": &contextRaw,
-	}) || !object(contextRaw, true, map[string]any{"document": &doc, "selection": &selection}) || doc != nil && selection != nil {
+	}) || !object(contextRaw, true, map[string]any{"document": &doc, "selection": &selection, "filters": &filters}) {
 		return m, denied
 	}
-	if selection != nil {
+	if filters != nil {
+		var f freehand.PayableFilters
+		if !object(filters, false, map[string]any{"ledger": &f.Ledger, "report": &f.Report, "supplier": &f.Supplier, "due_through": &f.DueThrough}) {
+			return m, denied
+		}
+		m.Context.Filters = &f
+	} else if selection != nil {
 		var rows []json.RawMessage
 		if json.Unmarshal(selection, &rows) != nil || rows == nil || len(rows) > freehand.MaxSelection {
 			return m, denied
