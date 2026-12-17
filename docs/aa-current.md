@@ -21,3 +21,11 @@ go build -race -tags oit_wait -o "$PGHOST/oit-tools" ./cmd/oit-tools
 printf '{"Replace":{"%s/internal/management/aa_action_test.go":"%s/tests/oit/aa_action_test.go.txt"}}' "$PWD" "$PWD" > "$PGHOST/overlay.json"
 go test -overlay "$PGHOST/overlay.json" -race -count=1 -tags oit_wait -run '^TestPurchaseConsumption$' ./internal/management
 ```
+
+## 六项真实办理与独立回读
+
+在 ZAgent 根目录设置 OIT_SRC 为干净的 oit-go 81dfb7e 检出、MYSQL_HOME 为 MySQL 8.0.41 发行目录，使用 Go 1.26.6、PostgreSQL 18.4 和 Python 3 运行 `python3 -B tests/oit/purchase_live.py`。合成期初取自主线可达的 42ca145，与上游原引用 4f88c2c 文件树完全相同。无需现有服务、业务 DSN 或个人密钥。
+
+脚本只使用本轮新建的私有 Unix socket 数据库和回环进程。沿用上游 tests/receipt 原生结构、AA-91、期初流水和 workflow.sql 两个角色。PostgreSQL 的 AA-91 配置不能启用 browserVouchers，直接登录有路由但权限集为空。将本轮生成的合成账套装入独立 MySQL，补齐目录和展示结构，通过 -check-schema 后走真实浏览器登录、本人绑定、工具进程及管理决定。签名使用管理包内临时测试密钥，未接正式员工签发和展示，不能据此验收真人确认、Agent 自主调用或离线办理。
+
+制单人引用第 1 行建单 2 U、修改为 3 U、送审、撤回、再送审。审核人审核及反审核。第一次审核成功后回环代理截断回执，反审核后重新送审，第二次另行确认、正常接收回执。两轮均按原单号独立 GET，并用只读 SQL 逐步核对数量、金额、引用、状态、库存、供应商余额、本单账单和流水、操作日志及操作员。两次审核各新增 339，应付从期初 40 到 379，库存从 12.5 到 15.5，反审核恢复。越权和未批准均不发审核请求，原记录不变。
