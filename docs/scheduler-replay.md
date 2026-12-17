@@ -99,7 +99,7 @@ LC_ALL=C GOPROXY=off ZAGENT_IMAGE=za47:alpine python3 -B tests/scheduler/restart
 
 ## 专用虚拟服务器整机重启（#18 五分钟）
 
-2026-12-17，主线 460ac72，沿用 [#112 的隔离虚拟机方法](recovery.md)。只在本轮独占的本地 Colima VZ 虚拟机上重放。Ubuntu 24.04 arm64，2 vCPU、3 GiB 内存、10 GiB 临时盘，Docker 29.5.2、PostgreSQL 18.7、Alpine 3.22.2。无宿主目录挂载或业务端口转发。仅管理服务读取本轮生成的口令。数据库与沙箱均为禁网容器，数据库仅用机内私有 Unix 套接字。
+2026-12-17，主线 460ac72，沿用 [#112 的隔离虚拟机方法](recovery.md)。只在本轮独占的本地 Colima VZ 虚拟机上重放。Ubuntu 24.04 arm64，2 vCPU、3 GiB 内存、10 GiB 临时盘，Docker 29.5.2、PostgreSQL 18.7、Alpine 3.22.2。无宿主目录挂载或业务端口转发。管理服务和机内验收端读取本轮生成的口令，调度器不接收口令。数据库与沙箱均为禁网容器，数据库仅用机内私有 Unix 套接字。
 
 1. 在空白临时目录 za55boot.XXXXXXXX 下分别设置私有 COLIMA_HOME（vm）、LIMA_HOME（vm/_lima）、DOCKER_CONFIG（docker）。只创建 za55boot，使用 `colima start -p za55boot --activate=false --mount none --ssh-config=false --port-forwarder none --cpu 2 --memory 3 --disk 10`。确认来宾普通用户已有 Docker 访问权限、用户 systemd 已开启 linger，用户管理器具有相同组身份。首次初始化若已有组信息尚未刷新，在创建测试数据前重启该专用 VM。
 2. 按上文导入 za47:alpine，另预载 postgres 官方 18.7 Alpine 为 za55:pg。将 tests/scheduler、tests/freehand/quota.py、tests/tools/acceptance.py 按原路径复制到来宾 ~/za55。交叉编译 cmd/zagent 与 cmd/zagent-scheduler（linux/arm64，CGO_ENABLED=0），放入来宾 ~/za55/kit。来宾从 ~/za55 执行 `sh tests/scheduler/server.sh`，等管理、调度和空库就绪。由 Docker 重启策略与用户 systemd 管理开机自启。
@@ -114,5 +114,5 @@ LC_ALL=C GOPROXY=off ZAGENT_IMAGE=za47:alpine python3 -B tests/scheduler/restart
 
 ## #55 仍需核对
 
-- 独立准备已覆盖上文合成并发与排队、沙箱资源曲线、沙箱强停、回环链路、平台调度等待和虚拟服务器重启。另见 [#47](scheduler.md) 的冷唤醒及已提交无回执核实。仍缺额定负载下的冷启动计时、同一周期计划并行至限额排队以及整机资源曲线。主动故障样本不计入连续稳定性。
+- 独立准备已覆盖上文合成并发与排队、沙箱资源曲线、沙箱强停、回环链路、平台调度等待和虚拟服务器重启。另见 [#47](scheduler.md) 的冷唤醒及已提交无回执核实。[TestQueue](../internal/scheduler/queue_test.go) 已覆盖队列级周期并行与限额。仍缺额定负载下的冷启动计时、实际沙箱中同一周期计划并行至限额排队以及整机资源曲线。主动故障样本不计入连续稳定性。
 - #52 仍待真实转交和审批。真实协作待批跨平台重启、批准后仅执行一次及审批记录需联验。#29 七项业务 P95（含排队和启动）、真实 oit-go 隔离账套与独立 API、数据库核对及整体验收仍未完成。

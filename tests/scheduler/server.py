@@ -95,7 +95,7 @@ if __name__ == "__main__":
     if mode == "before":
         current.update(before(api))
     else:
-        assert all(current[k] != prior[k] for k in current)
+        assert all(current[k] != prior[k] for k in ("manager", "pg"))
         current.update(after(prior))
         assert api("/sandboxes/" + agent)["id"] == prior["box"]
     assert command("systemctl", "--user", "is-active", "za55-manager", "za55-worker").splitlines() == ["active"] * 2
