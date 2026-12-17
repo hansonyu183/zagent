@@ -22,7 +22,7 @@ type onlineOutput struct {
 func onlinePipe(t *testing.T, cmd *exec.Cmd, login map[string]any, tools ...string) func(any) onlineOutput {
 	t.Helper()
 	cmd.Env = toolEnv()
-	call := toolStream[onlineOutput](t, cmd)
+	call := oittest.ToolStream[onlineOutput](t, cmd)
 	if r := call(login); r.State != "ok" || !slices.Equal(r.Tools, tools) {
 		t.Fatalf("login %s tools %v", r.State, r.Tools)
 	}

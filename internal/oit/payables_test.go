@@ -40,7 +40,7 @@ func TestOnlinePayables(t *testing.T) {
 	cmd.Env = toolEnv() // No offline issuer or decryption keys.
 	catalogCmd := exec.Command(cmd.Path, "-login-catalog", b.Agent, b.Ledger, "rep_ds")
 	catalogCmd.Env = toolEnv()
-	catalog := toolStream[toolReply](t, catalogCmd)
+	catalog := oittest.ToolStream[toolReply](t, catalogCmd)
 	csrf := d["csrfToken"]
 	delete(d, "csrfToken")
 	if r := catalog(login); r.State != "denied" || len(r.Tools) > 0 {
@@ -50,7 +50,7 @@ func TestOnlinePayables(t *testing.T) {
 	if r := catalog(login); r.State != "ok" || len(r.Tools) != 1 || r.Tools[0] != "rep_ds.ds_012.query" {
 		t.Fatal("online login catalog")
 	}
-	request := toolStream[struct {
+	request := oittest.ToolStream[struct {
 		State  string
 		Tools  []string
 		Result *PayableResult

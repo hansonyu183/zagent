@@ -88,6 +88,25 @@ func must(t *testing.T, err error) {
 	}
 }
 
+func ToolStream[T any](t *testing.T, cmd *exec.Cmd) func(any) T {
+	t.Helper()
+	in, err := cmd.StdinPipe()
+	must(t, err)
+	out, err := cmd.StdoutPipe()
+	must(t, err)
+	must(t, cmd.Start())
+	t.Cleanup(func() { in.Close(); must(t, cmd.Wait()) })
+	responses := json.NewDecoder(out)
+	responses.DisallowUnknownFields()
+	return func(q any) T {
+		t.Helper()
+		must(t, json.NewEncoder(in).Encode(q))
+		var r T
+		must(t, responses.Decode(&r))
+		return r
+	}
+}
+
 // Separate acceptance client. Never pass login passwords to the binding service.
 type acceptanceClient struct {
 	t                   *testing.T

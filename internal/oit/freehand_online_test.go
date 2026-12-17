@@ -100,7 +100,7 @@ func agentLogin(t *testing.T, path string, b Binding, first map[string]any, env 
 	cmd := exec.Command(path, "-freehand-online", b.Agent, b.Ledger, b.Operator)
 	cmd.Env = append(toolEnv(), "ZAGENT_SOCKET="+os.Getenv("ZA43_SOCKET"))
 	cmd.Env = append(cmd.Env, env...)
-	signIn := toolStream[onlineOutput](t, cmd)
+	signIn := oittest.ToolStream[onlineOutput](t, cmd)
 	if signIn(first).State != "ok" {
 		t.Fatal("initial sign-in")
 	}

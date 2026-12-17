@@ -37,3 +37,18 @@ tests/oit/identity.sh
 | TestCredentialBoundary | 序列化请求与授权结果不输出短令牌。 |
 | TestLiveGrant 真实授权 | 错 CSRF 和跨账套凭证被拒。两账套幂等签发，密文可解，重启 oit-go 并重建服务后重读双账套，与独立 API 及 SQL 一致。改密仍可读，收回 A 后新授权无读权且旧令牌不可读。停用 east 后恢复操作员不能续接，west 仍可读。实等 61 秒，旧令牌失效后重新取数。解绑 west 后旧令牌与换取均失败，授权库回读两条撤销记录。 |
 | TestLiveIssueRollback 真实授权 | 验收端约束故意拒绝本地密文写入。上游 status 确认 active，显式撤销后回读 revoked，迟到签发失败。 |
+
+### #53 真实 OIT 重启与排队撤权
+
+沿用上面的独立 PostgreSQL 和干净 OIT_SRC，预留本机回环端口 39553。分别执行以下命令，每次新建合成库。
+
+```sh
+tests/oit/identity.sh restart
+ZA53_REVOKE=west tests/oit/identity.sh restart
+```
+
+[TestQueuedRestart](../internal/oit/restart_test.go) 通过 #47 Queue 创建两个单次批次，使用 #39 的真实登录、签发与密钥托管，保持同一 #43 工具进程。两账套先核实目录可用。撤权组在首次领取前，仅通过上游撤销 west，保留本地 active。两组均只停止 oit-go。首次调用断连后由调度器按 network 重新排队。故障控制端通过 SQL 观察两批均回队才启动 oit-go，不重新发计划或通知执行器。
+
+从重启后首次观测 healthz 200 到第二个原批次状态提交，必须在 60 秒内。验收端持续轮询，按原批次和当前领取次数上报。回环观察器逐账套核对换证、本人身份和唯一一次按号读取。旧短令牌在一分钟寿命内须失效。获权结果与独立登录 API 和 SQL 对照。若上游拒绝换证，工具只返回不可用，原批次暂停待核，不能尝试读取。复查上游撤销状态、本地绑定、批次与重复唤醒。
+
+本项仅验证合成账套、已允许的 identity-ab-v1 只读操作和隔离验收执行器。未覆盖正式框架自动唤醒、平台重启、确认消费或审核写入响应中断。

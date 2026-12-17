@@ -132,26 +132,7 @@ func toolCommand(t *testing.T, db *pgxpool.Pool, key []byte, args ...string) (*e
 
 func toolProcesses(t *testing.T, db *pgxpool.Pool, key []byte) (func(any) toolReply, func()) {
 	cmd, stop := toolCommand(t, db, key, "buyer")
-	return toolStream[toolReply](t, cmd), stop
-}
-
-func toolStream[T any](t *testing.T, cmd *exec.Cmd) func(any) T {
-	t.Helper()
-	in, err := cmd.StdinPipe()
-	must(t, err)
-	out, err := cmd.StdoutPipe()
-	must(t, err)
-	must(t, cmd.Start())
-	t.Cleanup(func() { in.Close(); must(t, cmd.Wait()) })
-	responses := json.NewDecoder(out)
-	responses.DisallowUnknownFields()
-	return func(q any) T {
-		t.Helper()
-		must(t, json.NewEncoder(in).Encode(q))
-		var r T
-		must(t, responses.Decode(&r))
-		return r
-	}
+	return oittest.ToolStream[toolReply](t, cmd), stop
 }
 
 // Use the same running client across shutdown, permission changes and expiry.

@@ -54,7 +54,7 @@ func TestLoginCatalog(t *testing.T) {
 	token := data["token"].(string)
 	must(t, s.Connect(ctx, b, token))
 	cmd, _ := toolCommand(t, db, key, "-login-catalog", "buyer", "za35", "sup")
-	request := toolStream[struct {
+	request := oittest.ToolStream[struct {
 		State, Gap      string
 		Tools, Unmapped []string
 	}](t, cmd)

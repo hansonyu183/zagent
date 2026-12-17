@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${PGHOST:?use an isolated local PostgreSQL instance}"
 case "${1:-identity}" in
+  restart) export ZA39_PORT=39553 ZA53_RESTART=1; suite=(-run '^TestQueuedRestart$' ./internal/oit) ;;
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
   payables) export ZA39_PORT=39497 ZA43_PAYABLES=1; suite=(-run '^TestOnlinePayables$' ./internal/oit) ;;
   dx) export ZA39_PORT=39498 ZA43_DX=1; suite=(-run '^TestOnlineDX$' ./internal/oit) ;;
@@ -72,9 +73,11 @@ if [[ "${1:-}" == recovery ]]; then
 fi
 psql -XqAt -d "$db" -c 'SELECT version()'
 case "${1:-identity}" in
-  identity|sandbox|agent|freehand|contracts|dx|login|payables|wait|employee-ab|reference)
+  identity|restart|sandbox|agent|freehand|contracts|dx|login|payables|wait|employee-ab|reference)
     export OIT_RELEASE_REPO="$(cd "${OIT_SRC:-../oit-go}" && pwd)"
-    if [[ ${1:-} == wait || ${1:-} == employee-ab ]]; then
+    if [[ ${1:-} == restart ]]; then
+      go build -race -o "$tmp/" ./cmd/oit-tools
+    elif [[ ${1:-} == wait || ${1:-} == employee-ab ]]; then
       go build -race -tags oit_wait -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
     elif [[ ${1:-} == reference || -n $container ]]; then
       go build -race -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
@@ -90,7 +93,7 @@ fi
 (cd "${OIT_SRC:-../oit-go}" && go build -mod=readonly -o "$tmp/oit" ./cmd/oit)
 build=$(go version -m "$tmp/oit" | grep -E 'go1\.|vcs\.')
 echo "$build"
-if [[ ${1:-identity} == agent || ${1:-identity} == contracts || ${1:-} == dx || ${1:-} == login || ${1:-} == payables ]]; then
+if [[ ${1:-identity} == restart || ${1:-identity} == agent || ${1:-identity} == contracts || ${1:-} == dx || ${1:-} == login || ${1:-} == payables ]]; then
   grep -Fq "vcs.revision=$(git -C "$OIT_RELEASE_REPO" rev-parse HEAD)" <<<"$build"
   grep -Fq 'vcs.modified=false' <<<"$build"
 fi
