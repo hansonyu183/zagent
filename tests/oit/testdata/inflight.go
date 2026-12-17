@@ -99,7 +99,7 @@ func TestInFlightDeparture(t *testing.T) {
 		}
 	}
 	if err := d.CheckAttempt(ctx, held); err == nil {
-		_, _ = freehand.RunTask(ctx, freehandhost.Command(db)(ctx, "bot"), "collab:held:return:"+reply)
+		_, _ = freehand.RunTask(ctx, freehandhost.Command(db)(ctx, held.Agent), "collab:held:return:"+reply)
 		t.Fatal("released staged result")
 	} else if !errors.Is(err, oit.ErrDenied) {
 		t.Fatal(err)
