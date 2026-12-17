@@ -23,7 +23,11 @@ func TestBrowserGuards(t *testing.T) {
 		t.Skip("run tests/oit/identity.sh")
 	}
 	login := oittest.LoginAs(t, "east", "worker")
-	const model = "oit-application-model-27"
+	raw, err := exec.Command(os.Getenv("ZA39_BIN")+"/oit-tools", "-contracts").Output()
+	must(t, err)
+	var contract struct{ Model string }
+	must(t, json.Unmarshal(raw, &contract))
+	model := contract.Model
 	for _, step := range []struct {
 		name, ledger, version, csrf string
 		status                      int
@@ -132,15 +136,16 @@ func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string,
 		t.Helper()
 		q := map[string]string{"module": "sup", "ledger": ledger, "action": action}
 		switch action {
-		case "call":
-			q["tool"] = "sup.v_ab.by-number"
-			q["number"] = "AB-1"
 		case "spoof":
 			q["action"] = "catalog"
 			q["agent"] = "other"
-		case "script":
+		case "catalog":
+		default:
 			q["action"] = "call"
-			q["tool"] = "script"
+			q["tool"] = action
+			if action == "call" {
+				q["tool"] = "sup.v_ab.by-number"
+			}
 			q["number"] = "AB-1"
 		}
 		r := request(q)
@@ -163,7 +168,9 @@ func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string,
 		}
 	}
 	probe("east", "spoof", "invalid")
-	probe("east", "script", "invalid")
+	for _, op := range []string{"script", "sup.v_ab.numbering", "sup.v_ab.posting", "service.identity", "browser.sup.v_ab.by-number"} {
+		probe("east", op, "invalid")
+	}
 	probe("east", "catalog", "ok")
 	probe("east", "call", "ok")
 	stop()

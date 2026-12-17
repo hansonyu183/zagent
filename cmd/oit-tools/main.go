@@ -20,9 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const operation = "sup.v_ab.by-number"
-
 type host struct {
+	release
 	agent   string
 	db      *pgxpool.Pool
 	service *oit.Service
@@ -34,13 +33,13 @@ type reply struct {
 	Rows  []oit.Receipt `json:"rows,omitempty"`
 }
 
-func (h host) policy(ctx context.Context) string {
+func (h *host) policy(ctx context.Context) string {
 	tx, err := h.db.Begin(ctx)
 	if err != nil {
 		return "unavailable"
 	}
 	defer tx.Rollback(ctx)
-	result, err := governance.CheckPolicy(ctx, tx, governance.Check{Agent: h.agent, Resource: "operation:oit:" + operation})
+	result, err := governance.CheckPolicy(ctx, tx, governance.Check{Agent: h.agent, Resource: "operation:oit:" + h.Tool})
 	if errors.Is(err, governance.Forbidden) {
 		return "denied"
 	}
@@ -50,15 +49,21 @@ func (h host) policy(ctx context.Context) string {
 	return result.(map[string]string)["decision"]
 }
 
-func (h host) handle(ctx context.Context, line []byte) reply {
+func (h *host) handle(ctx context.Context, line []byte) reply {
 	var q struct{ Action, Ledger, Module, Tool, Number string }
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&q) != nil || decoder.Decode(new(any)) != io.EOF || q.Ledger == "" || q.Module != "sup" {
+	if decoder.Decode(&q) != nil || decoder.Decode(new(any)) != io.EOF || q.Ledger == "" {
+		return reply{State: "invalid"}
+	}
+	if h.sync(ctx) != nil {
+		return reply{State: "unavailable"}
+	}
+	if q.Module != h.Module {
 		return reply{State: "invalid"}
 	}
 	catalog := q.Action == "catalog" && q.Tool == "" && q.Number == ""
-	if !catalog && (q.Action != "call" || q.Tool != operation || q.Number == "") {
+	if !catalog && (q.Action != "call" || q.Tool != h.Tool || !h.validNumber(q.Number)) {
 		return reply{State: "invalid"}
 	}
 	if state := h.policy(ctx); state != "allow" {
@@ -68,7 +73,7 @@ func (h host) handle(ctx context.Context, line []byte) reply {
 		if err := h.service.CheckReceiptAccess(ctx, h.agent, q.Ledger); err != nil {
 			return failure(err)
 		}
-		return reply{State: "ok", Tools: []string{operation}}
+		return reply{State: "ok", Tools: []string{h.Tool}}
 	}
 	rows, err := h.service.Receipts(ctx, oit.Request{Agent: h.agent, Ledgers: []string{q.Ledger}}, q.Number)
 	if err != nil {
@@ -86,7 +91,7 @@ func failure(err error) reply {
 
 // Freehand's tool client uses a code/data envelope and a private stdio pipe.
 // Bind only the host-selected sandbox, never a command or identity from a request.
-func (h host) freehand(ctx context.Context) error {
+func (h *host) freehand(ctx context.Context) error {
 	socket := os.Getenv("ZAGENT_SOCKET")
 	id, code := sandbox.OwnedID(ctx, socket, h.agent)
 	if code != 200 || id == "" {
@@ -109,11 +114,22 @@ func (h host) freehand(ctx context.Context) error {
 
 func main() {
 	freehand := flag.Bool("freehand", false, "serve the Freehand client in this Agent's sandbox")
+	inspect := flag.Bool("contracts", false, "verify the trusted release without credentials")
 	flag.Parse()
+	ctx := context.Background()
+	if *inspect {
+		var r release
+		if r.sync(ctx) != nil {
+			log.Fatal("invalid OIT release")
+		}
+		if json.NewEncoder(os.Stdout).Encode(r) != nil {
+			log.Fatal("output failed")
+		}
+		return
+	}
 	if flag.NArg() != 1 || flag.Arg(0) == "" {
 		log.Fatal("host principal required")
 	}
-	ctx := context.Background()
 	db, err := pgxpool.New(ctx, "")
 	if err != nil {
 		log.Fatal("invalid database configuration")
@@ -127,7 +143,7 @@ func main() {
 	if err != nil {
 		log.Fatal("authorization unavailable")
 	}
-	h := host{flag.Arg(0), db, service}
+	h := host{agent: flag.Arg(0), db: db, service: service}
 	if *freehand {
 		if h.freehand(ctx) != nil {
 			log.Fatal("Freehand client failed")
