@@ -164,11 +164,13 @@ func main() {
 	if err != nil {
 		log.Fatal("authorization unavailable")
 	}
-	requests, err := newExecutions(ctx, db, key)
-	if err != nil {
-		log.Fatal("execution storage unavailable")
+	h := host{agent: flag.Arg(0), db: db, service: service}
+	if *begin || *resume || managementWait != nil {
+		h.requests, err = newExecutions(ctx, db, key)
+		if err != nil {
+			log.Fatal("execution storage unavailable")
+		}
 	}
-	h := host{agent: flag.Arg(0), db: db, service: service, requests: requests}
 	if *resume {
 		if json.NewEncoder(os.Stdout).Encode(h.resume(ctx, flag.Arg(1))) != nil {
 			log.Fatal("output failed")

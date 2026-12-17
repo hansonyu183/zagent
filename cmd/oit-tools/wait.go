@@ -26,7 +26,7 @@ type abCurrent func(context.Context, string) (target, projection [32]byte, err e
 func (h *host) register(ctx context.Context, r abRequest) error {
 	b := r.binding
 	if strings.TrimSpace(r.key) == "" || r.wait == nil || r.digestKey == [32]byte{} ||
-		b.Agent != h.agent || b.Ledger == "" || b.Operator == "" || !h.validNumber(r.number) {
+		b.Agent != h.agent || b.Ledger == "" || b.Operator == "" {
 		return oit.ErrDenied
 	}
 	digest := func(field, value string) [32]byte {

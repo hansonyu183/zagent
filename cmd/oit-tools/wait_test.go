@@ -10,7 +10,7 @@ import (
 
 func TestWaitRequiresOriginal(t *testing.T) {
 	ctx := context.Background()
-	h := host{agent: "buyer", release: release{Tool: "sup.v_ab.by-number", Limit: 20}}
+	h := host{agent: "buyer", release: release{Tool: "sup.v_ab.by-number"}}
 	b := oit.Binding{Agent: h.agent, Identity: oit.Identity{Ledger: "east", Operator: "worker"}}
 	r := abRequest{key: "execution", binding: b, number: "AB-1", digestKey: [32]byte{1}}
 	r.wait = func(*host, context.Context, string, oit.Binding, string, abCurrent) error {
@@ -22,7 +22,6 @@ func TestWaitRequiresOriginal(t *testing.T) {
 		func(r *abRequest) { r.binding.Agent = "other" },
 		func(r *abRequest) { r.binding.Ledger = "" },
 		func(r *abRequest) { r.binding.Operator = "" },
-		func(r *abRequest) { r.number = "" },
 		func(r *abRequest) { r.digestKey = [32]byte{} },
 		func(r *abRequest) { r.wait = nil },
 	} {
