@@ -1,5 +1,6 @@
 """Offline test image only. Terminate the configured HTTPS proxy tunnel locally."""
 import json
+import re
 import ssl
 from http.server import HTTPServer
 
@@ -21,6 +22,16 @@ class Loopback(HTTPServer):
 class Gateway(Chat, Responses):
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
+        if b"collab:" in data:
+            # Synthetic trace only. Do not persist the prompt or headers.
+            (task, phase, value), = re.findall(rb"collab:([a-z0-9-]+):(work|return):([a-z0-9-]+)", data)
+            with open("/workspace/collab.calls", "ab") as log:
+                log.write(b" ".join((task, phase, value)) + b"\n")
+            reply = "pong-" + task.decode() if phase == b"work" else "received"
+            if self.path == "/v1/responses":
+                return self.respond(None, reply, 1)
+            assert self.path == "/v1/chat/completions"
+            return self.stream(None, reply)
         if self.path == "/v1/responses":
             assert b"cold-marker" in data
             return self.respond(None, "continued" if b"hot-marker" in data else "recorded", 1)
