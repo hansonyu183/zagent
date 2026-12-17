@@ -1,3 +1,4 @@
+#!/bin/sh
 # Shared fixture inside an empty, disposable #55 guest.
 set -eu
 umask 077
