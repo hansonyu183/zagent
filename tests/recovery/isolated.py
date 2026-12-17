@@ -45,11 +45,11 @@ def repositories(root, locations):
 
 
 @contextmanager
-def management(root, **env):
+def management(root, *, image="unused-empty-engine", **env):
     password, api = secrets.token_hex(32), port()
     http = partial(request, port=api)
     with service(root / "zagent", ZAGENT_PORT=str(api), ZAGENT_PASSWORD=password,
-                 ZAGENT_IMAGE="unused-empty-engine", **env) as host:
+                 ZAGENT_IMAGE=image, **env) as host:
         wait(lambda: host.poll() is None and http("/status", want=401) is None)
         token = http("/sessions", dict(operator="admin", password=password))["token"]
         yield partial(http, token=token)
