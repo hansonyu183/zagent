@@ -92,11 +92,14 @@ def main(tmp):
     fixture.BASE = "42ca14542bbb04b2c8a9fdc222efc9cc70b7a6e0"
     fixture.prepare(tmp, root)
     overlay = tmp / "live.json"
-    overlay.write_text(json.dumps({"Replace": {str(root / "internal/management/aa_action_test.go"):
-                         str(root / "tests/oit/aa_action_test.go.txt")}}))
+    overlay.write_text(json.dumps({"Replace": {"internal/management/aa_action_test.go":
+                         "tests/oit/aa_action_test.go.txt"}}))
     sp.run(["go", "build", "-tags", "oit_wait", "-o", tmp / "oit-tools", "./cmd/oit-tools"], cwd=root, check=True)
     sp.run(["go", "test", "-c", "-overlay", overlay, "-tags", "oit_wait", "-o", tmp / "purchase",
             "./internal/management"], cwd=root, check=True)
+    names = sp.check_output([tmp / "purchase", "-test.list=^TestLivePurchase$"], env=env, text=True)
+    if names.strip() != "TestLivePurchase":
+        raise RuntimeError("Go test overlay missing")
     db = tmp / "pg"
     sp.run(["initdb", "-D", db, "-A", "trust", "--no-locale", "-E", "UTF8"], env=env, check=True, stdout=sp.DEVNULL)
     cmd = [mysql / "bin/mysqld", "--no-defaults", f"--basedir={mysql}", f"--datadir={tmp}/my",
