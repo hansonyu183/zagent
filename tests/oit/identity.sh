@@ -100,6 +100,8 @@ databases=("$db" "${db}_grants")
 if [[ ${ZA53_TEST:-} == TestFreehandRestart ]]; then
   databases+=("${db}_inbox")
   go build -o "$tmp/" ./cmd/zagent-first-install
+  # The installed runtime validator resolves its adapter from the repository root.
+  go test -race -tags collaboration -c -o "$tmp/driver" ./internal/oit
 fi
 if [[ ${1:-} != login ]]; then databases+=("${db}_east" "${db}_west"); fi
 for name in "${databases[@]}"; do
@@ -163,4 +165,9 @@ cat >"$tmp/config" <<JSON
 JSON
 fi
 psql -Xq -d "${db}_grants" -v ON_ERROR_STOP=1 -f "${OIT_SRC:-../oit-go}/internal/agentgrant/schema.sql"
-ZA39_DATABASE="$db" ZA39_BIN="$tmp" go test -count=1 -race -v "${suite[@]}"
+export ZA39_DATABASE="$db" ZA39_BIN="$tmp"
+if [[ ${ZA53_TEST:-} == TestFreehandRestart ]]; then
+  "$tmp/driver" -test.v -test.run "^$ZA53_TEST$" -test.timeout=100s
+else
+  go test -count=1 -race -v "${suite[@]}"
+fi
