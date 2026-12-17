@@ -21,19 +21,23 @@ class Responses(BaseHTTPRequestHandler):
         assert self.headers["Authorization"] == "Bearer synthetic"
 
         self.server.inputs.append(json.loads(raw)["input"])
+        command = "pwd; " + VISIBILITY if len(self.server.inputs) in (1, 3) else None
+        self.respond(command, "ack", len(self.server.inputs))
+
+    def respond(self, command, reply, index):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         self.event("response.created", response={"id": "resp_1"})
-        if len(self.server.inputs) in (1, 3):
+        if command:
             message = {
                 "id": "fc_1",
                 "type": "function_call",
-                "call_id": f"call_{len(self.server.inputs)}",
+                "call_id": f"call_{index}",
                 "name": "exec_command",
                 "arguments": json.dumps(
                     {
-                        "cmd": "pwd; " + VISIBILITY,
+                        "cmd": command,
                         "login": False,
                     }
                 ),
@@ -43,12 +47,12 @@ class Responses(BaseHTTPRequestHandler):
             self.event("response.output_item.added", item=message, output_index=0)
             self.event(
                 "response.output_text.delta",
-                delta="ack",
+                delta=reply,
                 item_id="msg_1",
                 output_index=0,
                 content_index=0,
             )
-            message["content"] = [{"type": "output_text", "text": "ack"}]
+            message["content"] = [{"type": "output_text", "text": reply}]
         self.event("response.output_item.done", item=message, output_index=0)
         self.event(
             "response.completed",
@@ -164,68 +168,69 @@ def timeout(*_):
     raise TimeoutError("app-server probe timed out")
 
 
-if not __debug__:
-    raise RuntimeError("enable Python assertions")
-signal.signal(signal.SIGALRM, timeout)
-signal.alarm(45)
-with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Responses) as server:
-    home = Path(tmp).resolve()
-    env = {
-        "HOME": str(home),
-        "CODEX_HOME": str(home),
-        "PATH": os.environ["PATH"],
-        "PROBE_KEY": "synthetic",
-    }
-    (home / "config.toml").write_text(f"""model = "gpt-5.4"
-model_provider = "probe"
-[model_providers.probe]
-name = "probe"
-base_url = "http://127.0.0.1:{server.server_port}/v1"
-env_key = "PROBE_KEY"
-wire_api = "responses"
-""")
-    install(home, env)
-    server.inputs = []
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        thread = None
-        for expected in ("exposed", "filtered"):
-            if thread:
-                with (home / "config.toml").open("a") as config:
-                    config.write('\n[shell_environment_policy]\nexclude = ["PROBE_KEY"]\n')
-            (home / "visibility").unlink(missing_ok=True)
-            with subprocess.Popen(
-                ["codex", "app-server"],
-                cwd=home,
-                env=env,
-                text=True,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-            ) as proc:
-                try:
-                    thread = turn(proc, home, thread)
-                finally:
-                    proc.terminate()
-            assert (home / "visibility").read_text() == "filtered\n"
-            output = next(
-                i["output"]
-                for i in server.inputs[-1]
-                if i.get("call_id") == f"call_{len(server.inputs) - 1}"
-                and i["type"] == "function_call_output"
-            )
-            assert output.endswith(f"{home}\n{expected}\n")
-            print("Codex plugin filtered, shell", expected)
-        assert len(server.inputs) == 4
-        dialogue = [
-            (item["role"], part["text"])
-            for item in server.inputs[2]
-            if item.get("role") in ("user", "assistant")
-            for part in item["content"]
-        ]
-        assert dialogue[-3:] == [
-            ("user", "first-probe"),
-            ("assistant", "ack"),
-            ("user", "second-probe"),
-        ]
-    finally:
-        server.shutdown()
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("enable Python assertions")
+    signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(45)
+    with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Responses) as server:
+        home = Path(tmp).resolve()
+        env = {
+            "HOME": str(home),
+            "CODEX_HOME": str(home),
+            "PATH": os.environ["PATH"],
+            "PROBE_KEY": "synthetic",
+        }
+        (home / "config.toml").write_text(f"""model = "gpt-5.4"
+    model_provider = "probe"
+    [model_providers.probe]
+    name = "probe"
+    base_url = "http://127.0.0.1:{server.server_port}/v1"
+    env_key = "PROBE_KEY"
+    wire_api = "responses"
+    """)
+        install(home, env)
+        server.inputs = []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            thread = None
+            for expected in ("exposed", "filtered"):
+                if thread:
+                    with (home / "config.toml").open("a") as config:
+                        config.write('\n[shell_environment_policy]\nexclude = ["PROBE_KEY"]\n')
+                (home / "visibility").unlink(missing_ok=True)
+                with subprocess.Popen(
+                    ["codex", "app-server"],
+                    cwd=home,
+                    env=env,
+                    text=True,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    try:
+                        thread = turn(proc, home, thread)
+                    finally:
+                        proc.terminate()
+                assert (home / "visibility").read_text() == "filtered\n"
+                output = next(
+                    i["output"]
+                    for i in server.inputs[-1]
+                    if i.get("call_id") == f"call_{len(server.inputs) - 1}"
+                    and i["type"] == "function_call_output"
+                )
+                assert output.endswith(f"{home}\n{expected}\n")
+                print("Codex plugin filtered, shell", expected)
+            assert len(server.inputs) == 4
+            dialogue = [
+                (item["role"], part["text"])
+                for item in server.inputs[2]
+                if item.get("role") in ("user", "assistant")
+                for part in item["content"]
+            ]
+            assert dialogue[-3:] == [
+                ("user", "first-probe"),
+                ("assistant", "ack"),
+                ("user", "second-probe"),
+            ]
+        finally:
+            server.shutdown()

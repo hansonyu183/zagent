@@ -120,23 +120,27 @@ def sandbox(stack, version, model=MODEL):
     return name
 
 
-def turn(name, request, expected=0):
+def turn(name, request, expected=0, run=RUN, secret="synthetic-canary", *, model_error=False):
     p = subprocess.run(
-        ["docker", "exec", "-i", name, *RUN],
+        ["docker", "exec", "-i", name, *run],
         input=json.dumps(request) + "\n",
         text=True,
         capture_output=True,
         timeout=65,
         check=False,
     )
-    if p.returncode != expected:
-        print(p.stderr[-650:])
     assert p.returncode == expected
     events = [json.loads(line) for line in p.stdout.splitlines()]
-    assert request["message"] not in p.stderr and "synthetic-canary" not in p.stderr + p.stdout
+    assert request["message"] not in p.stderr and secret not in p.stderr + p.stdout
+    assert "SHELL_CANARY" not in p.stderr + p.stdout
     if expected:
-        assert events == [{"type": "failed"}]
+        assert events[-1] == {"type": "failed"}
+        if model_error:
+            assert any(event["type"] == "model_call" for event in events)
+        else:
+            assert len(events) == 1
         return
+    assert events[0]["type"] == "session" and events[0]["resumed"] == ("session" in request)
     result = events[-1]
     assert result["type"] == "completed" and any(e["type"] == "text" for e in events)
     assert json.loads(p.stderr.splitlines()[-1])["usage"] == result["usage"]
@@ -144,9 +148,9 @@ def turn(name, request, expected=0):
     return result
 
 
-def cancel(name):
+def cancel(name, run=RUN):
     with subprocess.Popen(
-        ["docker", "exec", "-i", name, *RUN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        ["docker", "exec", "-i", name, *run], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     ) as p:
         p.stdin.write('{"message":"cancel-test"}\n')
         p.stdin.close()
@@ -160,7 +164,7 @@ def cancel(name):
             "-ec",
             "for i in $(seq 50); do test ! -f running || exit 0; sleep .1; done; exit 1",
         )
-        turn(name, {"message": "busy"}, 1)
+        turn(name, {"message": "busy"}, 1, run)
         docker("exec", name, "sh", "-c", 'kill -INT "$1"', "sh", str(session["pid"]))
         assert p.wait(timeout=8) == 130
         assert json.loads(p.stdout.readlines()[-1])["type"] == "cancelled"

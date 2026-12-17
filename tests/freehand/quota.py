@@ -50,7 +50,7 @@ def management(stack):
     raise TimeoutError("management not ready")
 
 
-def reserve(stack, model):
+def setup(stack, model, provider):
     root, env = management(stack)
 
     def govern(action, **params):
@@ -66,9 +66,8 @@ def reserve(stack, model):
     govern("create", kind="dedicated", id="lab", owner="owner", department="test")
     govern("activate", agent="lab", enabled=True)
     secret = secrets.token_hex(16)
-    govern("key", id="local", account="test", provider="llama", secret=secret)
+    govern("key", id="local", account="test", provider=provider, secret=secret)
     govern("model", agent="lab", model=model, key="local", rate=2)
-    govern("limits", scope="agent:lab", day={"requests": 1})
 
     def request():
         read, write = os.pipe()
@@ -84,12 +83,7 @@ def reserve(stack, model):
                 )
             return proc, incoming.read()
 
-    proc, key = request()
-    assert proc.returncode == 0 and key.decode() == secret
-    grant = json.loads(proc.stdout)
-    assert grant["model"] == model and grant["provider"] == "llama"
-
-    def settle(tokens):
+    def settle(grant, tokens):
         subprocess.run(
             [root / "zagent-quota", "settle"],
             input=json.dumps({"id": grant["id"], "tokens": tokens}),
@@ -97,6 +91,20 @@ def reserve(stack, model):
             text=True,
             check=True,
         )
+
+    return govern, request, settle, secret
+
+
+def reserve(stack, model):
+    govern, request, record, secret = setup(stack, model, "llama")
+    govern("limits", scope="agent:lab", day={"requests": 1})
+    proc, key = request()
+    assert proc.returncode == 0 and key.decode() == secret
+    grant = json.loads(proc.stdout)
+    assert grant["model"] == model and grant["provider"] == "llama"
+
+    def settle(tokens):
+        record(grant, tokens)
         report = govern("usage", scope="agent:lab")
         assert report["concurrent"] == 0 and report["day"] == {
             "tokens": tokens,
