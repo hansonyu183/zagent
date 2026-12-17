@@ -2,9 +2,12 @@ package oit
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -93,6 +96,20 @@ func TestOnlinePayables(t *testing.T) {
 	row := r.Result.Rows[0]
 	if row["billId"] != bill || row["dueDate"] != due || row["supplierId"] != args.Supplier || row["balance"] != balance {
 		t.Fatal("wrong payable row")
+	}
+	if os.Getenv("ZA43_FREEHAND") != "" {
+		login["context"] = query("S1")
+		_, turn := agentLogin(t, cmd.Path, b, login)
+		const tool = "rep_ds.ds_012.query"
+		if !slices.Equal(turn("rep_ds", "", nil, 200).Tools, []string{tool}) {
+			t.Fatal("report catalog")
+		}
+		var result PayableResult
+		must(t, json.Unmarshal(turn("rep_ds", tool, map[string]string{"supplier": "S1", "due_through": args.DueThrough}, 200).Result, &result))
+		if !reflect.DeepEqual(&result, r.Result) {
+			t.Fatal("report mismatch")
+		}
+		turn("rep_ds", tool, map[string]string{"supplier": "S2", "due_through": args.DueThrough}, 400)
 	}
 	_, err = east.Exec(ctx, `INSERT INTO isolated.ebm_bill (bill_id,bill_type,eba_id,state,voucher_date,amount,finish_amount)
  SELECT n,'C','S1','A','20260130',100,0 FROM generate_series(4,103) n`)
