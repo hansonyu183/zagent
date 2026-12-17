@@ -129,6 +129,13 @@ func TestLoginCatalog(t *testing.T) {
 		if !reflect.DeepEqual(detailRow, one) {
 			t.Fatal("Freehand detail")
 		}
+		result := turn("sup", list, dates, 200, "S1")
+		oracle := exec.Command("python3", "-B", "-m", "unittest", "-v", "test_receipt.Receipt.test_browser_receipts")
+		oracle.Dir = "../../tests/oit"
+		oracle.Env = append(os.Environ(), "ZA45_BROWSER_PORT="+os.Getenv("ZA39_PORT"), "ZA35_PASSWORD=abc123")
+		oracle.Stdin = bytes.NewReader(result.Result)
+		oracle.Stdout, oracle.Stderr = os.Stdout, os.Stderr
+		must(t, oracle.Run())
 	}
 	must(t, s.Authorize(ctx, b, token, data["csrfToken"].(string)))
 	check(first, "ok", "", list, detail, "sup.v_ab.definition", "sup.v_ab.numbering", "sup.v_ab.by-number")
