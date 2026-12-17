@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../.."
 case "${1:-identity}" in
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
   recovery) export ZA39_PORT=39552; suite=(-run '^TestOITRecovery$' ./internal/recovery) ;;
+  configuration) export ZA39_PORT=39526 ZAGENT_CONFIG_RESTORE_TEST=1; suite=(-run '^TestConfigurationRecovery$' ./internal/recovery) ;;
   *) exit 2 ;;
 esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/za39.XXXXXXXX")
