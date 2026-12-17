@@ -102,15 +102,21 @@ func (m *manager) schedule(ctx context.Context, id, action string, p policy, wri
 		_, err = tx.Exec(ctx, "UPDATE sandbox_schedule SET idle_seconds=$2,resident=$3 WHERE agent=$1", id, p.Idle, p.Resident)
 		code = 204
 	} else {
-		code = m.change(ctx, id, c, action, resources{})
-		if code == 204 {
-			_, err = tx.Exec(ctx, "UPDATE sandbox_schedule SET active=$2,touched=clock_timestamp() WHERE agent=$1", id, action != "stop" && action != "rebuild")
-		}
+		code, err = m.changeScheduled(ctx, tx, id, c, action)
 	}
 	if err != nil || tx.Commit(ctx) != nil {
 		return current, 503
 	}
 	return current, code
+}
+
+func (m *manager) changeScheduled(ctx context.Context, tx pgx.Tx, id string, c container, action string) (int, error) {
+	code := m.change(ctx, id, c, action, resources{})
+	if code == 204 {
+		_, err := tx.Exec(ctx, "UPDATE sandbox_schedule SET active=$2,touched=clock_timestamp() WHERE agent=$1", id, action != "stop" && action != "rebuild")
+		return code, err
+	}
+	return code, nil
 }
 
 const due = "active AND (resident OR touched+idle_seconds*interval '1 second'<=now())"
