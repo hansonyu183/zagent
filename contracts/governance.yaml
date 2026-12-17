@@ -55,7 +55,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /governance/sync:
     post:
-      summary: 从当前已获管理权的 OIT 会话同步全部操作员
+      summary: 从当前已获管理权的 OIT 会话刷新操作员与可见员工资料，处理单账套停用和主账套离职
       requestBody:
         required: true
         content:

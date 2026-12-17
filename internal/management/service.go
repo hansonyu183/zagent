@@ -30,6 +30,7 @@ type service struct {
 	started  time.Time
 	mu       sync.Mutex
 	sessions map[string]session
+	organizationSync
 }
 
 func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
@@ -109,6 +110,7 @@ func (s *service) login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.sessions[token] = user
+	s.connectOrganization(token, user)
 	s.mu.Unlock()
 	reply(w, map[string]string{"token": token})
 }
@@ -118,6 +120,7 @@ func (s *service) authenticate(w http.ResponseWriter, r *http.Request, logout bo
 	s.mu.Lock()
 	user := s.sessions[token]
 	if ok && logout {
+		s.disconnectOrganization(token)
 		delete(s.sessions, token)
 	}
 	s.mu.Unlock()
@@ -147,7 +150,7 @@ func (s *service) protected(next endpoint) http.HandlerFunc {
 				s.record(w, r, user, code, "")
 				return
 			}
-			if os.Getenv("OIT_ADMIN") != user.ledger+":"+user.operator {
+			if !user.oitAdmin() {
 				s.record(w, r, user, 403, "")
 				return
 			}
