@@ -2,6 +2,10 @@ claim
 test -n "$id" || exit 0
 case "$reply" in
     *'"Plan":"pending"'*'"Attempt":1,'*)
+        case "$reply" in
+            *'"Task":"pending"'*|*'"Task":"buyer: check payment status"'*) ;;
+            *) exit 1 ;;
+        esac
         echo "$id" >> checkpoint
         rpc "{\"action\":\"wait\",\"id\":$id,\"attempt\":1,\"progress\":\"awaiting\"}"
         ;;

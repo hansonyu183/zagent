@@ -21,6 +21,7 @@ def platform(stack):
         wait(lambda: sql("SELECT count(*) FROM scheduler_batches WHERE state='waiting'") == "10", 30)
         print('"parked"', flush=True)
         origin = int(input())
+        reviewed = json.loads(input())
         rows = json.loads(sql(f"""
           SELECT json_agg(r ORDER BY agent) FROM (
             SELECT b.agent,b.id,extract(epoch FROM t.observed)*1000-{origin}/1000.0 AS delivery_ms
@@ -30,9 +31,13 @@ def platform(stack):
           ) r"""))
         assert sorted(r["agent"] for r in rows) == sorted(boxes)
         for row in rows:
-            assert row["delivery_ms"] > 0
+            row["review_ms"] = reviewed[row["agent"]]
+            assert 0 < row["delivery_ms"] <= row["review_ms"]
             assert docker("exec", boxes[row["agent"]], "cat", "checkpoint") == str(row["id"])
-        print(json.dumps(dict(rows=rows, p95_ms=p95(r["delivery_ms"] for r in rows))), flush=True)
+        delivery = p95(r["delivery_ms"] for r in rows)
+        review = p95(r["review_ms"] for r in rows)
+        print(json.dumps(dict(rows=rows, delivery_p95_ms=delivery, review_p95_ms=review)), flush=True)
+        assert delivery <= 3000 and review <= 5000
         return
     boxes, control, status = attach(initial, 1, "restart.sh", root / "zagent-scheduler", env, owner="bob")
     box = boxes["load0"]
