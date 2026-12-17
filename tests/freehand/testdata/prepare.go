@@ -52,10 +52,16 @@ func TestPrepareSigned(t *testing.T) {
 	const first = "首轮 cold-marker"
 	const next = "续聊 hot-marker"
 	m := prepare("one", "chat", first, "")
-	data, err := json.Marshal([]signed{
+	messages := []signed{
 		m, prepare("one", "business", first, ""),
-		prepare("two", "business", next, m.Message.ConversationID), prepare("two", "chat", next, ""),
-	})
+		prepare("two", "business", next, m.Message.ConversationID),
+	}
+	if os.Getenv("ZA40_UPDATE") == "1" {
+		messages = append(messages, prepare("three", "chat", "fresh-marker", ""))
+	} else {
+		messages = append(messages, prepare("two", "chat", next, ""))
+	}
+	data, err := json.Marshal(messages)
 	check(err)
 	check(os.WriteFile(os.Getenv("ZA40_PREPARED"), data, 0600))
 }
