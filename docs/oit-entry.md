@@ -80,3 +80,28 @@ oit-go 从已认证的来源账套确定 `ledger`，校验引用与该账套一�
 只覆盖授权读取和策略持久性。双入口直达、冷启动唯一交付、真实确认暂停与恢复、旁路防护、业务 1–3 和记忆恢复仍须联合实测。不能据此判定 MVP 通过。
 
 2026-12-17 实测基线 ZAgent 612d6c6、oit-go d323679，macOS arm64、Go 1.26.6、Node 26.5.0、PostgreSQL 18.4、Docker 29.5.2、Alpine 3.22.2。签发一次、停机期间两次换取均返回 200。首次查询金额 11.25，撤权后模块返回 ErrDenied 且无记录，独立 API 返回 403。同期管理操作计数不变。Web 和 CLI 的确认策略样本操作编号前缀为 8a1b949e、8d27d581。
+
+### #46 管理停机与调度等待对照
+
+[#11](https://github.com/hansonyu183/zagent/issues/11)、[#13](https://github.com/hansonyu183/zagent/issues/13) 和 [#15](https://github.com/hansonyu183/zagent/issues/15) 分别要求逐步核权、同一请求首次有效处理、恢复时核对原记录。[定向测试](../tests/management/wait_test.go)仅覆盖 [#41 策略](../internal/governance/policy.go)与 [#47 等待记录](../internal/scheduler/report.go)。使用真实 zagent、zagentctl、PostgreSQL 及进程内 [Queue.Handle](../internal/scheduler/service.go)，区分 Agent 和受信宿主调用。验收端代替任务客户端显式报告 wait，平台没有将 confirm 自动转为等待的接口。
+
+在仓库根目录使用专用本机 PostgreSQL，设置 PGUSER、PGPASSWORD，确认以下端口专用、数据库名未占用。无需 Docker、OIT 或模型服务。
+
+```sh
+export PGHOST=127.0.0.1 PGPORT=5496 PGDATABASE=za46wait ZAGENT_PORT=19467
+createdb "$PGDATABASE" &&
+  ZA46_WAIT=1 go test -race -count=1 -timeout 60s -v -run '^TestConfirmationWait$' ./tests/management
+```
+
+核对后用 `dropdb za46wait` 清理本次创建的库。2026-12-17，主线 03b0fd7，macOS arm64、Go 1.26.6、PostgreSQL 18.4，使用无账套的合成独立 Agent。独立连接核对调度表和管理审计。
+
+| 窗口 | 实测结果 |
+|---|---|
+| 等待前 | operation:files:send 要求 confirm，直接作为计划资源返回 403。允许的 tool:files 任务在受限步骤前主动 wait，未调用工具 |
+| 停止管理进程 | 端口拒绝连接。tick 后批次 1、attempt 1 仍 waiting，无租约、提交引用或结果。Agent 自行 resume 返回 403，submit 返回 409，无法再次领取 |
+| 重启管理进程 | 原记录仍在等待。两个宿主 resume 并发返回 200 和 409，相反的 reject 返回 409。再次领取沿用原批次和进度，attempt 变为 2，策略仍为 confirm。再次 wait 后旧轮次恢复返回 409 |
+| 撤权对照 | 保存工具禁用后，策略检查返回 403。原记录仍 waiting。受信宿主显式 resume 仍可将它改为 queued，但领取无任务，status 标记 permission_denied，attempt 仍为 2 |
+
+停机前、重启后、再次领取时的策略检查审计前缀为 1a4aace7、f5cb21c8、5712da99，撤权后为 417027ec。调度状态转换只按 Agent、批次、attempt 和等待状态防重，宿主 resume 不验证业务确认。再次领取时[队列](../internal/scheduler/queue.go)复核计划资源，具体操作的现权由验收端另行查询。
+
+**仍缺业务确认消费接口。** 需按建议五持久关联原确认记录、验证处理人资格与决定，并在执行边界重核现权、参数与基线后原子消费。调度等待只能处理一次的证据不能证明批准只执行一次。未实测员工确认、停机期间业务执行拦截、来源权限或业务写入。
