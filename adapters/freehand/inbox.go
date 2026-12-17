@@ -17,10 +17,11 @@ import (
 
 // Install once in private Agent storage, never on the message path.
 const Schema = `
+CREATE SEQUENCE freehand_turn;
 CREATE TABLE freehand_messages (
  ledger text NOT NULL, operator_id text NOT NULL, message_id text NOT NULL,
  agent text NOT NULL, conversation text NOT NULL, fingerprint bytea NOT NULL,
- native_session text, reply text,
+ ab_number text, turn bigint, native_session text, reply text,
  PRIMARY KEY (ledger,operator_id,message_id)
 );
 CREATE UNIQUE INDEX freehand_pending ON freehand_messages(ledger,operator_id,agent,conversation)
@@ -28,15 +29,25 @@ CREATE UNIQUE INDEX freehand_pending ON freehand_messages(ledger,operator_id,age
 
 type Scope struct{ Ledger, Operator, Agent string }
 
-// Message is the text-only subset. No channel identity or native session is accepted.
+// Document is a locator, never a receipt or an authorization.
+type Document struct {
+	Ledger string `json:"ledger"`
+	Type   string `json:"type"`
+	Number string `json:"number"`
+}
+
+// No channel identity or native session is accepted.
 type Message struct {
 	MessageID, ConversationID, Entry, Text string
-	Context                                map[string]any
+	Context                                struct{ Document *Document }
 	ReplyTo                                string
 }
 
-// Fingerprint binds the original first-send entry and exact text bytes.
+// Fingerprint binds the original first-send entry and exact text bytes, including the optional OIT AB domain.
 func (m Message) Fingerprint() [sha256.Size]byte {
+	if d := m.Context.Document; d != nil {
+		return sha256.Sum256([]byte(strings.Join([]string{"oit.ab.v1", m.Entry, d.Ledger, d.Type, d.Number, m.Text}, "\x00")))
+	}
 	return sha256.Sum256([]byte(m.Entry + "\x00" + m.Text))
 }
 
@@ -52,12 +63,15 @@ type Inbox struct {
 	// Current must verify the present caller, purpose, active target and source
 	// permissions (including prior context or the requested result) on every call.
 	Current func(ctx context.Context, purpose, messageID, conversationID string) (Scope, error)
+	// CheckAB must reauthorize each original reference with the current caller.
+	CheckAB func(context.Context, Scope, string) error
 	// Command resolves the verified Agent to its private Freehand runtime stdin/stdout.
 	Command func(ctx context.Context, agent string) *exec.Cmd
 	// Observe runs synchronously only on the executing delivery.
 	Observe func(scope Scope, messageID, conversationID string, progress Progress)
 }
 
+var errAB = errors.New("AB source unavailable")
 var ErrConflict = errors.New("conflicting delivery")
 
 // ErrCancelled confirms only native interruption, never a business rollback.
@@ -90,55 +104,79 @@ func outcome(terminal, done bool) error {
 // Cancel the delivery context to interrupt a running turn. Reconcile with
 // Read under a fresh authenticated context, never by retrying execution.
 func (b Inbox) Deliver(ctx context.Context, m Message) error {
-	if b.Command == nil || (m.Entry != "chat" && m.Entry != "business") || strings.TrimSpace(m.Text) == "" || len(m.Context) != 0 || m.ReplyTo != "" {
+	if b.Command == nil || (m.Entry != "chat" && m.Entry != "business") || strings.TrimSpace(m.Text) == "" || m.ReplyTo != "" {
 		return errors.New("unsupported delivery")
 	}
 	s, err := b.scope(ctx, "deliver", m.MessageID, m.ConversationID)
 	if err != nil {
 		return err
 	}
-	digest := m.Fingerprint()
-	key := []any{s.Ledger, s.Operator, m.MessageID, s.Agent, m.ConversationID}
-	// Autocommit before starting the child. The partial unique index also
-	// prevents a second first turn while a conversation is unresolved.
-	tag, err := b.DB.Exec(ctx, `INSERT INTO freehand_messages
- (ledger,operator_id,message_id,agent,conversation,fingerprint)
- VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, append(key, digest[:])...)
-	if err != nil {
-		return ErrUnknown
-	}
-	if tag.RowsAffected() == 0 {
-		var matches, terminal, done bool
-		err = b.DB.QueryRow(ctx, `SELECT agent=$4 AND conversation=$5 AND fingerprint=$6, native_session IS NOT NULL, reply IS NOT NULL
- FROM freehand_messages WHERE ledger=$1 AND operator_id=$2 AND message_id=$3`, append(key, digest[:])...).Scan(&matches, &terminal, &done)
-		if err != nil {
-			return ErrUnknown
-		}
-		if !matches {
+	var number *string
+	text := m.Text
+	if d := m.Context.Document; d != nil {
+		if d.Ledger != s.Ledger || d.Type != "AB" || d.Number == "" || strings.ContainsRune(d.Number, 0) {
 			return ErrConflict
 		}
-		return outcome(terminal, done)
+		number = &d.Number
+		locator, _ := json.Marshal(d)
+		text += "\ncontext.document: " + string(locator)
 	}
+	digest := m.Fingerprint()
+	key := []any{s.Ledger, s.Operator, m.MessageID, s.Agent, m.ConversationID}
+	var fresh, terminal, done bool
 	var sid string
-	err = b.DB.QueryRow(ctx, `SELECT native_session FROM freehand_messages
- WHERE ledger=$1 AND operator_id=$2 AND agent=$3 AND conversation=$4 AND reply IS NOT NULL LIMIT 1`,
-		s.Ledger, s.Operator, s.Agent, m.ConversationID).Scan(&sid)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	// The pending index fences the conversation while we check the original
+	// sources. A denial rolls back a new claim. Commit before starting Freehand.
+	err = pgx.BeginFunc(ctx, b.DB, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `INSERT INTO freehand_messages
+ (ledger,operator_id,message_id,agent,conversation,fingerprint,ab_number)
+ VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, append(key, digest[:], number)...)
+		if err != nil {
+			return err
+		}
+		fresh = tag.RowsAffected() == 1
+		var refs []string
+		if fresh {
+			// The only pending row is ours. All completed rows share the same session.
+			err = tx.QueryRow(ctx, `SELECT COALESCE(max(native_session),''),array_remove(array_agg(DISTINCT ab_number),NULL)
+ FROM freehand_messages WHERE ledger=$1 AND operator_id=$2 AND agent=$3 AND conversation=$4`,
+				s.Ledger, s.Operator, s.Agent, m.ConversationID).Scan(&sid, &refs)
+		} else {
+			var matches bool
+			err = tx.QueryRow(ctx, `SELECT agent=$4 AND conversation=$5 AND fingerprint=$6,
+ native_session IS NOT NULL, reply IS NOT NULL, `+sources+`
+ FROM freehand_messages m WHERE ledger=$1 AND operator_id=$2 AND message_id=$3`, append(key, digest[:])...).Scan(&matches, &terminal, &done, &refs)
+			if err == nil && !matches {
+				return ErrConflict
+			}
+		}
+		if err != nil {
+			return err
+		}
+		return b.checkAB(ctx, s, refs)
+	})
+	if err != nil {
+		if err == ErrConflict || err == errAB {
+			return err
+		}
 		return ErrUnknown
+	}
+	if !fresh {
+		return outcome(terminal, done)
 	}
 	notify := func(p Progress) {
 		if b.Observe != nil {
 			b.Observe(s, m.MessageID, m.ConversationID, p)
 		}
 	}
-	result, err := run(ctx, b.Command(ctx, s.Agent), m.Text, sid, notify)
+	result, err := run(ctx, b.Command(ctx, s.Agent), text, sid, notify)
 	if err != nil {
 		return ErrUnknown
 	}
 	// Finish only the receipt write even if cancellation raced completion.
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	tag, err = b.DB.Exec(save, `UPDATE freehand_messages SET native_session=$6,reply=$7
+	tag, err := b.DB.Exec(save, `UPDATE freehand_messages SET turn=nextval('freehand_turn'),native_session=$6,reply=$7
  WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND native_session IS NULL`,
 		append(key, result.Session, result.Reply)...)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -148,6 +186,22 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	return outcome(true, result.Reply != nil)
 }
 
+// A resumed session can use any earlier document. Assign order at completion,
+// while the pending index still excludes another execution in this conversation.
+const sources = `ARRAY(SELECT DISTINCT p.ab_number FROM freehand_messages p
+ WHERE p.ledger=m.ledger AND p.operator_id=m.operator_id AND p.agent=m.agent
+ AND p.conversation=m.conversation AND p.ab_number IS NOT NULL
+ AND (m.turn IS NULL OR p.turn<=m.turn))`
+
+func (b Inbox) checkAB(ctx context.Context, s Scope, refs []string) error {
+	for _, number := range refs {
+		if b.CheckAB == nil || b.CheckAB(ctx, s, number) != nil {
+			return errAB
+		}
+	}
+	return nil
+}
+
 // Read never invokes the runtime. Absence does not establish non-acceptance.
 func (b Inbox) Read(ctx context.Context, id, conversation string) (string, error) {
 	s, err := b.scope(ctx, "read", id, conversation)
@@ -155,11 +209,15 @@ func (b Inbox) Read(ctx context.Context, id, conversation string) (string, error
 		return "", err
 	}
 	var reply *string
-	err = b.DB.QueryRow(ctx, `SELECT reply FROM freehand_messages
+	var refs []string
+	err = b.DB.QueryRow(ctx, `SELECT reply, `+sources+` FROM freehand_messages m
  WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND native_session IS NOT NULL`,
-		s.Ledger, s.Operator, id, s.Agent, conversation).Scan(&reply)
+		s.Ledger, s.Operator, id, s.Agent, conversation).Scan(&reply, &refs)
 	if err != nil {
 		return "", ErrUnknown
+	}
+	if err = b.checkAB(ctx, s, refs); err != nil {
+		return "", err
 	}
 	if reply == nil {
 		return "", ErrCancelled

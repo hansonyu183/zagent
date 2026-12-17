@@ -188,3 +188,42 @@ func TestMessageVector(t *testing.T) {
 		}
 	}
 }
+
+func TestABVector(t *testing.T) {
+	path := os.Getenv("ZA40_AB_VECTOR")
+	if path == "" {
+		t.Skip("run tests.freehand.ab")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		PublicKey, Deliver, Fingerprint string
+		Now                             int64
+		Message                         json.RawMessage
+	}
+	if err = json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	key, err := base64.RawURLEncoding.DecodeString(v.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := prepared(v.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := m.Fingerprint()
+	if hex.EncodeToString(digest[:]) != v.Fingerprint {
+		t.Fatal("wrong AB fingerprint")
+	}
+	if _, err = verify(key, v.Deliver, "deliver", m.MessageID, m.ConversationID, v.Fingerprint, v.Now); err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range []string{`"number":"AB-2",`, `"Number":"AB-1",`, `"rows":[],`} {
+		if _, err = prepared(bytes.Replace(v.Message, []byte(`"number"`), []byte(extra+`"number"`), 1)); err == nil {
+			t.Fatal("accepted ambiguous document")
+		}
+	}
+}

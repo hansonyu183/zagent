@@ -9,9 +9,12 @@ import (
 	"os"
 	"testing"
 
+	"github.com/hansonyu183/oit-go/internal/configuration"
 	"github.com/hansonyu183/oit-go/internal/firstsend"
 	"github.com/hansonyu183/oit-go/internal/identity"
 	"github.com/hansonyu183/oit-go/internal/infra/postgres"
+	"github.com/hansonyu183/oit-go/internal/store"
+	"github.com/hansonyu183/oit-go/internal/usecase"
 )
 
 func TestPrepareSigned(t *testing.T) {
@@ -28,9 +31,23 @@ func TestPrepareSigned(t *testing.T) {
 	h := api{authenticator: identity.NewAuthenticator(dir), sessions: sessions{key: make([]byte, 32)}}
 	_, err = rand.Read(h.sessions.key)
 	check(err)
-	session, err := h.sessions.issue(identity.Actor{Ledger: "trial", Operator: "worker"})
+	ledger := "trial"
+	var ref firstsend.Context
+	if name := os.Getenv("ZA40_WEST"); name != "" {
+		ledger = "west"
+		src, err := postgres.Open("isolated", "dbname="+name)
+		check(err)
+		defer src.Close()
+		l := store.New(src, "west", postgres.DollarParameters, "")
+		cfg, err := configuration.New(t.Context(), "west", l)
+		check(err)
+		l.UseConfiguration(cfg)
+		h.purchases = map[identity.LedgerID]*usecase.Service{"west": usecase.New("west", l)}
+		ref.Document = &firstsend.Document{Ledger: ledger, Type: "AB", Number: "AB-1"}
+	}
+	session, err := h.sessions.issue(identity.Actor{Ledger: identity.LedgerID(ledger), Operator: "worker"})
 	check(err)
-	r := ServiceRequest(http.MethodPost, "trial", "/", nil)
+	r := ServiceRequest(http.MethodPost, ledger, "/", nil)
 	r.Header.Set("Authorization", "Bearer "+session.Token)
 	r.Header.Set("X-CSRF-Token", session.CSRFToken)
 	pub, key, err := ed25519.GenerateKey(nil)
@@ -41,7 +58,7 @@ func TestPrepareSigned(t *testing.T) {
 		Deliver, Read string
 	}
 	prepare := func(id, entry, text, conversation string) signed {
-		m, err := h.prepareText(r, db, firstsend.Request{ClientRequestID: id, Entry: entry, Text: text, ConversationID: conversation})
+		m, err := h.prepareText(r, db, firstsend.Request{ClientRequestID: id, Entry: entry, Text: text, ConversationID: conversation, Context: ref})
 		check(err)
 		deliver, err := h.signMessage(r, db, key, firstsend.Deliver, m)
 		check(err)
@@ -52,8 +69,10 @@ func TestPrepareSigned(t *testing.T) {
 	const first = "首轮 cold-marker"
 	const next = "续聊 hot-marker"
 	m := prepare("one", "chat", first, "")
+	retry := prepare("one", "business", first, "")
+	ref.Document = nil
 	data, err := json.Marshal([]signed{
-		m, prepare("one", "business", first, ""),
+		m, retry,
 		prepare("two", "business", next, m.Message.ConversationID), prepare("two", "chat", next, ""),
 	})
 	check(err)
