@@ -154,9 +154,11 @@ func Report(ctx context.Context, tx pgx.Tx, q Scope) (any, error) {
 	return usage(ctx, tx, q.Scope)
 }
 
+const currentModel = `CASE WHEN m.switched THEN m.alternative ELSE m.model END`
+
 func Inventory(ctx context.Context, tx pgx.Tx, _ struct{}) (any, error) {
 	rows, err := tx.Query(ctx, `SELECT k.id,k.provider,k.account,k.version,k.sealed IS NULL AS revoked,m.agent,
- CASE WHEN k.sealed IS NULL THEN NULL WHEN m.switched THEN m.alternative ELSE m.model END AS model
+ CASE WHEN k.sealed IS NULL THEN NULL ELSE `+currentModel+` END AS model
  FROM gov_keys k LEFT JOIN gov_models m ON m.key_id=k.id ORDER BY k.id,m.agent`)
 	if err != nil {
 		return nil, err
