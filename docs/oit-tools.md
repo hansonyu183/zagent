@@ -118,7 +118,7 @@ ZA43_SOCKET=/path/to/dedicated/docker.sock tests/oit/identity.sh sandbox
 
 - 只有受信宿主可写进程 stdin。每次登录或重登传同次浏览器登录成功响应，在顶层补入响应头对应的 model。stdout 的 ok 表示本人会话已接收，具体操作另行核权。重登替换全部投影，身份不符时清空旧状态。退出时关闭管道并等待进程退出，切换账套或人员时另启绑定进程。
 - 沙箱通过镜像内的 tool.py 发送以下报文。catalog 只列目标模块和原账套可用工具。call 复查发布版本、当前平台策略及本人绑定，真实处理器检查数据范围。服务拒绝或契约变化时不返回结果，须重新登录。沙箱不能传登录材料、操作员或离线凭证。
-- rep_ds 仅当受信接收端随登录传入已核实的顶层 context.filters 才开放。沿用下文的 ledger、report、supplier、due_through 四项，沙箱只能提议原 supplier 和 due_through。参数替换被拒。DX 沿用前述独立截止日规则。
+- rep_ds 仅当受信接收端随登录传入已核实的顶层 context.filters 才开放。沿用上文的 ledger、report、supplier、due_through 四项，沙箱只能提议原 supplier 和 due_through。参数替换被拒。DX 沿用前述独立截止日规则。
 
 ```jsonl
 {"action":"catalog","ledger":"east","module":"sup"}
@@ -151,7 +151,7 @@ tests/oit/identity.sh contracts
 ```
 
 1. agent 在回环 39499 复用 [#258 合成登录](https://github.com/hansonyu183/oit-go/blob/7c31386c0200c1d895a436dac12e310b9c5b155e/tests/agent/browser-purchase.sh)。服务只读，验收端在临时库收回 AA 权限。manager 取得来源列表和 AA-1 第 2 行，余量 5.0000 与独立 GET 和 SQL 一致。另核 AB 定义。无 ebm 目录。撤权后原调用 403 且无数据。重登后两项来源消失，编号预览 AB-20260102-001 仍可用。错人重登失败且旧目录不可用。
-2. 其余三组复用上述 AB、DX 和 ds_012 数据与对照结果。Freehand 回读日期列表和 21 号详情，DX 的 S3 两笔净额为零，ds_012 的 S1 余额为 10.0000，替换为 S2 无数据。
+2. 其余三组复用上述 AB、DX 和 ds_012 数据与对照结果。Freehand 回读日期列表和 21 号详情，DX 的 S3 两笔净额为零，ds_012 的 S1 余额为 10.0000，替换为 S2 无数据。回环验收代理在真实处理器返回第二页后收紧平台策略，Freehand 仅获 403，未收到已读取的明细。
 3. contracts 验证管理停机、短令牌实过期后续接、撤权和确认不披露。管理端持久等待及已运行沙箱续接的独立证据见下文。正式员工交互和其他框架分别验收。
 
 ## Freehand 按号调用

@@ -6,6 +6,10 @@ import (
 	"net/url"
 )
 
+func ValidVoucherNumber(number string, limit int) bool {
+	return validCode(number, limit) && number != "." && number != ".."
+}
+
 // Native reads use the same verified online identity, never a grant exchange.
 type sourceLine struct {
 	VoucherID          int64   `json:"voucherId"`
@@ -68,14 +72,15 @@ func (s *Service) PurchaseRead(ctx context.Context, p BrowserSession, tool strin
 		return preview, nil
 	case "sup.v_ab.source":
 		number, item := args["number"], args["item"]
-		if len(args) != 2 || !validCode(number, 20) || receiptID(item) == 0 || number == "." || number == ".." {
+		itemID := receiptID(item)
+		if len(args) != 2 || !ValidVoucherNumber(number, 20) || itemID == 0 {
 			return nil, ErrDenied
 		}
 		var line sourceLine
 		if err := read("sources/"+url.PathEscape(number)+"/"+item, &line); err != nil {
 			return nil, err
 		}
-		if line.Number != number || line.ItemID != receiptID(item) || line.VoucherID < 1 {
+		if line.Number != number || line.ItemID != itemID || line.VoucherID < 1 {
 			return nil, ErrUnavailable
 		}
 		return line, nil

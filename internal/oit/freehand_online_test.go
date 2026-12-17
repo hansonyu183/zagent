@@ -93,10 +93,11 @@ func TestFreehandOnline(t *testing.T) {
 	t.Log("real Freehand: module catalog, source API/SQL, revocation, re-login and AB preview")
 }
 
-func agentLogin(t *testing.T, path string, b Binding, first map[string]any) (func(any) onlineOutput, func(string, string, map[string]string, int) onlineOutput) {
+func agentLogin(t *testing.T, path string, b Binding, first map[string]any, env ...string) (func(any) onlineOutput, func(string, string, map[string]string, int) onlineOutput) {
 	t.Helper()
 	cmd := exec.Command(path, "-freehand-online", b.Agent, b.Ledger, b.Operator)
 	cmd.Env = append(toolEnv(), "ZAGENT_SOCKET="+os.Getenv("ZA43_SOCKET"))
+	cmd.Env = append(cmd.Env, env...)
 	signIn := toolStream[onlineOutput](t, cmd)
 	if signIn(first).State != "ok" {
 		t.Fatal("initial sign-in")

@@ -9,8 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/hansonyu183/zagent/internal/oit"
 )
 
 //go:embed contracts.py
@@ -64,6 +64,5 @@ func (r *release) sync(ctx context.Context) error {
 }
 
 func (r release) validNumber(n string) bool {
-	return n != "" && n != "." && n != ".." && strings.TrimSpace(n) == n &&
-		utf8.RuneCountInString(n) <= r.Limit && strings.IndexFunc(n, unicode.IsControl) < 0
+	return oit.ValidVoucherNumber(n, r.Limit)
 }

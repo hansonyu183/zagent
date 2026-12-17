@@ -33,6 +33,9 @@ func (h *host) serveOnline(ctx context.Context, ledger, operator, module string,
 		} else if err != nil {
 			return err
 		}
+		if h.sync(ctx) != nil || version != h.Version {
+			return out.Encode(reply{State: "unavailable"})
+		}
 		r := h.onlineCall(ctx, p, version, catalog.Tools, q)
 		if err := out.Encode(r); err != nil || r.State != "ok" {
 			return err
@@ -51,9 +54,6 @@ func (h *host) onlineCall(ctx context.Context, p oit.BrowserSession, version str
 		return reply{State: "denied"}
 	}
 	check := func() string {
-		if h.sync(ctx) != nil || version != h.Version {
-			return "unavailable"
-		}
 		if q.Supplier != nil {
 			if state := h.onlinePolicy(ctx, "sup.v_ab.by-id"); state != "allow" {
 				return state
@@ -83,11 +83,18 @@ func (h *host) onlineCall(ctx context.Context, p oit.BrowserSession, version str
 	if err != nil {
 		return failure(err)
 	}
-	if state := check(); state != "allow" {
-		return reply{State: state}
-	}
-	if err := h.service.CheckBrowser(ctx, p, q.Tool != "sup.v_ab.list" && q.Tool != "sup.v_ab.by-id"); err != nil {
+	return h.releaseRead(ctx, p, version, q.Tool != "sup.v_ab.list" && q.Tool != "sup.v_ab.by-id", check, result)
+}
+
+func (h *host) releaseRead(ctx context.Context, p oit.BrowserSession, version string, csrf bool, policy func() string, result any) reply {
+	if err := h.service.CheckBrowser(ctx, p, csrf); err != nil {
 		return failure(err)
+	}
+	if h.sync(ctx) != nil || h.Version != version {
+		return reply{State: "unavailable"}
+	}
+	if state := policy(); state != "allow" {
+		return reply{State: state}
 	}
 	return reply{State: "ok", Result: result}
 }

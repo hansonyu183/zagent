@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hansonyu183/zagent/tests/oit"
@@ -97,9 +101,33 @@ func TestOnlinePayables(t *testing.T) {
 	if row["billId"] != bill || row["dueDate"] != due || row["supplierId"] != args.Supplier || row["balance"] != balance {
 		t.Fatal("wrong payable row")
 	}
+	var duringPage func()
 	if os.Getenv("ZA43_FREEHAND") != "" {
 		login["context"] = query("S1")
-		_, turn := agentLogin(t, cmd.Path, b, login)
+		// Narrow the platform policy after the real handler produced page two.
+		target, err := url.Parse(oittest.Server)
+		must(t, err)
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		var narrowed atomic.Bool
+		proxy.ModifyResponse = func(res *http.Response) error {
+			if res.Request.URL.Path == "/api/v1/rep_ds/ds_ds_012/results" && res.StatusCode == 200 {
+				tag, err := db.Exec(ctx, `UPDATE gov_templates SET rules='{"tool:oit":"deny"}' WHERE name='reader'`)
+				if err != nil {
+					return err
+				}
+				narrowed.Store(tag.RowsAffected() == 1)
+			}
+			return nil
+		}
+		server := httptest.NewServer(proxy)
+		t.Cleanup(server.Close)
+		_, turn := agentLogin(t, cmd.Path, b, login, "OIT_URL="+server.URL)
+		duringPage = func() {
+			turn("rep_ds", "rep_ds.ds_012.query", map[string]string{"supplier": "S1", "due_through": args.DueThrough}, 403)
+			if !narrowed.Load() {
+				t.Fatal("second page not intercepted")
+			}
+		}
 		const tool = "rep_ds.ds_012.query"
 		if !slices.Equal(turn("rep_ds", "", nil, 200).Tools, []string{tool}) {
 			t.Fatal("report catalog")
@@ -117,6 +145,10 @@ func TestOnlinePayables(t *testing.T) {
 	r = request(query(args.Supplier))
 	if r.State != "ok" || r.Result == nil || len(r.Result.Rows) != 101 || r.Result.Totals["balance"] != "110.0000" || r.Result.Rows[100]["billId"] != "103" {
 		t.Fatalf("incomplete pagination: %s", r.State)
+	}
+	if duringPage != nil {
+		duringPage()
+		return
 	}
 	_, err = east.Exec(ctx, `DELETE FROM isolated.mup_role_priv WHERE priv_obj_id='ebm_rep.pay'`)
 	must(t, err)
