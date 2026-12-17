@@ -9,7 +9,7 @@ trap 'rm "$ZA43_EMPTY_DDL"' EXIT
 {
   echo 'CREATE TABLE sup (sup_id text, sup_name text);'
   awk '/^CREATE TABLE |^ALTER TABLE / {ddl=1} ddl {print} /;$/ {ddl=0}' \
-    "$src/agent/ledger.sql" "$src/agent/browser-purchase.sql" "$src/firstsend/browser_ab.sql"
+    "$src/agent/ledger.sql" "$src/agent/browser-purchase.sql" integrations/oit/tests/firstsend/browser_ab.sql
 } | sed -E 's/user_id text PRIMARY KEY/user_id varchar(32) PRIMARY KEY/g
   s/eba_type text DEFAULT/eba_type char(1) DEFAULT/g
   s/(inp_num|std_num) numeric/\1 decimal(18,4)/g

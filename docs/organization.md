@@ -1,5 +1,7 @@
 # 主账套组织与应付监控（#48）
 
+按 [#48](https://github.com/hansonyu183/zagent/issues/48)，计划配置、收件人、调度、去重及提醒归 ZAgent。OIT 仅按当前授权范围判断业务是否匹配。plan 绑定既有授权范围，不能凭匹配结果直接发送。
+
 [组织契约 #19](https://github.com/hansonyu183/zagent/issues/19) · [人员变化 #5](https://github.com/hansonyu183/zagent/issues/5) · [验收 #48](https://github.com/hansonyu183/zagent/issues/48) · [绑定与授权](oit-identity.md)
 
 ## 真实来源边界

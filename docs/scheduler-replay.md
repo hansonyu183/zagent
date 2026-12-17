@@ -203,10 +203,10 @@ macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2（专用虚拟机 2 vC
 
 ## 员工端计时接线（#46、#55）
 
-受信渠道宿主用 [channel.Manage](../adapters/channel/manage.go) 适配 [#142 私有命令](management.md#oit-员工本人状态和唤醒)。在 oit-go 的 httpapi 包内按下式装配。两个绝对路径由宿主固定，OIT 服务和沙箱均不持有管理套接字。命令只继承套接字配置，证明走 stdin。ErrDenied 停止，ErrUnconfirmed 保留未确认，probe 仍由原 Dispatch 复探。
+受信渠道宿主用 [channel.Manage](../adapters/channel/manage.go) 适配 [#142 私有命令](management.md#oit-员工本人状态和唤醒)。由[独立渠道宿主](../integrations/oit/employeehost/host.go)装配。两个绝对路径由宿主固定，OIT 服务和沙箱均不持有管理套接字。命令只继承套接字配置，证明走 stdin。ErrDenied 停止，ErrUnconfirmed 保留未确认，probe 仍由原 Dispatch 复探。
 
 ```go
-c.Manage = channel.Manage(binary, socket, EntryPending, EntrySleeping, EntryReady)
+c.Manage = channel.Manage(binary, socket, employee.EntryPending, employee.EntrySleeping, employee.EntryReady)
 ```
 
 [员工客户端计时](../adapters/channel/timing.go)每次提交在本地排队前调用一次 `s := channel.Begin(clientRequestID)`。同一员工、同一原请求跨等待、唤醒、重试和回读复用 s。在客户端串行处理已核权、匹配原请求的接收事件。渠道内部 Dispatch 返回、SQL 登记和管理响应都不能替客户端打点。
@@ -216,4 +216,4 @@ c.Manage = channel.Manage(binary, socket, EntryPending, EntrySleeping, EntryRead
 - 普通对话收到第一段可见模型文本时用同一方法传本地事件 reply 和 true，记 FirstReply。整段回复是首次可见文本时也在此刻显式打点。不可从完成状态推断首响或已接收。
 - `s.Times()` 只输出四个单调时钟耗时，JSON 单位纳秒，零表示缺失。每轮按十个不同的额定 Agent 各保留一行，增加合成 slot（load0 至 load9）组成 JSON 数组。运行 `python3 -B tests/scheduler/employee.py Completed < wave.json`，其余三项传对应字段名。缺席、重复、缺点或超过上表目标时退出非零。另核同轮并发、调度记录、用户可见内容与独立业务回读。不得混合不同场景、超额组、跨进程断点或只取成功子集。
 
-从仓库根目录设置 OIT_SRC 指向本地只读 oit-go，执行 `tests/scheduler/channel.sh`。临时归档 ae86e70、隔离 PostgreSQL、真实 Channel.Dispatch、签名和 zagent-presence 子进程。测试管理端验两份证明，首次复探仍冷，原键再次调用后由上游测试接收端回复，重读不重投。SQL 核实唯一尝试记录。此处只计到测试渠道返回，未接员工客户端、实际管理唤醒或真实推理，不进入额定报告。
+从仓库根目录设置 OIT_SRC 指向本地只读 oit-go，执行 `tests/scheduler/channel.sh`。使用临时 Go 工作区和测试 overlay，连接隔离 PostgreSQL，调用真实 Channel.Dispatch、签名和 zagent-presence 子进程。测试管理端验两份证明，首次复探仍冷，原键再次调用后由上游测试接收端回复，重读不重投。SQL 核实唯一尝试记录。此处只计到测试渠道返回，未接员工客户端、实际管理唤醒或真实推理，不进入额定报告。

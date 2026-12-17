@@ -12,12 +12,13 @@ import (
 	"testing"
 
 	"github.com/hansonyu183/oit-go/internal/configuration"
-	"github.com/hansonyu183/oit-go/internal/firstsend"
 	"github.com/hansonyu183/oit-go/internal/identity"
 	"github.com/hansonyu183/oit-go/internal/infra/postgres"
 	"github.com/hansonyu183/oit-go/internal/script/ds"
 	"github.com/hansonyu183/oit-go/internal/store"
 	"github.com/hansonyu183/oit-go/internal/usecase"
+	"github.com/hansonyu183/zagent/integrations/oit"
+	"github.com/hansonyu183/zagent/integrations/oit/firstsend"
 )
 
 func TestPrepareSigned(t *testing.T) {
@@ -61,12 +62,12 @@ func TestPrepareSigned(t *testing.T) {
 		Deliver, Read string
 	}
 	prepare := func(id, entry, text, conversation string) signed {
-		prepared, err := h.prepareText(r, db, firstsend.Request{ClientRequestID: id, Entry: entry, Text: text, ConversationID: conversation, Context: ref})
+		prepared, err := employee.Prepare(testAuthority(h), r, db, firstsend.Request{ClientRequestID: id, Entry: entry, Text: text, ConversationID: conversation, Context: ref})
 		check(err)
 		m := prepared.Message
-		deliver, err := h.signMessage(r, db, key, firstsend.Deliver, m)
+		deliver, err := employee.Sign(testAuthority(h), r, db, key, firstsend.Deliver, m)
 		check(err)
-		read, err := h.signMessage(r, db, key, firstsend.Read, firstsend.Message{MessageID: m.MessageID, ConversationID: m.ConversationID})
+		read, err := employee.Sign(testAuthority(h), r, db, key, firstsend.Read, firstsend.Message{MessageID: m.MessageID, ConversationID: m.ConversationID})
 		check(err)
 		return signed{m, deliver, read}
 	}
@@ -123,11 +124,7 @@ func TestPayableAccess(t *testing.T) {
 	var h api
 	payableAPI(t, &h)
 	actor := identity.Actor{Ledger: identity.LedgerID(os.Getenv("ZA40_LEDGER")), Operator: identity.OperatorID(os.Getenv("ZA40_OPERATOR"))}
-	source := h.payableStore(actor.Ledger)
-	if source == nil {
-		t.Fatal("report unavailable")
-	}
-	err := source.ViewFixedReport(t.Context(), actor, ds.PayableID, false, nil)
+	err := testAuthority(h).CheckPayable(t.Context(), actor)
 	switch {
 	case err == nil:
 		fmt.Println("allowed")

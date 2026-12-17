@@ -24,7 +24,7 @@ go test -overlay "$PGHOST/overlay.json" -race -count=1 -tags oit_wait -run '^Tes
 
 ## 员工终端与受信宿主
 
-依照 [oit-go #270](https://github.com/hansonyu183/oit-go/blob/c19d545/docs/employee-confirmation.md) 用专用 oit-confirm 实例承载登录和确认。受信宿主构建 `go build ./cmd/oit-purchase`，建立两对私有 Unix 双向流。
+依照 [员工确认契约](../integrations/oit/docs/employee-confirmation.md) 用专用 oit-confirm 实例承载登录和确认。受信宿主构建 `go build ./cmd/oit-purchase`，建立两对私有 Unix 双向流。
 
 - 第一对分别交给 oit-confirm 的 requests-fd 和 oit-purchase 的文件描述符 3。
 - 第二对一端用作 oit-tools -confirm-current 的标准输入和输出，另一端由 oit-confirm 的 current-fd 与 oit-purchase 的文件描述符 4 共享。只允许这两个读写方按顺序交接。
@@ -33,7 +33,7 @@ go test -overlay "$PGHOST/overlay.json" -race -count=1 -tags oit_wait -run '^Tes
 
 ## 六项真实办理与独立回读
 
-在 ZAgent 根目录设置 OIT_SRC 为干净的 oit-go c19d545 检出、MYSQL_HOME 为 MySQL 8.0.41 发行目录，使用 Go 1.26.6、PostgreSQL 18.4、OpenSSL 3 和 Python 3 运行 `python3 -B tests/oit/purchase_live.py`。合成期初取自主线可达的 42ca145，与上游原引用 4f88c2c 文件树完全相同。无需现有服务、业务 DSN 或个人密钥。
+在 ZAgent 根目录设置 OIT_SRC 为干净的 oit-go 7fdbe78 检出、MYSQL_HOME 为 MySQL 8.0.41 发行目录，使用 Go 1.26.6、PostgreSQL 18.4、OpenSSL 3 和 Python 3 运行 `python3 -B tests/oit/purchase_live.py`。合成期初取自主线可达的 42ca145，与上游原引用 4f88c2c 文件树完全相同。无需现有服务、业务 DSN 或个人密钥。
 
 脚本只使用本轮新建的私有 Unix socket 数据库和回环进程。沿用上游 tests/receipt 原生结构、AA-91、期初流水和 workflow.sql 两个角色。PostgreSQL 的 AA-91 配置不能启用 browserVouchers，直接登录有路由但权限集为空。将本轮生成的合成账套装入独立 MySQL，补齐目录和展示结构，通过 -check-schema 后走真实浏览器登录、本人绑定、工具进程及管理决定。伪终端用合成员工选择和当次口令驱动真实 oit-confirm、zagent-confirm、管理进程及 oit-purchase。专用 Ed25519 种子仅供本轮隔离终端使用。已覆盖正式签发链，未验真人交互、Agent 自主调用或离线办理。
 
