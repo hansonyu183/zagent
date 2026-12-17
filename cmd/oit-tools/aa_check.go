@@ -19,6 +19,10 @@ func (h *host) aaCheck(ctx context.Context, ledger, operator string, in *json.De
 	if in.Decode(&q) != nil {
 		return reply{State: "invalid"}
 	}
+	return h.verifyAA(ctx, ledger, operator, login, q, nil)
+}
+
+func (h *host) verifyAA(ctx context.Context, ledger, operator string, login browserLogin, q oit.AACheck, source *any) reply {
 	if h.sync(ctx) != nil {
 		return reply{State: "unavailable"}
 	}
@@ -38,6 +42,12 @@ func (h *host) aaCheck(ctx context.Context, ledger, operator string, in *json.De
 			return reply{State: "unresolved"}
 		}
 		return failure(err)
+	}
+	if source != nil {
+		*source, err = h.service.AASource(ctx, p, q)
+		if err != nil {
+			return failure(err)
+		}
 	}
 	if h.sync(ctx) != nil || version != h.Version || !check() || h.service.CheckBrowser(ctx, p, true) != nil {
 		return reply{State: "unavailable"}
