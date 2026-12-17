@@ -25,11 +25,11 @@ import (
 )
 
 func TestTaskTransfer(t *testing.T) {
+	ctx := context.Background()
 	mode := os.Getenv("ZA57_MODE")
 	if mode == "" || os.Getenv("ZA57_DATABASE") == "" {
 		t.Skip("run tests/management/collaboration.sh transfer")
 	}
-	ctx := context.Background()
 	check := func(e error) {
 		t.Helper()
 		if e != nil {
@@ -77,8 +77,11 @@ func TestTaskTransfer(t *testing.T) {
 		return out.Token
 	}
 	admin := login("admin", "", s.password)
-	recipient := login("worker", "trial", "abc123")
-	original := login("manager", "trial", "abc123")
+	var recipient, original string
+	if mode != "signed" {
+		recipient = login("worker", "trial", "abc123")
+		original = login("manager", "trial", "abc123")
+	}
 	refs := []collaboration.BatchRef{f.Batch("bob", "first", "")}
 	q := collaboration.TransferSpec{From: "bob", To: "alice"}
 	check(db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&q.ID))
