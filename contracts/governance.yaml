@@ -410,7 +410,7 @@ components:
         agent: {type: string}
         key: {type: string}
         model: {type: string}
-        rate: {type: integer, format: int64, minimum: 0}
+        rate: {type: integer, format: int64, minimum: 1, maximum: 1000000000}
         alternative: {type: string}
         lowerRate: {type: integer, format: int64, minimum: 0}
         switchAt: {type: integer, format: int64, minimum: 0}
@@ -448,7 +448,7 @@ components:
         day: {$ref: '#/components/schemas/Metrics'}
         month: {$ref: '#/components/schemas/Metrics'}
         concurrent: {type: integer, format: int64, minimum: 0}
-        warn: {type: integer, format: int64, minimum: 0}
+        warn: {type: integer, format: int64, minimum: 0, maximum: 100}
     Usage:
       type: object
       additionalProperties: false

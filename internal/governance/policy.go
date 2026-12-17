@@ -2,6 +2,7 @@ package governance
 
 import (
 	"context"
+	"maps"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -92,36 +93,61 @@ func scopes(agent, department string) []string {
 	return append(keys, "agent:"+agent)
 }
 
-func Effective(ctx context.Context, tx pgx.Tx, t Target) (any, error) {
-	return effective(ctx, tx, t.Agent, false)
+// Policy is a read-only view for the trusted tool host and management checks.
+type Policy struct {
+	Department string
+	Templates  []string
+	enabled    bool
+	rules      map[string]string
 }
 
-func effective(ctx context.Context, tx pgx.Tx, agent string, requireEnabled bool) (map[string]string, error) {
-	var department string
-	var enabled bool
-	if err := tx.QueryRow(ctx, "SELECT department,enabled FROM gov_agents WHERE id=$1", agent).Scan(&department, &enabled); err != nil {
-		return nil, err
-	}
-	if requireEnabled && !enabled {
-		return nil, Forbidden
-	}
-	rows, err := tx.Query(ctx, `SELECT rules FROM gov_assignments JOIN gov_templates ON name=template
- WHERE scope=ANY($1::text[]) ORDER BY array_position($1,scope)`, scopes(agent, department))
+func (p Policy) AllowsCall(tool string) bool {
+	return p.enabled && decision(p.rules, Check{Resource: "operation:" + tool + ":call"}) == "allow"
+}
+
+// Policies reads membership and ordered assignments in a single statement.
+func Policies(ctx context.Context, tx pgx.Tx, agents []string) (map[string]Policy, error) {
+	rows, err := tx.Query(ctx, `SELECT a.id,a.department,a.enabled,t.name,t.rules
+ FROM gov_agents a
+ CROSS JOIN LATERAL unnest(ARRAY['enterprise','department:'||nullif(a.department,''),'agent:'||a.id]) WITH ORDINALITY AS level(scope,priority)
+ LEFT JOIN gov_assignments USING(scope) LEFT JOIN gov_templates t ON t.name=template
+ WHERE a.id=ANY($1) ORDER BY a.id,level.priority`, agents)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	merged := map[string]string{"network": "allowlist"}
+	result := make(map[string]Policy)
 	for rows.Next() {
+		var id, dept string
+		var enabled bool
+		var template *string
 		var rules map[string]string
-		if err := rows.Scan(&rules); err != nil {
+		if err = rows.Scan(&id, &dept, &enabled, &template, &rules); err != nil {
 			return nil, err
 		}
-		for k, v := range rules {
-			merged[k] = v
+		p, ok := result[id]
+		if !ok {
+			p = Policy{Department: dept, enabled: enabled, rules: map[string]string{"network": "allowlist"}}
 		}
+		if template != nil {
+			p.Templates = append(p.Templates, *template)
+			maps.Copy(p.rules, rules)
+		}
+		result[id] = p
 	}
-	return merged, rows.Err()
+	return result, rows.Err()
+}
+
+func Effective(ctx context.Context, tx pgx.Tx, t Target) (any, error) {
+	policies, err := Policies(ctx, tx, []string{t.Agent})
+	if err != nil {
+		return nil, err
+	}
+	p, ok := policies[t.Agent]
+	if !ok {
+		return nil, pgx.ErrNoRows
+	}
+	return p.rules, nil
 }
 
 type Check struct {
@@ -192,11 +218,15 @@ func CheckPolicy(ctx context.Context, tx pgx.Tx, q Check) (any, error) {
 	if !resource(q.Resource) {
 		return nil, Invalid
 	}
-	rules, err := effective(ctx, tx, q.Agent, true)
+	policies, err := Policies(ctx, tx, []string{q.Agent})
 	if err != nil {
 		return nil, err
 	}
-	value := decision(rules, q)
+	p := policies[q.Agent]
+	if !p.enabled {
+		return nil, Forbidden
+	}
+	value := decision(p.rules, q)
 	if value == "deny" {
 		return nil, Forbidden
 	}

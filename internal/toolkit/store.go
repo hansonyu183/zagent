@@ -3,11 +3,12 @@ package toolkit
 import (
 	"context"
 	"crypto/sha256"
-
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
+	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -166,6 +167,15 @@ func (l Library) Apply(ctx context.Context, c Command) (result error) {
 	d, err := readDirectory(l.DirectoryFile)
 	if err != nil {
 		return err
+	}
+	policies, err := governance.Policies(ctx, tx, slices.Collect(maps.Keys(d)))
+	if err != nil {
+		return unavailable
+	}
+	for id, policy := range policies {
+		p := d[id]
+		p.policy = policy
+		d[id] = p
 	}
 	ids, err := d.resolve(c.Targets)
 	if err != nil {

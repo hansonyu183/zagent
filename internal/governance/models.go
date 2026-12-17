@@ -80,8 +80,7 @@ func Configure(ctx context.Context, tx pgx.Tx, m Model) (any, error) {
 			return nil, Invalid
 		}
 	}
-	var agent string
-	if err := tx.QueryRow(ctx, "SELECT id FROM gov_agents WHERE id=$1 FOR UPDATE", m.Agent).Scan(&agent); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT 1 FROM gov_agents WHERE id=$1 FOR UPDATE", m.Agent).Scan(nil); err != nil {
 		return nil, err
 	}
 	var ready bool

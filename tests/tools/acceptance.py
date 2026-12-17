@@ -44,10 +44,8 @@ def run(tmp, processes, containers):
     keys = {id: secrets.token_hex(32) for id in ids}
     directory = tmp / "directory"
     config = {id: {
-        "Department": "sales" if id in (a, b) else "support",
-        "Templates": ["read"] if id in (c, d) else [],
         "TokenSHA256": hashlib.sha256(tokens[id].encode()).hexdigest(),
-        "Keys": {"receipt": keys[id]}, "Allowed": ["receipt"],
+        "Keys": {"receipt": keys[id]},
     } for id in ids}
     directory.write_text(json.dumps(config))
     password = secrets.token_hex(32)
@@ -67,6 +65,20 @@ def run(tmp, processes, containers):
         else:
             raise AssertionError(name)
     admin = http("/sessions", {"operator": "admin", "password": password})["token"]
+
+    def govern(action, **body):
+        return http("/governance/" + action, body, admin)
+
+    govern("create", kind="user", id=prefix)
+    for agent in ids:
+        govern("create", kind="dedicated", id=agent, owner=prefix,
+               department="sales" if agent in (a, b) else "support")
+        govern("activate", agent=agent, enabled=True)
+    govern("template", name="base", rules={"tool:receipt": "allow"})
+    govern("assign", scope="enterprise", template="base")
+    govern("template", name="read", rules={})
+    for agent in (c, d):
+        govern("assign", scope="agent:" + agent, template="read")
 
     def apply(action, targets=(), want=204, **kwargs):
         http("/tools", dict(tool="receipt", action=action, targets=targets, **kwargs), admin, want)
@@ -109,12 +121,22 @@ def run(tmp, processes, containers):
     call(a, want=403)
     apply("grant", group)
     initial = status()
-    config[c]["Allowed"] = []
-    directory.write_text(json.dumps(config))
+    credentials = directory.read_bytes()
+    call(c)
+    govern("template", name="read", rules={"tool:receipt": "deny"})
     call(c, want=403)
+    recent = http("/tools/history", token=admin)[:2]
+    assert [(x["agent"], x["tool"], x["action"], x["outcome"]) for x in recent] == [
+        (c, "receipt", "call", result) for result in ("not authorized", "ok")]
+    assert directory.read_bytes() == credentials and status() == initial
+    print("signed receipt 200 -> saved denial -> next call 403, history verified")
+    govern("template", name="read", rules={"operation:receipt:call": "confirm"})
+    call(c, want=403)
+    govern("template", name="read", rules={})
+    govern("activate", agent=c, enabled=False)
+    call(c, want=403)
+    govern("activate", agent=c, enabled=True)
     call(d)
-    config[c]["Allowed"] = ["receipt"]
-    directory.write_text(json.dumps(config))
     for id in ids[:4]:
         call(id)
     # The client inside each isolated sandbox sends requests on stdout.
