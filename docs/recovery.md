@@ -1,0 +1,71 @@
+# #52 快照、停用归档与离线灾备
+
+依据 [#21 决策](https://github.com/hansonyu183/zagent/issues/21#issuecomment-7793661931)。只在受信宿主启用。管理服务、pg_dump 和恢复工具使用相同的标准 PG 环境变量。准备 Docker CLI、匹配服务器的 PostgreSQL 客户端、restic 与私有、空间充足的加密临时盘。临时目录含明文，限制宿主访问，进程意外中断后检查并清理遗留暂存目录。
+
+## 部署
+
+给每个目标分别生成独立随机口令，文件权限 0600，至少 32 字节。与备份数据分开保管，另存离线恢复材料。每个仓库独占，分别用 `restic -r "$REPO" -p "$KEY_FILE" init` 初始化。恢复时不再次初始化。NAS 使用已挂载的专用目录，核实挂载源。S3 兼容端使用 s3:https:// 地址和宿主专用的受限凭证。禁止在仓库地址内拼入凭证。
+
+设置 ZAGENT_BACKUP_CONFIG 指向受控 JSON 文件，并设置 [沙箱环境](runtime.md)。以下为示例路径。
+
+```json
+{
+  "targets": [
+    {"repo":"/backup/primary","passwordFile":"/secure/primary"},
+    {"repo":"/mnt/secondary/zagent","passwordFile":"/secure/secondary"}
+  ],
+  "assets":"/srv/zagent/portable",
+  "before":{"rebuild":true,"upgrade":true,"restore":true,"destroy":true,"framework":true},
+  "schedule":{
+    "daily":{"every":"1 day","keep":"30d"},
+    "weekly":{"every":"1 week","keep":"84d"},
+    "monthly":{"every":"1 month","keep":"12m"}
+  }
+}
+```
+
+- assets 只放经过审查的可移植配置与工具库文件，禁止放入凭证、原始登录态、真实连接串、链接、挂载点和备份仓库。基础镜像必须无密钥，包括历史层。不要把令牌混在普通文件或任务说明里。系统按路径隔离，不能自动识别任意正文里的秘密。
+- 在 /workspace 持久化工作、记忆、历史对话、软件、依赖、Skills、脚本及工具配置。原生对话应先导出为去登录态的持久记录。登录、浏览器缓存、临时文件和密钥目录等排除规则见 internal/recovery/environment.go。拒绝非常规条目和链接，旧版容器有未跟踪的系统层改动时阻止备份与释放。优先使用只读根和独立配额卷。
+- 省略 schedule 使用示例周期和期限。every 使用 PostgreSQL 间隔，keep 使用 restic keep-within。显式 null 停止周期任务，保留停用归档。后台每两秒检查，到期执行一次，首次会创建三类基线。每日按内容增量去重，周、月和手动备份强制重读，均可独立恢复。按目标、类型对最近一次快照计算保留窗口。手动快照由管理员删除，交接与停用归档永久保留。
+- 每个目标写入后恢复到临时目录，校验文件内容并独立比对清单摘要。停用和交接还要求所有目标整仓数据校验通过。任一失败不释放原容器。失败尝试在个别仓库可有残留快照，以 recovery_log 成功记录为准。管理 API 使用管理会话和审计，定时任务由宿主执行。备份串行，遇到 409 先核对操作和状态。
+- 未配置不注册备份服务。启用后停用事件由数据库触发器持久入队，管理服务中断时保护仍在，恢复服务后继续。不得靠移除配置取消保护。
+
+## 管理与恢复
+
+[OpenAPI](../contracts/recovery.yaml) 对应 `zagentctl recovery ACTION`。标准输入首行为管理员密码，第二行为 JSON。失联先查操作编号和状态，勿盲目重试。
+
+| 动作 | 输入和行为 |
+| --- | --- |
+| manual、daily、weekly、monthly | 空对象备份平台库、assets、受管容器的工作区与基础镜像。manual 可指定 agent 做单体备份。回执按目标顺序给出 snapshot_id 与新增数据量 |
+| list、forget | target 从 0 起算。forget 另传完整 snapshot，只删除该目标手动快照 |
+| handover、before | 整体转交须先用 handover 指定 agent，成功后才可继续。框架切换由上层调用 before 并传 reason=framework、agent。管理端重建、升级、历史恢复与销毁按配置自动快照。跨线调用方须各自联验 |
+| tick、status、archive | tick 对账。status 传 agent。停用提交后禁止唤醒，pending 进入归档，失败转 failed 并保留环境，修复后用 archive 传 agent 重试。正常空闲停止不触发 |
+| restore | 指定 agent、target、snapshot。仅允许未运行、无现有容器且有归档或灾备保护的停用对象。使用当前受信镜像、原资源参数、空白卷和历史工作区创建停止的容器。恢复只写工作区，身份、凭证、任务、审批与授权不回写。管理员核验当前绑定及权限后通过原治理入口启用 |
+| destroy | 指定 agent，移除停止的运行环境和匿名卷，不删除 Agent 与平台数据。配额卷由独立宿主管理，须安全隔离旧盘并提供同规格全新空卷，禁止覆盖或混合数据 |
+| impact、delete | 已停用归档且无容器时先 impact 查看影响。十分钟内用相同 agent 和返回的 Confirm 作为 confirm 二次确认。影响变化、仍有身份预留、被负责对象或计费引用时拒绝。保留永久归档、业务及管理审计，禁止复用已删除编号 |
+
+## 整机恢复
+
+先隔离目标，停止接入与任务执行。准备独立的 PostgreSQL 实例、仓库配置和分开保管的目标口令。选择已验证的整机快照。命令只接受新目录和新库，失败保持离线，保留现场，下一次使用其他新名称。
+
+```sh
+go run ./cmd/zagent-recovery -target 0 -snapshot "$SNAPSHOT" -dir "$NEW_DIR" -db za_restore_trial
+```
+
+在同一事务导入和隔离。平台库仅导出已核定的持久表数据，其他表只保留结构。历史治理授权、OIT 绑定、平台密钥和旧审批不导入。停用所有 Agent，清空旧组织映射和工具安装绑定，关闭常驻与计划，未完批次取消，已完成记录保留。历史文件和单体 history.json 仅供受控核查。恢复出的 platform.dump 不得直接导入在线库。
+
+逐项核对工具版本、审计、任务结果与 assets。核对镜像来源和摘要后可用 docker image load 导入独立引擎，重新配置 ZAGENT_IMAGE 和密钥。先按当前权威目录重建身份、负责人及组织关系，复核撤权、旧审批与已转出任务，再按 Agent 从目标仓库 restore。原工具按现行权限重新部署。禁止将原始配置、旧凭证或旧权限直接投入服务。PostgreSQL 与各工作区按顺序采集，整机一致性演练需先停止业务写入，核对在途结果。
+
+## #29 自动化验收
+
+仅在独占空闲引擎和空白测试 PG 集群，使用合成数据、随机测试口令、私有 TMPDIR 和空闲端口 18852。用 [A1](sandbox.md) 的 Alpine minirootfs 导入测试镜像。
+
+```sh
+docker -H "unix://$ZAGENT_SOCKET" import --change 'CMD ["sleep","infinity"]' "$ROOTFS" za52:alpine
+ZAGENT_RESTIC_TEST=1 go test -count=1 -race ./internal/recovery
+ZAGENT_IMAGE=za52:alpine python3 -B tests/recovery/acceptance.py
+```
+
+2026-12-17 在 macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2、Alpine 3.22.2、restic 0.20.0 验证。两套独立本地仓库，错钥失败，全量后增量新增数据减少。回填 45 天前的测试快照，清理过期日备，保留手动和永久归档。破坏第二仓库数据包后独立读取原容器文件、停用标记与唤醒拒绝。修复后校验通过才释放。历史恢复后治理复核返回 403，登录态与临时文件未恢复。独立 SQL 核对新库、历史任务和工具库，核对销毁、影响预览与二次确认。
+
+同机新库、目录与容器演练不覆盖真实新服务器、独立磁盘故障域、NAS、云存储、生产容量和恢复时限。未联验 OIT、跨人移交、真实审批、框架切换及业务系统撤权，合成待批和取消记录仅验证调度隔离。
