@@ -10,7 +10,7 @@
 
 1. 两个非管理员各自登录浏览器及服务接口。reader 仅经 buyer 角色获 v_ab/A，denied 无角色。两者浏览器均返回 voucher:AB → sup/v_ab、permissions.resources={}。服务 GET /_session 分别确认账套、操作员及非管理员身份。
 2. 浏览器 GET /sup/v_ab?from=20260102&to=20260102 返回 AB-12、AB-11，无下一页。AB-13 在次日被排除。列表仅支持 number、state、from、to、before、after、pageSize，未返回供应商。逐笔 GET /sup/v_ab/{id} 读取已授权的物资头，按 eba_id=S1 排除 S2 的 AB-12。只在验收进程内过滤，不能承诺服务端供应商过滤。扩大接入需支持按供应商限取，避免为选一笔而提取整日详情。
-3. 独立服务会话直接 GET /sup/v_ab/by-number/AB-11。验收端另用 mysql 按单据类型、日期、供应商联查 ebs_v、ebs_vr、ebs_vr_item。按单号、item_id 逐行比较十进制 inp_num 和 tax_amount，对应 quantity 和 nativeTaxAmount。该样本行金额合计等于 nativeAmount，不推广为其他税制的计算规则。
+3. 另行登录服务接口，直接 GET /sup/v_ab/by-number/AB-11。验收端另用 mysql 按单据类型、日期、供应商联查 ebs_v、ebs_vr、ebs_vr_item。按单号、item_id 逐行比较十进制 inp_num 和 tax_amount，对应 quantity 和 nativeTaxAmount。该样本行金额合计等于 nativeAmount，不推广为其他税制的计算规则。
 
 | 单号 / 行 | 浏览器数量 / 金额 | 服务 API | MySQL |
 | --- | --- | --- | --- |
@@ -32,7 +32,7 @@
 | /v1/ledgers/{ledger}/purchase/receipts/{number} | 服务 GET /sup/v_ab/by-number/{number} 返回原生行，与浏览器同路径不同结构。GET /sup/v_ab/sources 查 AA 候选，不能作已收货列表。 |
 | 单据写入 | 两侧均注册 POST /sup/v_ab、PUT /sup/v_ab/{id}、POST /sup/v_ab/{id}/approve 等。审核需 C，反审核 D，浏览器还核对 check/uncheck 等正文动作。写入受业务条件约束，未实测。 |
 | 权限管理 | [registerAccess](https://github.com/hansonyu183/oit-go/blob/0ee2d792d49c155eaf6ee5fc998ff091e0293fdf/cmd/oit/httpapi/access.go) 将 roles、privileges 归 mup/mup_role，groups、members 归 mup/mup_user_group，grants 归 mup/mup_user。两侧注册 GET 和 POST /{action}，服务侧不注册 privileges 写入。服务按 E、管理员、创建人及转授权条件分流，浏览器还提供 users、conditions、限制和属性等管理读入口。不能把角色行当成本人有效权限集。 |
-| 脚本 | 服务 GET/PUT /_admin/scripts/{kind}/{id} 需 scriptEditing、原生管理员或启用的 admin 编号，更新需 If-Match。浏览器 GET /_runtime/source 读已发布事件，GET /_admin/sources/{kind} 和 GET/PUT /_admin/sources/{kind}/{id} 属源码管理。不能从可读事件推导改源码资格。 |
+| 脚本 | 服务 GET/PUT /_admin/scripts/{kind}/{id} 需 scriptEditing、原生管理员或启用的 admin 编号，更新需 If-Match。浏览器 GET /_runtime/source 读已发布事件，GET /_admin/sources/{kind} 和 GET/PUT /_admin/sources/{kind}/{id} 属源码管理，浏览器更新在正文传 revision。不能从可读事件推导改源码资格。 |
 
 [目录加载](https://github.com/hansonyu183/oit-go/blob/0ee2d792d49c155eaf6ee5fc998ff091e0293fdf/internal/store/catalog.go) 启动时按 mup_priv_obj.obj_id 关联 mup_modu_obj 和 mup_modu，以启用单据定义解析对象。模块错配拒绝，重复对象加载失败。[权限检查](https://github.com/hansonyu183/oit-go/blob/0ee2d792d49c155eaf6ee5fc998ff091e0293fdf/internal/store/access.go) 按当前操作员、角色动作和范围执行。不能用路由存在性授权。
 
@@ -45,6 +45,8 @@
 | 短令牌、权限集与续接 | 15 分钟签名令牌，cmd/oit/main.go 每次启动随机生成密钥。未见凭长期授权换短令牌并刷新完整权限集的入口。到期、重启或无法确认权限时暂停相关操作。待支持后重建工具清单并复核未决结果。 |
 | 撤销、停用与转交 | 当次业务复查能拒绝失权操作。无长期授权撤销或按绑定失效接口。待 oit-go 支持独立撤销并验证已发短令牌失效、改密保留授权、停用或解绑仅影响相应账套、转交废止旧授权。ZAgent 管绑定与撤销，不能把进程重启当成单人撤销。 |
 | 组织同步 | [管理员用户目录](https://github.com/hansonyu183/oit-go/blob/0ee2d792d49c155eaf6ee5fc998ff091e0293fdf/internal/store/browser_system.go) GET /mup/mup_user/users 有 user_id、user_name、state、emp_id、unit_id。[资料映射](https://github.com/hansonyu183/oit-go/blob/0ee2d792d49c155eaf6ee5fc998ff091e0293fdf/internal/store/master.go) 在 masterData 和 app_dept_emp/A 下通过 /pdu/app_dept_emp/employees、departments 提供员工部门岗位、部门编号名称、父部门、公司、停用标记。待 OIT 明确无员工时归属和直属操作员或明确无上级，oit-go 提供统一查询。遵循 [#19](https://github.com/hansonyu183/zagent/issues/19)，仅主账套供组织，不能从部门或单位树推人事关系。 |
+
+后续由 [#39](https://github.com/hansonyu183/zagent/issues/39) 验证身份和离线授权，[#43](https://github.com/hansonyu183/zagent/issues/43) 验证全量映射与按权加载。
 
 ## 复跑 #29 P0
 
