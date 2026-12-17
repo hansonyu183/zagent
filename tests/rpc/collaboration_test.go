@@ -1,6 +1,6 @@
 //go:build collaboration
 
-// Only in the temporary #120 + #122 integration tree. No task queue or channel is emulated.
+// Built by tests.rpc.collaboration in the temporary #72 + #122 integration tree.
 package rpc_test
 
 import (
@@ -18,6 +18,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
+	org "github.com/hansonyu183/zagent/internal/organization"
 	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5"
@@ -66,18 +67,25 @@ func checkpoint(t *testing.T, phase string) {
 }
 
 type trial struct {
-	id, approver, mode, parent string
-	batch                      scheduler.Batch
-	ref                        collaboration.BatchRef
-	request                    collaboration.Request
+	id, approver, mode, parent, actor string
+	batch                             scheduler.Batch
+	ref                               collaboration.BatchRef
+	request                           collaboration.Request
 }
 
-func TestHandoff(t *testing.T)  { handoff(t, false) }
-func TestWithdraw(t *testing.T) { handoff(t, true) }
+func (tc trial) key() freehandhost.TaskAttempt {
+	return freehandhost.TaskAttempt{TaskID: tc.request.TaskID, Agent: tc.ref.Agent, BatchID: tc.batch.ID, Attempt: tc.batch.Attempt}
+}
 
-func handoff(t *testing.T, withdraw bool) {
+func TestHandoff(t *testing.T)  { handoff(t, "matrix") }
+func TestWithdraw(t *testing.T) { handoff(t, "withdraw") }
+func TestDispatch(t *testing.T) { handoff(t, "dispatch") }
+
+func handoff(t *testing.T, scenario string) {
+	withdraw, cross := scenario != "matrix", scenario == "dispatch"
 	db, service := platform(t)
-	ctx := context.Background()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 	commit := func(fn func(pgx.Tx) error) error { return pgx.BeginFunc(ctx, db, fn) }
 	sessions := map[string]oit.Request{}
 	for agent, operator := range operators {
@@ -98,7 +106,7 @@ func handoff(t *testing.T, withdraw bool) {
 		t.Helper()
 		raw, err := json.Marshal(q)
 		check(t, err)
-		host := q.Action == "signal" || q.Action == "resume" || q.Action == "configure"
+		host := q.Action == "resume" || q.Action == "configure"
 		reply := queue.Handle(ctx, agent, host, raw)
 		switch reply.Code {
 		case 200:
@@ -139,11 +147,52 @@ func handoff(t *testing.T, withdraw bool) {
 		_, err := call(tc.ref.Agent, q)
 		return err
 	}
-	// Each responder has one plan. Only the occurrence distinguishes its batches.
+	pairs := [][3]string{{"alice", "bob", "bob"}, {"bob", "buyer", "alice"}, {"audit", "alice", "alice"}, {"buyer", "audit", "bob"}}
+	var directory *org.Directory
+	if cross {
+		// Same synthetic manager → lead → worker chain as #72, in the trial ledger.
+		directory, err = org.New(ctx, db, service, func(context.Context, string) (org.Snapshot, error) {
+			return org.Snapshot{Ledger: "trial", People: []org.Person{
+				{Operator: "manager", State: org.Active, Top: true},
+				{Operator: "lead", State: org.Active, Superior: "manager"},
+				{Operator: "worker", State: org.Active, Superior: "lead"},
+			}}, nil
+		})
+		check(t, err)
+		check(t, directory.Refresh(ctx, "trial"))
+		if !errors.Is(directory.CheckDispatch(ctx, "alice", "bob"), oit.ErrDenied) {
+			t.Fatal("reverse dispatch admitted")
+		}
+		pairs = [][3]string{{"bob", "buyer", "alice"}, {"bob", "alice", "alice"}}
+	}
+	const plan = "echo"
+	newPlan := func(agent string) {
+		must(agent, scheduler.Request{Action: "plan", Plan: plan, Kind: "event", Task: "synthetic echo"})
+	}
+	// Use #72's isolated SignalInTest hook, never an independently committed signal.
+	register := func(tx pgx.Tx, tc trial) (collaboration.Task, error) {
+		ref := tc.ref
+		if err := tx.QueryRow(ctx, "SELECT 1 FROM scheduler_agents WHERE agent=$1 FOR UPDATE", ref.Agent).Scan(nil); err != nil {
+			return collaboration.Task{}, err
+		}
+		if err := scheduler.SignalInTest(ctx, tx, ref.Agent, scheduler.Request{Plan: ref.Plan, Kind: "event", Event: ref.Occurrence}); err != nil {
+			return collaboration.Task{}, err
+		}
+		if tc.parent == "" {
+			return collaboration.RegisterTask(ctx, tx, ref)
+		}
+		var checkDispatch func(context.Context, string, string) error
+		if cross {
+			if err := tx.QueryRow(ctx, "SELECT 1 FROM org_snapshots WHERE ledger='trial' FOR SHARE").Scan(nil); err != nil {
+				return collaboration.Task{}, err
+			}
+			checkDispatch = directory.CheckDispatch
+		}
+		return collaboration.RegisterChild(ctx, tx, tc.parent, tc.actor, ref, checkDispatch)
+	}
 	var trials []trial
-	for _, pair := range [][3]string{{"alice", "bob", "bob"}, {"bob", "buyer", "alice"}, {"audit", "alice", "alice"}, {"buyer", "audit", "bob"}} {
+	for _, pair := range pairs {
 		from, to := pair[0], pair[1]
-		const plan = "echo"
 		modes := []string{"pause", "revoke", "send", "expire"}
 		if withdraw {
 			switch to {
@@ -155,36 +204,33 @@ func handoff(t *testing.T, withdraw bool) {
 				continue
 			}
 		}
-		must(to, scheduler.Request{Action: "plan", Plan: plan, Kind: "event", Task: "synthetic echo"})
+		newPlan(to)
 		var parent string
-		if withdraw {
-			ref := collaboration.BatchRef{Agent: to, Plan: plan, Occurrence: "parent"}
-			must(to, scheduler.Request{Action: "signal", Plan: plan, Kind: "event", Event: ref.Occurrence})
+		actor := to
+		if withdraw && !(cross && to == "buyer") {
+			if cross {
+				actor = from
+				newPlan(actor)
+			}
+			ref := collaboration.BatchRef{Agent: actor, Plan: plan, Occurrence: "parent"}
+			root := trial{ref: ref}
 			check(t, commit(func(tx pgx.Tx) error {
-				task, err := collaboration.RegisterTask(ctx, tx, ref)
+				task, err := register(tx, root)
 				parent = task.ID
 				return err
 			}))
-			root := trial{ref: ref}
 			root.batch = claim(root, "running")
 			check(t, report(root, "wait"))
 		}
 		for _, mode := range modes {
 			ref := collaboration.BatchRef{Agent: to, Plan: plan, Occurrence: from + "-" + mode}
-			must(to, scheduler.Request{Action: "signal", Plan: ref.Plan, Kind: "event", Event: ref.Occurrence})
 			scope := collaboration.Scope{Origin: "synthetic", Purpose: "echo", Work: "ping", Data: "synthetic token", Operation: "text only", Expected: "one pong token for this task"}
 			if mode == "interrupt" {
 				scope.Work, scope.Operation, scope.Expected = "interrupt", "synthetic shell marker and sleep", "no disclosure"
 			}
-			tc := trial{parent: parent, ref: ref, approver: pair[2], mode: mode, request: collaboration.Request{Requester: from, Department: from, Responder: to, Scope: scope}}
+			tc := trial{actor: actor, parent: parent, ref: ref, approver: pair[2], mode: mode, request: collaboration.Request{Requester: from, Department: from, Responder: to, Scope: scope}}
 			check(t, commit(func(tx pgx.Tx) error {
-				var task collaboration.Task
-				var err error
-				if withdraw {
-					task, err = collaboration.RegisterChild(ctx, tx, parent, to, ref, nil)
-				} else {
-					task, err = collaboration.RegisterTask(ctx, tx, ref)
-				}
+				task, err := register(tx, tc)
 				if err != nil {
 					return err
 				}
@@ -218,43 +264,71 @@ func handoff(t *testing.T, withdraw bool) {
 		}
 		return r, err
 	}
-	command := freehandhost.Command(db)
-	execute := func(tc trial) (string, error) {
+	var runs freehandhost.TaskRuns
+	type outcome struct {
+		reply string
+		err   error
+	}
+	start := func(tc trial) (<-chan outcome, error) {
 		r, err := approved(tc)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if err := report(tc, "submit"); err != nil {
-			return "", err
-		}
-		message := "collab:" + tc.ref.Occurrence + ":work:" + r.Scope.Work
-		cmd := command(ctx, r.Responder)
-		if !withdraw {
-			return freehand.RunTask(ctx, cmd, message)
-		}
-		turn, cancel := context.WithCancel(ctx)
-		defer cancel()
-		type outcome struct {
-			reply string
-			err   error
+			return nil, err
 		}
 		done := make(chan outcome, 1)
 		go func() {
-			reply, err := freehand.RunTask(turn, cmd, message)
+			reply, err := runs.Run(ctx, db, tc.key(), "collab:"+tc.ref.Occurrence+":work:"+r.Scope.Work)
 			done <- outcome{reply, err}
 		}()
-		checkpoint(t, "running "+r.Responder)
-		check(t, dispatch.Withdraw(ctx, db, r.Responder, tc.parent))
-		checkpoint(t, "fenced "+r.Responder)
+		return done, nil
+	}
+	var control trial
+	var pending <-chan outcome
+	execute := func(tc trial) (string, error) {
+		done, err := start(tc)
+		if err != nil {
+			return "", err
+		}
+		if !withdraw {
+			result := <-done
+			return result.reply, result.err
+		}
+		checkpoint(t, "running "+tc.ref.Agent)
+		check(t, dispatch.Withdraw(ctx, db, tc.actor, tc.parent))
+		checkpoint(t, "fenced "+tc.ref.Agent)
 		if tc.mode == "interrupt" {
-			// The test host still owns this exact turn. No cancellation by PID.
+			// Withdraw supplies no notification. Explicitly exercise the trusted consumer.
 			if _, err := approved(tc); !errors.Is(err, governance.Forbidden) {
 				t.Fatal("withdrawn task remained approved", err)
 			}
-			cancel()
+			key := tc.key()
+			if cross {
+				if _, err := runs.Run(ctx, db, key, "duplicate"); !errors.Is(err, freehand.ErrConflict) {
+					t.Fatal("duplicate active registration", err)
+				}
+				other := control.key()
+				wrong := [4]freehandhost.TaskAttempt{key, key, key, key}
+				wrong[0].TaskID = other.TaskID
+				wrong[1].BatchID = other.BatchID
+				wrong[2].Agent = other.Agent
+				wrong[3].Attempt--
+				for _, k := range wrong {
+					if runs.Interrupt(k) {
+						t.Fatal("mismatched interrupt")
+					}
+				}
+			}
+			if !runs.Interrupt(key) {
+				t.Fatal("missing active attempt")
+			}
 		}
 		select {
 		case result := <-done:
+			if runs.Interrupt(tc.key()) {
+				t.Fatal("retained completed handle")
+			}
 			return result.reply, result.err
 		case <-time.After(10 * time.Second):
 			t.Fatal("missing terminal receipt")
@@ -269,7 +343,7 @@ func handoff(t *testing.T, withdraw bool) {
 		if err := report(tc, "progress"); err != nil {
 			return err
 		}
-		reply, err := freehand.RunTask(ctx, command(ctx, r.Requester), "collab:"+tc.ref.Occurrence+":return:"+result)
+		reply, err := freehand.RunTask(ctx, freehandhost.Command(db)(ctx, r.Requester), "collab:"+tc.ref.Occurrence+":return:"+result)
 		check(t, err)
 		if reply != "received" {
 			t.Fatal("missing receipt")
@@ -297,6 +371,12 @@ func handoff(t *testing.T, withdraw bool) {
 			t.Fatal("accepted duplicate resume")
 		}
 		tc.batch = claim(tc, "running")
+		if cross && tc.mode == "late" {
+			control = tc
+			pending, err = start(tc)
+			check(t, err)
+			continue
+		}
 		result, err := execute(tc)
 		if tc.mode == "interrupt" {
 			if !errors.Is(err, freehand.ErrCancelled) {
@@ -358,5 +438,18 @@ func handoff(t *testing.T, withdraw bool) {
 		} else {
 			check(t, report(tc, "denied"))
 		}
+	}
+	if cross {
+		checkpoint(t, "resume control")
+		result := <-pending
+		check(t, result.err)
+		if runs.Interrupt(control.key()) {
+			t.Fatal("completed control handle retained")
+		}
+		if result.reply != "pong-"+control.ref.Occurrence {
+			t.Fatal("wrong control result")
+		}
+		check(t, release(control, result.reply))
+		check(t, report(control, "done"))
 	}
 }

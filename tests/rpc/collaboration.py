@@ -1,4 +1,4 @@
-"""Private #120 + #121 + #122 integration tree only. Four fresh 256 MiB quota volumes."""
+"""Private #72 + #122 integration tree only. Four fresh 256 MiB quota volumes."""
 
 import argparse
 import json
@@ -24,7 +24,7 @@ def calls_log(cid):
     return docker("exec", cid, "sh", "-ec", "if test -f collab.calls; then cat collab.calls; fi")
 
 
-def verify(stack, withdraw):
+def verify(stack, scenario):
     assert not docker("ps", "-aq")
     settings = dict(ZAGENT_SOCKET=os.environ["ZAGENT_SOCKET"], ZAGENT_RPC_GATEWAY="https://gateway.test/v1",
                     ZAGENT_FREEHAND_GATEWAY="https://gateway.test/v1")
@@ -36,7 +36,12 @@ def verify(stack, withdraw):
     src = Path(os.environ["OIT_SRC"]).resolve()
     subprocess.run(["go", "build", "-mod=readonly", "-o", root / "oit", "./cmd/oit"], cwd=src, check=True)
     subprocess.run(["go", "build", "-o", root / "first", "./cmd/zagent-first-install"], check=True)
-    subprocess.run(["go", "test", "-race", "-tags", "collaboration", "-c", "-o", root / "driver",
+    # #120's task gate and #72's signal alias exist only in this test build.
+    gate = root / "task.go"
+    gate.write_text(Path("tests/recovery/testdata/task.go").read_text() + "\nvar SignalInTest = signal\n")
+    overlay = root / "driver.json"
+    overlay.write_text(json.dumps({"Replace": {"internal/scheduler/task.go": str(gate)}}))
+    subprocess.run(["go", "test", "-race", "-tags", "collaboration", f"-overlay={overlay}", "-c", "-o", root / "driver",
                     "./tests/rpc"], check=True)
     for db, schema in (("postgres_grants", src / "internal/agentgrant/schema.sql"),
                        ("postgres_ledger", "tests/management/ledger.sql")):
@@ -72,8 +77,8 @@ def verify(stack, withdraw):
         assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) == "none"
     assert len(set(targets.values())) == 4
 
-    if withdraw:
-        verify_withdrawal(root, driver, targets)
+    if scenario:
+        verify_withdrawal(root, driver, targets, scenario)
         return
 
     def evidence(pending):
@@ -121,23 +126,30 @@ def verify(stack, withdraw):
     assert evidence(False) == links
 
 
-def verify_withdrawal(root, driver, targets):
+def verify_withdrawal(root, driver, targets, scenario):
+    cross = scenario == "Dispatch"
+
     def processes(agent):
         lines = docker("top", targets[agent], "-eo", "pid,comm").splitlines()
         return {tuple(line.split(maxsplit=1)) for line in lines[1:]}
 
-    baseline = {a: processes(a) for a in ("alice", "bob")}
-    with subprocess.Popen([root / "driver", "-test.run=^TestWithdraw$", "-test.timeout=90s"], env=driver,
+    def wait_marker(agent):
+        marker = "collab.calls" if agent == "buyer" else "running"
+        docker("exec", targets[agent], "sh", "-ec",
+               f"for i in $(seq 80); do test ! -s {marker} || exit 0; sleep .1; done; exit 1")
+
+    baseline = {a: processes(a) for a in (("alice",) if cross else ("alice", "bob"))}
+    with subprocess.Popen([root / "driver", f"-test.run=^Test{scenario}$", "-test.timeout=90s"], env=driver,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
-        for agent in ("bob", "buyer", "alice"):
+        for agent in (("alice",) if cross else ("bob", "buyer", "alice")):
             cid = targets[agent]
             for phase in ("running", "fenced"):
                 line = proc.stdout.readline().strip()
                 assert line == phase + " " + agent, line
                 if phase == "running":
-                    marker = "collab.calls" if agent == "buyer" else "running"
-                    docker("exec", cid, "sh", "-ec",
-                           f"for i in $(seq 80); do test ! -s {marker} || exit 0; sleep .1; done; exit 1")
+                    wait_marker(agent)
+                    if cross:
+                        wait_marker("buyer")
                     if agent != "buyer":
                         running = processes(agent) - baseline[agent]
                         assert {"python", FRAMEWORK[agent], "sleep"} <= {name for _, name in running}, running
@@ -150,27 +162,41 @@ def verify_withdrawal(root, driver, targets):
                         assert processes(agent) - baseline[agent] == running
                         print(agent, "still running after queue cancellation", sorted(running), flush=True)
                 print("continue", file=proc.stdin, flush=True)
+        if cross:
+            line = proc.stdout.readline().strip()
+            assert line == "resume control", line
+            assert sql(driver, "SELECT state FROM scheduler_batches WHERE agent='buyer'") == ["running"]
+            docker("exec", targets["buyer"], "touch", "release")
+            print("continue", file=proc.stdin, flush=True)
         out, _ = proc.communicate()
         assert proc.returncode == 0, out
-    for agent in ("alice", "bob"):
+    for agent in baseline:
         cid = targets[agent]
         live = processes(agent)
         assert live == baseline[agent], live
         docker("exec", cid, "sh", "-ec", "test -s running && test ! -e late")
     rows = sql(driver, """
-        SELECT t.agent,r.requester,b.attempt,b.operation_ref=r.id::text
+        SELECT t.agent,p.agent,r.requester,b.attempt,b.operation_ref=r.id::text
         FROM collaboration_requests r JOIN collaboration_tasks t ON t.id=r.task_id
         JOIN collaboration_tasks p ON p.id=t.parent_id
         JOIN scheduler_batches b ON b.collaboration_id=t.id AND b.id=t.batch_id
         JOIN scheduler_batches root ON root.collaboration_id=p.id AND root.id=p.batch_id
-        WHERE t.agent=p.agent AND t.owner=r.responder AND t.withdrawn_at IS NOT NULL
+        WHERE t.dispatched_by=p.agent AND t.owner=r.responder AND t.withdrawn_at IS NOT NULL
           AND p.withdrawn_at IS NOT NULL AND r.state='revoked' AND r.stopped_at IS NOT NULL
           AND b.state='cancelled' AND root.state='cancelled' AND b.expires IS NULL AND b.evidence=''
         ORDER BY t.agent
     """)
-    assert rows == ["alice|audit|2|t", "bob|alice|2|t", "buyer|bob|2|t"], rows
-    expected = {"alice": "audit-interrupt work interrupt", "bob": "alice-interrupt work interrupt",
-                "buyer": "bob-late work ping", "audit": ""}
+    if cross:
+        assert rows == ["alice|bob|bob|2|t"], rows
+        assert sql(driver, """SELECT b.state,b.attempt,b.evidence,r.state
+            FROM scheduler_batches b JOIN collaboration_requests r ON r.task_id=b.collaboration_id
+            WHERE b.agent='buyer'""") == ["done|2|received|approved"]
+        expected = {"alice": "bob-interrupt work interrupt", "bob": "bob-late return pong-bob-late",
+                    "buyer": "bob-late work ping", "audit": ""}
+    else:
+        assert rows == ["alice|alice|audit|2|t", "bob|bob|alice|2|t", "buyer|buyer|bob|2|t"], rows
+        expected = {"alice": "audit-interrupt work interrupt", "bob": "alice-interrupt work interrupt",
+                    "buyer": "bob-late work ping", "audit": ""}
     for agent, cid in targets.items():
         log = calls_log(cid)
         assert log == expected[agent], (agent, log)
@@ -179,6 +205,8 @@ def verify_withdrawal(root, driver, targets):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--withdraw", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--withdraw", dest="scenario", action="store_const", const="Withdraw")
+    group.add_argument("--dispatch", dest="scenario", action="store_const", const="Dispatch")
     with ExitStack() as stack:
-        verify(stack, parser.parse_args().withdraw)
+        verify(stack, parser.parse_args().scenario)
