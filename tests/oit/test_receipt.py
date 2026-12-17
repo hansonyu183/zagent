@@ -54,12 +54,6 @@ class ReceiptContract(unittest.TestCase):
         def response(op):
             return op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
 
-        # Mode B needs submission before approval. Registration alone
-        # supplies neither a request contract nor authority to send.
-        send = operation("post", "/{id}/send")
-        self.assertEqual(send["x-registration"], "fixed")
-        self.assertEqual(send["x-mapping"], "unmapped")
-
         by_number = response(operation("get", "/by-number/{number}"))
         posting = response(operation("get", "/{id}/posting"))
         self.assertEqual(by_number, "#/components/schemas/Receipt")
@@ -75,9 +69,12 @@ class ReceiptContract(unittest.TestCase):
         self.assertLessEqual({"receipt", "revision"}, set(result["required"]))
         self.assertEqual(result["properties"]["receipt"], receipt)
 
+        self.assertEqual(result["properties"]["revision"]["type"], "string")
         for method, suffix, fields, readback, actions in [
             ("post", "", {"number", "date", "sourceNumber", "sourceItemId", "quantity"}, by_number, "ABSTU"),
             ("put", "/{id}", {"baseline", "quantity"}, posting, "A"),
+            ("post", "/{id}/send", {"baseline"}, posting, "A"),
+            ("post", "/{id}/withdraw", {"baseline"}, posting, "A"),
             ("post", "/{id}/approve", {"baseline"}, posting, "ABSTUC"),
             ("post", "/{id}/unapprove", {"baseline"}, posting, "ABSTUD"),
         ]:
@@ -92,11 +89,49 @@ class ReceiptContract(unittest.TestCase):
                 self.assertIn("X-CSRF-Token", headers)
                 body = op["requestBody"]["content"]["application/json"]["schema"]
                 self.assertEqual(set(body["required"]), fields)
+                if "baseline" in fields:
+                    self.assertEqual(body["properties"]["baseline"]["pattern"], "^[0-9a-fA-F]{64}$")
+                    self.assertFalse(body["additionalProperties"])
                 self.assertEqual(response(op), readback)
                 permissions = op["x-online-permissions"]
                 self.assertEqual(permissions["requiredActions"], {"AA": "A", "AB": actions})
-                if method == "put":
+                if suffix in ("/{id}", "/{id}/send", "/{id}/withdraw"):
                     self.assertEqual(permissions["anyOfActions"], {"AB": "BU"})
+
+    def check_mode_b(self, initial, steps):
+        # Compare evidence, never calculate a server revision or send a request.
+        current = initial
+        self.assertRegex(current["revision"], r"^[0-9a-fA-F]{64}\Z")
+        seen = {current["revision"]}
+        for action, body, result, log in steps:
+            before, after, expected_log = {
+                "send": ("A", "F", "J"),
+                "withdraw": ("F", "A", "K"),
+            }[action]
+            self.assertEqual(current["receipt"]["state"], before)
+            self.assertEqual(body, {"baseline": current["revision"]})
+            self.assertEqual(result["receipt"], dict(current["receipt"], state=after))
+            self.assertEqual(log, expected_log)
+            self.assertRegex(result["revision"], r"^[0-9a-fA-F]{64}\Z")
+            self.assertNotIn(result["revision"], seen)
+            seen.add(result["revision"])
+            current = result
+
+    def test_mode_b_evidence(self):
+        # Synthetic observations only, including return to the same state.
+        def snapshot(state, digit):
+            return {"receipt": {"id": 22, "number": "AB-22", "state": state},
+                    "revision": digit * 64}
+
+        draft, sent, withdrawn, resent = (snapshot("A", "B"), snapshot("F", "c"),
+                                          snapshot("A", "D"), snapshot("F", "e"))
+        steps = [("send", {"baseline": draft["revision"]}, sent, "J"),
+                 ("withdraw", {"baseline": sent["revision"]}, withdrawn, "K")]
+        self.check_mode_b(draft, steps + [("send", {"baseline": withdrawn["revision"]}, resent, "J")])
+        with self.assertRaises(AssertionError):
+            self.check_mode_b(draft, steps + [("send", {"baseline": draft["revision"]}, resent, "J")])
+        with self.assertRaises(AssertionError):
+            self.check_mode_b(draft, [steps[0], ("withdraw", steps[1][1], draft, "K")])
 
 
 class Receipt(unittest.TestCase):
