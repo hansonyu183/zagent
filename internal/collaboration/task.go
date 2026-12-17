@@ -28,16 +28,30 @@ func RegisterTask(ctx context.Context, tx pgx.Tx, ref BatchRef) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	return CurrentTask(ctx, tx, ref)
+	return LockTask(ctx, tx, ref)
 }
 
-// CurrentTask locks the authoritative binding until transaction end. Compare
-// the UUID and owner too. This does not check leases or grant execution.
-func CurrentTask(ctx context.Context, tx pgx.Tx, ref BatchRef) (Task, error) {
+const currentTask = `SELECT id::text,owner,paused FROM collaboration_current_tasks
+ WHERE agent=$1 AND plan=$2 AND occurrence=$3`
+
+func taskFrom(row pgx.Row) (Task, error) {
 	var task Task
-	err := tx.QueryRow(ctx, `SELECT id::text,owner,paused FROM collaboration_current_tasks
- WHERE agent=$1 AND plan=$2 AND occurrence=$3 FOR SHARE`, ref.Agent, ref.Plan, ref.Occurrence).Scan(&task.ID, &task.Owner, &task.Paused)
-	return task, deniedIfMissing(err)
+	if err := row.Scan(&task.ID, &task.Owner, &task.Paused); err != nil {
+		return Task{}, deniedIfMissing(err)
+	}
+	return task, nil
+}
+
+// CurrentTask supports the recovery reader's read-only snapshot of a fenced
+// authority. This is not a live admission check.
+func CurrentTask(ctx context.Context, tx pgx.Tx, ref BatchRef) (Task, error) {
+	return taskFrom(tx.QueryRow(ctx, currentTask, ref.Agent, ref.Plan, ref.Occurrence))
+}
+
+// LockTask holds the binding through the caller's live admission transaction.
+// Compare UUID, owner and pause state before continuing scheduler checks.
+func LockTask(ctx context.Context, tx pgx.Tx, ref BatchRef) (Task, error) {
+	return taskFrom(tx.QueryRow(ctx, currentTask+" FOR SHARE", ref.Agent, ref.Plan, ref.Occurrence))
 }
 
 // PauseTask stops subsequent work without changing pending approvals.

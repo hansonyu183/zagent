@@ -13,6 +13,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -180,10 +181,7 @@ func TestCollaboration(t *testing.T) {
 	denied(decide(id, "bob", "approved"))
 	inspect(id, want.TaskID, "alice", true, want)
 	check(decide(id, "alice", "approved"))
-	denied(commit(func(tx pgx.Tx) error {
-		_, err := collaboration.Approved(ctx, tx, id, otherTask, "audit")
-		return err
-	}))
+	inspect(id, otherTask, "audit", false, none)
 	denied(commit(func(tx pgx.Tx) error { return collaboration.Revoke(ctx, tx, id, users["bob"]) }))
 	check(commit(func(tx pgx.Tx) error { return collaboration.Revoke(ctx, tx, id, users["alice"]) }))
 	inspect(id, want.TaskID, "audit", false, none)
@@ -205,6 +203,19 @@ func TestCollaboration(t *testing.T) {
 		_, e := collaboration.RegisterTask(ctx, tx, collaboration.BatchRef{Agent: "audit", Plan: "review", Occurrence: "first"})
 		return e
 	}))
+	check(commit(func(tx pgx.Tx) error {
+		task, e := collaboration.LockTask(ctx, tx, ref)
+		if e != nil {
+			return e
+		}
+		// Another connection cannot acquire a write lock until admission ends.
+		_, e = db.Exec(ctx, "SELECT id FROM collaboration_tasks WHERE id=$1 FOR UPDATE NOWAIT", task.ID)
+		var conflict *pgconn.PgError
+		if !errors.As(e, &conflict) || conflict.Code != "55P03" {
+			t.Fatalf("missing admission lock: %v", e)
+		}
+		return nil
+	}))
 	denied(commit(func(tx pgx.Tx) error { return collaboration.PauseTask(ctx, tx, want.TaskID, "alice") }))
 	check(commit(func(tx pgx.Tx) error { return collaboration.PauseTask(ctx, tx, want.TaskID, "bob") }))
 	db.Reset()
@@ -223,7 +234,14 @@ func TestCollaboration(t *testing.T) {
 	check(decide(id, "bob", "approved"))
 	inspect(id, want.TaskID, "bob", false, none)
 	inspect(second, next.TaskID, "bob", false, none)
-	check(commit(func(tx pgx.Tx) error {
+	check(pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		paused, e := collaboration.CurrentTask(ctx, tx, ref)
+		if e != nil {
+			return e
+		}
+		if paused.ID != want.TaskID || !paused.Paused {
+			t.Fatal("read-only check missed hold")
+		}
 		sibling, e := collaboration.CurrentTask(ctx, tx, secondRef)
 		if e != nil {
 			return e

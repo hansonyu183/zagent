@@ -8,7 +8,7 @@
 
 - [BatchRef](../internal/collaboration/task.go) 的 Agent、Plan、Occurrence 取自权威库中被请求方承接任务的原调度批次。按 (agent, plan) 关联 scheduler_plans，再按 occurrence 精确区分同计划各次任务。事件用原 event，时间计划直接取库中 occurrence，不能由时间字符串重算。task 仅为正文。batch_id 仅在原库内核对，attempt 另由 A 校验。
 - 首次登记由受信宿主在权威库事务中调用 `RegisterTask(ctx, tx, ref)`，从真实批次取得初始归属并生成 UUID。同一批次重复登记返回原记录，不重置暂停。宿主须在提交后保留原始三元组和 UUID。任务重试不另建审批，提交不明先按原记录对账。
-- A 在唤醒、领取和恢复前用 `CurrentTask(ctx, tx, ref)` 读取权威库。两个入口都返回 (Task, error)。只在无错误、ID 等于预先关联的 UUID、Owner 等于已鉴权领取方且 Paused 为 false 时继续其他核验。缺映射时不得在恢复库补登记。有 recovery_source 的库不能作为权威库。事务持共享锁至结束，跨库读取本身不保证与另一个库的放行原子提交。
+- A 在已隔离旧执行端、权威库静止的恢复核对中用 `CurrentTask(ctx, tx, ref)`，支持现有只读可重复读事务。在线唤醒、领取改用同库读写事务中的 `LockTask(ctx, tx, ref)`，共享锁持有至事务结束。三个入口都返回 (Task, error)。只在无错误、ID 等于预先关联的 UUID、Owner 等于已鉴权领取方且 Paused 为 false 时继续其他核验。缺映射时不得在恢复库补登记。有 recovery_source 的库不能作为权威库。跨库读取本身不保证与另一个库的放行原子提交。
 - `PauseTask(ctx, tx, id, owner)` 按当前归属设置任务暂停。Paused 独立于调度 waiting 和协作审批。暂停期间仍可处理待批，批准不会解除暂停，Approved 也不返回执行范围。A 仍负责租约、轮次、待批门禁、调度权限及已有结果核对。当前未接 A 的放行路径，单独调用调度器不会自动检查此表。
 - 按 [#20](https://github.com/hansonyu183/zagent/issues/20#issuecomment-7793575300)，未来转交生效时应在同一事务变更任务归属和所选待批的处理权，保留请求 ID、任务 ID 及待批状态。接收人确认和业务复核只用于后续恢复。本版未提供转交、接收确认或解除暂停入口。
 
