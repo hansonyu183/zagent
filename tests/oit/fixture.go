@@ -88,6 +88,27 @@ func must(t *testing.T, err error) {
 	}
 }
 
+// StartReference waits for the isolated tool socket and owns the server until test cleanup.
+func StartReference(t *testing.T, cmd *exec.Cmd, path string) {
+	t.Helper()
+	must(t, cmd.Start())
+	t.Cleanup(func() {
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			t.Error(err)
+		}
+		must(t, cmd.Wait())
+	})
+	for n := 0; ; n++ {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if n == 100 {
+			t.Fatal("reference service unavailable")
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+}
+
 func ToolStream[T any](t *testing.T, cmd *exec.Cmd) func(any) T {
 	t.Helper()
 	in, err := cmd.StdinPipe()

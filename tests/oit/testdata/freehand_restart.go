@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
 	"github.com/hansonyu183/zagent/internal/freehandhost"
@@ -22,6 +21,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/hansonyu183/zagent/internal/taskclient"
+	"github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -82,18 +82,7 @@ func TestFreehandRestart(t *testing.T) {
 		sources.calls = make(map[string][]string)
 		socket := dir + "/ab.sock"
 		t.Setenv(oit.ABReferenceSocket, socket)
-		server := command(ctx, "-ab-reference", sources.listen(t))
-		must(server.Start())
-		t.Cleanup(func() { server.Process.Signal(os.Interrupt); must(server.Wait()) })
-		for i := 0; ; i++ {
-			if _, err := os.Stat(socket); err == nil {
-				break
-			}
-			if i == 100 {
-				t.Fatal("reference service unavailable")
-			}
-			time.Sleep(30 * time.Millisecond)
-		}
+		oittest.StartReference(t, command(ctx, "-ab-reference", sources.listen(t)), socket)
 		client := taskclient.Client{Queue: q, Directory: directory, Runs: &freehandhost.TaskRuns{}, Returns: inbox, Tool: func(ctx context.Context, agent string) *exec.Cmd { return command(ctx, agent, "") }}
 		resume := func(b scheduler.Batch, c scheduler.TimeClaim) scheduler.Request {
 			ref := fmt.Sprintf("ab:%s:%d", c.TaskID, b.ID)

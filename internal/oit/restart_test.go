@@ -119,7 +119,7 @@ func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *o
 		State string
 		Tools []string
 		Rows  []oit.Receipt
-	}](t, command(ctx, "buyer", observer))
+	}](t, command(ctx, "buyer", ""))
 	tasks := scheduler.Queue{DB: db, RegisterTime: func(ctx context.Context, tx pgx.Tx, agent, plan, occurrence string) (string, error) {
 		task, err := collaboration.RegisterTask(ctx, tx, collaboration.BatchRef{Agent: agent, Plan: plan, Occurrence: occurrence})
 		return task.ID, err
