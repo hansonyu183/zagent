@@ -71,11 +71,9 @@ func TestPayableScope(t *testing.T) {
 	}
 	c = loginAs(t, "east", "watch")
 	must(t, s.Authorize(ctx, monitor.Binding, c.token, c.csrf))
-	g, err := s.grants.Issue(ctx, monitor.Binding, c.token, c.csrf)
+	_, token, err := s.access(ctx, Request{Agent: monitor.Agent}, monitor.Ledger, false)
 	must(t, err)
-	a, err := s.grants.Exchange(ctx, monitor.Binding, g)
-	must(t, err)
-	if !errors.Is(s.get(ctx, "east", a.Token, "ebm/ebm_rep.pay/C/open", &page), ErrDenied) {
+	if !errors.Is(s.get(ctx, "east", token, "ebm/ebm_rep.pay/C/open", &page), ErrDenied) {
 		t.Fatal("AB token used for payables")
 	}
 	tx, err := s.db.Begin(ctx)
@@ -90,6 +88,11 @@ func TestPayableScope(t *testing.T) {
 		if state != want {
 			t.Fatal("unexpected upstream state")
 		}
+	}
+	bad, err := NewToolService(ctx, s.db, server, make([]byte, 32), strings.Repeat("ab", 32))
+	must(t, err)
+	if !errors.Is(bad.RevokeDisabled(ctx, "east"), ErrOffline) {
+		t.Fatal("untrusted revocation accepted")
 	}
 	status("active")
 	must(t, s.RevokeDisabled(ctx, "east"))

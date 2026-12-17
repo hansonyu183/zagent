@@ -30,6 +30,6 @@ PrepareReminder 在查询前后检查双方启用状态及交接记录。原负�
 
 按[隔离环境要求](oit-identity.md)运行 `tests/oit/identity.sh`。定向可追加 `-run 'TestOrganization|TestDirectoryFields|TestPayableScope'`。macOS arm64、Go 1.26.6、PostgreSQL 18.4、oit-go d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20 干净构建。
 
-- TestDirectoryFields 真实管理员 API 对照验收 SQL 的员工和组织单元字段。TestPayableScope 使用两名非管理员及部分重叠的数据范围，跨页只保留一笔合成明细，独立登录 API 和 SQL 回读均为 37.25。两侧分别撤权、身份互换、绑定停用和 AB 离线令牌越界均拒绝。提交停用后、调用上游撤销前已拒绝本地查询，真实 status 回读从 active 变为 revoked。
-- TestOrganization 使用合成组织输入、预置绑定与独立 PostgreSQL 库，验证关系、异常、调岗、档案停用、单账套停用、模拟正式离职和撤销重试。五分钟过期由验收端调整快照时间验证。未计为真实组织同步、离职或定时任务验收。
+- TestDirectoryFields 真实管理员 API 对照验收 SQL 的员工和组织单元字段。TestPayableScope 使用两名非管理员及部分重叠的数据范围，跨页只保留一笔合成明细，独立登录 API 和 SQL 回读均为 37.25。两侧分别撤权、身份互换、绑定停用和 AB 离线令牌越界均拒绝。提交停用后立即拒绝本地查询。用不匹配的测试调用密钥撤销失败，真实 status 仍为 active，使用原密钥重试后回读 revoked。
+- TestOrganization 使用合成组织输入、预置绑定与独立 PostgreSQL 库，验证关系、异常、调岗、档案停用、单账套停用、模拟正式离职和连续两次撤销失败时保留待办。五分钟过期由验收端调整快照时间验证。未计为真实组织同步、离职或定时任务验收。
 - 未与 #47、#50 联验按批次离线监控、补跑、微信渠道授权或送达。#51 新旧派发集成未验。无真实数据源前不启动后台任务，不关闭 #48。
