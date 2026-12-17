@@ -49,6 +49,12 @@ def publish(tag):
         service["/api/v1/_session"]["get"]["operationId"] = read["operationId"]
     elif tag == "unmapped":
         read["x-mapping"] = "unmapped"
+    elif tag == "extra-tool":
+        docs["browser"]["paths"]["/api/v1/sup/v_ab/by-number/{number}"]["get"]["x-mapping"] = "tool"
+    elif tag == "lost-overlap":
+        del read["x-overlap"]
+    elif tag == "online-scope":
+        read.setdefault("x-online-permissions", {})["creatorFilter"] = "AA"
     elif tag == "wrong-action":
         index["tools"][0]["action"] = "write"
     elif tag == "response":

@@ -4,20 +4,28 @@
 
 ## 发布契约与按权目录
 
-[上游消费说明](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/contracts/README.md)及同提交的 [manifest](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/contracts/manifest.json)、[service OpenAPI](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/contracts/service.openapi.json)、[browser OpenAPI](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/contracts/browser.openapi.json) 是注册和权限映射来源。ZAgent 不再维护路由副本。
+[上游消费说明](https://github.com/hansonyu183/oit-go/blob/a3693f011fc3feaf6fbbdce72f756dbafdf294d8/contracts/README.md)及同提交的 [manifest](https://github.com/hansonyu183/oit-go/blob/a3693f011fc3feaf6fbbdce72f756dbafdf294d8/contracts/manifest.json)、[service OpenAPI](https://github.com/hansonyu183/oit-go/blob/a3693f011fc3feaf6fbbdce72f756dbafdf294d8/contracts/service.openapi.json)、[browser OpenAPI](https://github.com/hansonyu183/oit-go/blob/a3693f011fc3feaf6fbbdce72f756dbafdf294d8/contracts/browser.openapi.json) 是注册和权限映射来源。ZAgent 不再维护路由副本。
 
 宿主需安装 Git 和 Python 3，指定只由受信部署端控制的本地 Git 发布检出。HEAD 应对应目标服务构建提交，不能指向开发分支。发布端负责核对运行版本和账套装配，随服务切换此检出。上游没有在线版本接口，工具不轮询远端，不读未提交文件。检查命令无需数据库或令牌。
 
 ```sh
 export OIT_RELEASE_REPO=/path/to/trusted/oit-go-release
 go run ./cmd/oit-tools -contracts
+# 有 #235 历史时比较两版，省略基线 SHA 只输出当前清单
+python3 -I cmd/oit-tools/contracts.py --report 4181f3b963088252f5335a558aba689286772676
+python3 -I tests/oit/contract_report.py
 # 按身份验收环境准备专用 PGHOST 和干净的发布检出
 OIT_SRC="$OIT_RELEASE_REPO" tests/oit/identity.sh contracts
 ```
 
 目录和调用入口每次解析本地 HEAD。提交变化时，内嵌的[消费程序](../cmd/oit-tools/contracts.py)按同一 SHA 读取三份文件，核对格式、原始摘要、两侧版本和规范化内容版本、浏览器模型、原模板注册计数以及身份和工具的唯一操作、请求、响应及权限约束。通过后一次替换进程内契约，记录提交和版本。缺失、重复、变更不兼容或读取失败时返回 unavailable，不沿用旧许可。上游要求响应包含 nativeAmount，但允许其值为 null。现有读取器遇到空金额返回不可用，不补零。未缓存人员权限。登录及重登后首次按模块查目录时实时换取权限，续接同样重建。仅登录而没有离线授权不能取得工具。调用独立重验，不能拿上一次的清单当授权。
 
-#235 基线契约版本为 `7a189fea50a04e11468c9312800f5fc6ac1cb57cb91af1ba7be5e4b8eebdc92b`。原模板为服务 129、浏览器 135，39 对同方法同模板。固定 135、合成配置新增 125、授权登记新增 4。服务 AB 原模板拆分后共 131 个服务操作，和浏览器有 40 对同方法同路径。服务侧 129 个及浏览器全部 135 个操作标记 unmapped。仅 service.identity 核实本人，唯一业务工具为 sup.v_ab.by-number，要求 sup/v_ab 的 A 动作和 permissions.canReadAB。编号、过账查询、同路径浏览器操作、权限与脚本管理均关闭。
+发布报告与宿主共用校验。报告按表示、方法、路径列出 operations，保留原模板、装配条件、必需头和完整在线权限及其依据。templateOverlaps 按原模板统计，pathOverlaps 按展开路径与 x-overlap 双向核对。capabilities 依两侧同名操作和权限管理声明的 operation 配对，differentRules 列出不同的权限字段，忽略依据文件的位置差异。配对仅供核对，不代表两种请求、返回或权限可互换。diff 列增删键和 changed 旧行，新行查 operations。行摘要也覆盖请求和响应引用等变化。共享组件变动须对照整体 version。readmeChanged 单列说明变动，须人工核读。
+
+在 oit-go a3693f0（版本 aa9fe002）核得以下缺口。对比 #235 新增 99 行、移除 14 行、变化 33 行，含模板展开。#242 到 #246 只有契约说明变化，停用物资单据保留获权历史读取，办理仍要求启用。
+
+- 原模板服务 136、浏览器 178，重叠 40 对。展开后分别 152、199，重叠 37 对。85 项有在线描述。unmapped.onlineOnly 列 84 项仅在线描述，unmapped.registrationOnly 列 265 项仅注册。另有 service.identity 核实本人和唯一业务工具 sup.v_ab.by-number。该工具仍需平台和本人实时核权。
+- 权限管理服务 16 项、浏览器 26 项。5 对 GET 重叠，4 对 POST 模板展开后路径不同。16 对同能力的 checks、requires 均有差异。脚本管理服务 8 项、浏览器 12 项，路径不重叠，8 对读写权限描述相同，原生保存另需 If-Match。浏览器运行时源码读取单列，不能替代编辑。上述管理操作均未映射。另一对同能力为 AB 按号读取，浏览器多 sessionLedger 检查，只有原生服务侧有工具映射。
 
 contracts 套件使用独立回环端口 39435，核对 oit-go 构建提交和干净状态。真实双账套验证首次登录、收权后重登、停管理、短令牌实际过期后续接、单据回读和解绑。独立临时 Git 仓库模拟新版本、损坏及回退，验证同一进程重新加载和拒绝旧契约。合成版本只验证消费行为。
 
@@ -74,8 +82,8 @@ TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工
 
 ## 未通过项
 
-1. #235 仅交付部分契约。缺动态账套完整组合、服务装配、请求体子操作及全量人员权限投影。脚本源码、角色与成员管理、报表和写操作等仍缺可用的逐操作权限及离线范围。不得以登录资源、原始角色行、管理员标记或浏览器重叠路径补权。
-2. 当前实现只消费 identity-ab-v1，新增映射需核对适配器后才能开放。未验正式部署、通用工具并存、审批恢复和全量动态对象。合成客户端与 Freehand 为此前版本联验记录，本轮只做发布契约及主机侧验收。保留草稿，不关闭 #43。
+1. 发布清单标记 partial。缺动态账套完整组合、服务装配、请求体子操作及全量人员权限投影。脚本与权限管理已有在线描述，仍缺 Agent 映射和离线范围。报表、写操作同样不开放。不得以登录资源、原始角色行、管理员标记或浏览器重叠路径补权。
+2. 当前实现只消费 identity-ab-v1，新增映射需核对适配器后才能开放。未验正式部署、通用工具并存、审批恢复和全量动态对象。合成客户端与 Freehand 为此前版本联验记录，本轮仅核发布契约及宿主同步。保留草稿，不关闭 #43。
 
 ## 单张 AB 引用现权复核（#43、#40）
 
