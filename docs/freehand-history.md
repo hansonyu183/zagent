@@ -1,6 +1,6 @@
 # Freehand 会话增量读取与恢复验收草稿（#44）
 
-仅覆盖 Freehand 0.1.5 的单个合成沙箱、已结束的纯文本轮次。没有平台存储、后台同步或管理路由。[只读函数](../adapters/freehand/history.py)通过验收程序临时放入容器，未装入正式镜像。调用方须先核实当前身份、目标和读取权限，提供静止且可信的原生数据。会话 ID 和文件均不授予权限。
+仅覆盖 Freehand 0.1.5 的合成沙箱、已结束的纯文本轮次。没有平台存储、后台同步或管理路由。[只读函数](../adapters/freehand/history.py)通过验收程序临时放入容器，未装入正式镜像。调用方须先核实当前身份、目标和读取权限，提供静止且可信的原生数据。会话 ID 和文件均不授予权限。
 
 ## 持久来源与读取边界
 
@@ -33,6 +33,27 @@ docker image rm za44:native
 - **原生分叉与删除**。首轮后 `session.fork` 创建新 ID，未复制 task.md 和适配器 revision，读取器与运行入口均拒绝直接接续。用 `freehand sessions rm` 删除合成原会话后无法再读或续接，分叉仍能导出首轮标题，未包含后续改动。分叉与原会话共用工作目录，不能用作独立备份。
 - **独立记忆未验通过**。检查 CLI、原生斜杠命令及会话实现，未找到独立长期记忆的增改删入口。发送记住偏好后，新会话首个请求没有该偏好。原会话中发送修改、忘记后，下一轮请求仍包含三条指令。模拟回复不证明语义记忆或遗忘。没有将对话、分叉或管理指令当作独立记忆。
 
+## 同机双引擎恢复（#87、#88、#89）
+
+[恢复验收](../tests/freehand/restore.py)复用[工作区恢复](recovery.md)和上述只读函数。准备两个专用 Linux Docker 引擎，源端无容器，目标无容器、镜像及卷。使用两个不同的本地 Unix socket。宿主需有 Go 及已缓存依赖、PostgreSQL 工具和 restic。验收自建临时 PostgreSQL 集群，仅监听私有 Unix socket。管理服务使用动态回环端口。
+
+```sh
+export ZAGENT_SOCKET=/path/to/source/docker.sock ZA44_TARGET=/path/to/empty/docker.sock
+export GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)"
+docker -H "unix://$ZAGENT_SOCKET" build -t za44:restore adapters/freehand
+python3 -B -m tests.freehand.restore
+docker -H "unix://$ZAGENT_SOCKET" image rm za44:restore
+```
+
+2026-12-17，同一 Mac 上两个独立 Colima 虚拟机，Docker 29.5.2、Freehand 0.1.5、restic 0.20.0。真实框架、备份、恢复及工作区，推理和用量由容器内回环模拟。使用本地加密仓库，未测 S3、真实异机、独立故障域或生产恢复。
+
+- 源端合成用户 owner 的专属 Agent alice 完成两轮。验收将核准历史、Agent、原生会话 ID 和第二轮游标写入工作区 conversations/thread.json。该文件只是测试样本，不定义共享格式。通过 /recovery/manual 取得整机快照，核对恢复日志、新库来源、清单内源容器和镜像 ID。
+- 备份后源端完成第三轮和工作文件更新。向已有容器恢复返回 409，用归档时的游标只读到第三轮。停源容器及管理进程，使用 zagent-recovery 恢复至空目录和同一临时实例的新库。确认 owner 归属、停用和隔离状态，以源库复核当前身份并核对 checked_at。
+- 目标引擎载入快照内的测试镜像，调用 /recovery/restore 创建新容器。重复恢复和唤醒均返回 409。宿主从未启动的目标容器回读，两轮历史、来源标识、用量和游标与样本一致，工作仍为 pending，源端为 completed。归属核对依赖管理库及清单，工作区自述不能证明身份或防篡改。
+- 工作区归档不含 sessions、auth.json 或植入两处的合成凭证标记。归档内的派生 config.json 和 AGENTS.md 未写入目标工作区。测试镜像内仅有合成配置和验收脚本，未验证正式配置安装、配额卷或授权重发。
+
+**普通可写根的限制**。原基础镜像仅用 Docker --init 启动后，docker diff 已出现 C /usr、C /usr/sbin、A /usr/sbin/docker-init，停止后仍存在。A 的系统层检查只接受 /sbin 下的对应变化，手动备份实测返回 409。上述通过路径在验收派生镜像预置空挂载点 /usr/sbin/docker-init，保留原检查。基础镜像兼容性待 A 处理。
+
 ## 保持开放
 
-[工作区恢复](recovery.md)排除 sessions，#87 对派生设置的处理不恢复原生会话。本次只验证原容器重启与只读追读。去凭证归档、异地恢复、周期同步与索引、独立记忆、撤权后的副本治理、任务进度和实际费用仍待联验。任何归档位置、现权复核或跨线接口变更须先协调。
+sessions 目录按现行规则排除。已恢复可读历史，无法凭归档游标在空目标上按原 ID 续聊。原生会话迁移、人员访问权限、周期同步与索引、独立记忆、撤权后的副本治理、任务进度和实际费用仍待联验。任何归档位置、现权复核或跨线接口变更须先协调。

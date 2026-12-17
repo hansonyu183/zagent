@@ -11,6 +11,14 @@ MESSAGES = ["请记住偏好。\n示例颜色为蓝色。", "请改为绿色。"
 CANARY = "synthetic-canary"
 CAPTURE = ["python", "/tmp/capture.py", *RUN]
 
+SNAPSHOT = {
+    "enterprise": "synthetic-context",
+    "department": "",
+    "agent": "test",
+    "model": "probe",
+    "gateway": "http://127.0.0.1:8080/v1",
+}
+
 READ = """
 import json, runpy, sys
 read = runpy.run_path("/tmp/history.py")["read_delta"]
@@ -32,14 +40,7 @@ def delta(cid, sid, cursor=None, approved=MESSAGES):
 def sandbox(stack):
     cid = offline_sandbox(stack, "za44:native")
     upload(cid, "/tmp/history.py", Path("adapters/freehand/history.py").read_text())
-    snapshot = {
-        "enterprise": "synthetic-context",
-        "department": "",
-        "agent": "test",
-        "model": "probe",
-        "gateway": "http://127.0.0.1:8080/v1",
-    }
-    upload(cid, "/etc/zagent-freehand.json", json.dumps(snapshot))
+    upload(cid, "/etc/zagent-freehand.json", json.dumps(SNAPSHOT))
     return cid
 
 
