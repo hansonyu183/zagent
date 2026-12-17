@@ -72,6 +72,23 @@ req 沿用 plan 参数，Kind 留空，Resource 指定实际操作。缺登记�
 
 临时组合 #122 3c0ff5d，按上节在另一空库运行 TestTimeTask。核对无登记器、错 UUID 回滚、提交前不可见、默认退避后同 UUID 重领、拒绝旧轮及合成回执对账。仅验证调度交接，未接框架、oit-go 或转交接收方。
 
+## 已确认的干净等待点转交（#57 草稿）
+
+临时组合 [#125 c9fd64b](https://github.com/hansonyu183/zagent/tree/c9fd64b6f59970d4d19e091287b78af6d5fc224b)，沿用上面的 task.go 和 TaskSchema。服务与客户端宿主统一构建 `-tags collaboration,transfer`，使用同一权威库。仅限 D 已接收的调度权限等待点，排除固定业务目标。受信宿主核实接收人身份、独立审批及续办条件后调用，不提供沙箱动作。
+
+```go
+err := queue.ResumeTransfer(ctx, recipient, scheduler.Transfer{
+    Agent: ref.Agent, Plan: ref.Plan, Occurrence: ref.Occurrence,
+    TaskID: taskID, TransferID: transferID, BatchID: prior.ID, Attempt: prior.Attempt,
+}, collaboration.LockAcceptedTransfer)
+```
+
+锁定原批次并核对 UUID 后，由 D 的锁核对最新交接、接收、归属、原轮次及无进度、提交引用和结果证据的等待点。A 复核接收人活动主绑定和调度权限。任何错误回滚。未核清业务结果禁止调用。接收确认不替代批准。
+
+原 agent、plan、occurrence、批次 ID 及任务 UUID 不变。executor 记录执行人，execution_transfer 固定交接 ID。原等待点变为 queued，原轮不能再回复。按执行人的名额和现权领取，claim 成功才增加 attempt。唤醒、领取、等待回复和运行回报核对当前归属与交接。管理撤回仍可由受信宿主按原批次取消。提交结果未知时按上述绑定和状态回读，禁止补发信号。新执行的汇报路由、历史快照恢复、计划迁移及业务结果核实未接通。
+
+专用空 PostgreSQL 设置 PGHOST=127.0.0.1、PGPORT、PGUSER、PGPASSWORD、空闲回环端口 ZA52_PORT 和只读 OIT_SRC，执行 `tests/scheduler/transfer.sh`。临时组合上述版本和 oit-go 7c31386。实际管理登录、选择性转交与确认后，旧交接、撤权、旧端领取及取消、重复信号及放行均未生效。独立 SQL 核对 bob 的 review/first 原批次由 alice 第 2 轮完成，交接 ID 与最新记录相同。第二批已有回执，保持 waiting。合成任务仅验证调度。
+
 ## #29 自动验收
 
 仅在隔离 PostgreSQL 与空闲的专用 Docker 引擎运行。配置 PG 环境与 ZAGENT_SOCKET，确保 18838 空闲。ROOTFS 使用 [A1](sandbox.md) 的 Alpine minirootfs。数据库测试使用全新库。集成脚本自行建库、销毁测试库和容器。
