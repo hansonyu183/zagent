@@ -20,6 +20,11 @@
 	control := take(attach(root, "manager", "lead", "unmoved", true))
 	submit(control)
 	switch os.Getenv("ZA57_STOP") {
+	case "mismatch":
+		// Fault injection in this disposable database only. Keep executor and lease intact.
+		check(db.QueryRow(ctx, `UPDATE scheduler_batches SET execution_transfer=gen_random_uuid()
+ WHERE id=$1 AND execution_transfer=$2 AND executor=$3 AND attempt=$4 RETURNING 1`,
+			current.Batch, spec.ID, current.Agent, current.Attempt).Scan(nil))
 	case "withdrawal":
 		check(dispatch.Withdraw(ctx, db, top.Agent, original.Task))
 	case "policy":

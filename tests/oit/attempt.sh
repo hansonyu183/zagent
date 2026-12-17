@@ -18,7 +18,7 @@ src = src.replace("import (", 'import (\n "github.com/hansonyu183/zagent/interna
 driver.write_text(src + Path("tests/oit/testdata/attempt.go.inc").read_text())
 PY
 go vet -tags collaboration,transfer ./internal/management
-for stop in withdrawal binding policy; do
+for stop in withdrawal binding policy mismatch; do
   ZA57_STOP=$stop bash tests/management/run_report.sh dispatch | tee "$tmp/result"
   grep -q '^--- PASS: TestPersonnelDispatch ' "$tmp/result"
 done
