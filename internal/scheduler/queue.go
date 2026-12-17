@@ -50,7 +50,10 @@ func changed(tag pgconn.CommandTag, err error) error {
 	return err
 }
 
-func allowed(ctx context.Context, tx pgx.Tx, agent, resource string) error {
+const Permission = "operation:scheduler:call"
+
+// Allowed checks one permission against the live policy in this transaction.
+func Allowed(ctx context.Context, tx pgx.Tx, agent, resource string) error {
 	if resource == "" {
 		return nil
 	}
@@ -110,7 +113,7 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 			}
 		}
 		if !(host && q.Action == "cancel") {
-			if err := allowed(ctx, tx, agent, "operation:scheduler:call"); err != nil {
+			if err := Allowed(ctx, tx, agent, Permission); err != nil {
 				if q.Action == "tick" && errors.Is(err, governance.Forbidden) {
 					return nil
 				}
@@ -132,7 +135,7 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 			}
 			switch b.State {
 			case "queued", "verify", "running", "checking":
-				if err := allowed(ctx, tx, agent, resource); err != nil {
+				if err := Allowed(ctx, tx, agent, resource); err != nil {
 					if !errors.Is(err, governance.Forbidden) {
 						return err
 					}
@@ -186,7 +189,7 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, claim bool) (a
 			return nil, err
 		}
 		for _, resource := range resources {
-			err := allowed(ctx, tx, agent, resource)
+			err := Allowed(ctx, tx, agent, resource)
 			if !errors.Is(err, governance.Forbidden) {
 				return true, err
 			}
@@ -215,7 +218,7 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, claim bool) (a
 		return nil, err
 	}
 	for _, job := range jobs {
-		err := allowed(ctx, tx, agent, job.Resource)
+		err := Allowed(ctx, tx, agent, job.Resource)
 		if errors.Is(err, governance.Forbidden) {
 			continue
 		}
