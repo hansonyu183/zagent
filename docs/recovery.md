@@ -208,3 +208,13 @@ GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/r
 - 恢复库仅保留审批表结构，身份绑定为空且全部停用。对照当前库核实 alice、bob 和 buyer，用户重新登录绑定并启用，buyer 启用。audit 核对返回 Conflict，启用被隔离触发器拒绝。相同范围新申请可查看、仍待批，三个旧 ID 均不能查看或批准，原批准无法读取范围或再次撤销。
 
 仅验证内部协作接口和平台库恢复，未验证人员渠道、业务执行或实际任务转交。负责人变化只用于核对审批权。[#57](https://github.com/hansonyu183/zagent/issues/57) 仍需转交后原端无法再领取的独立证据，#52 保持开放。
+
+### 协作任务的调度和恢复门禁（#52 隔离组合）
+
+本节固定 [#122 的 7c2cafc](https://github.com/hansonyu183/zagent/tree/7c2cafc5118fc98b41baf72e9e564dc3877b44ce)，上节的旧审批回放继续使用 f47fd6e。只在临时树组合这次的 A 提交和 7c2cafc，用 `-tags collaboration` 构建。C/D 在新隔离库准备治理和 OIT 身份表后，依次执行 `scheduler.Schema`、`collaboration.Schema`、`scheduler.TaskSchema`。须在首次登记前完成。沿用 D 的 [RegisterTask](https://github.com/hansonyu183/zagent/blob/7c2cafc5118fc98b41baf72e9e564dc3877b44ce/docs/collaboration.md)，同一事务由触发器按原 agent、plan、occurrence 及本库批次号固定 UUID 到 scheduler_batches.collaboration_id。普通批次留空。未带标签的二进制拒绝带标记的批次。
+
+- tick 和 claim 的事务对已登记批次分别调用 LockTask，核对 UUID、归属和暂停。领取写入时核对预期轮次和 UUID。等待、租约、权限、操作确认和业务核实仍遵循原规则。
+- 历史恢复先隔离旧执行端并保持权威库静止。Reconcile 对照原批次、UUID 和轮次，在权威库只读事务用 CurrentTask 核对未完任务。缺失、错配、暂停或轮次倒退会阻止整份计划放行。恢复库不补登记。即使恢复计划通过核对，带 recovery_source 的库仍不能为已登记批次提供在线领取授权。跨库核对没有原子切换保证。
+- 专用回环 PostgreSQL 18.4，合成治理与调度记录。在组合树的两个独立空库分别设置 PGDATABASE，执行 `ZA52_TASK_TEST=1 go test -tags collaboration -race -count=1 -run '^TestTaskGate$' ./internal/recovery` 和 `ZAGENT_QUEUE_TEST=1 go test -tags collaboration -race -count=1 -run '^TestQueue$' ./internal/scheduler`。同计划第一批暂停，第二批可领。暂停中的活动批次、登记丢失及唤醒后 UUID 错配均无法继续唤醒或领取。恢复拒绝暂停及缺登记的计划。合法对照保留 waiting 和 queued，轮次分别从 1、0 推进至 2、1，旧轮次回复返回 409。恢复库登记数为零，调度不放行。普通队列回归通过。
+
+本项只验证调度决策和平台库恢复，未启动业务沙箱或执行审批。#57 转交生效、接收确认及恢复执行仍待独立联验。
