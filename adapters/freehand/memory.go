@@ -62,6 +62,11 @@ func (p preferences) edit(args []string) (string, bool, error) {
 // Run inside the fresh claim. Only mutations store snapshots. Native turns
 // pin their revision so resuming cannot silently restore forgotten context.
 func memory(ctx context.Context, tx pgx.Tx, s Scope, m Message, resume bool, pinned, priorTurn int64, text *string) (bool, error) {
+	fields := strings.Fields(m.Text)
+	command := fields[0] == "/记忆"
+	if command && (m.Entry != "chat" || m.Context.Document != nil || m.Context.Filters != nil || m.Context.Selection != nil) {
+		return false, ErrConflict
+	}
 	key := []any{s.Ledger, s.Operator, s.Agent}
 	var version int64
 	var p preferences
@@ -73,11 +78,7 @@ func memory(ctx context.Context, tx pgx.Tx, s Scope, m Message, resume bool, pin
 	} else if err != nil {
 		return false, err
 	}
-	fields := strings.Fields(m.Text)
-	if fields[0] == "/记忆" {
-		if m.Entry != "chat" || m.Context.Document != nil || m.Context.Filters != nil || m.Context.Selection != nil {
-			return false, ErrConflict
-		}
+	if command {
 		reply, changed, err := p.edit(fields[1:])
 		if err != nil {
 			return false, err

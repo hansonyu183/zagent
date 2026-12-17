@@ -176,13 +176,13 @@ func (b Inbox) scope(ctx context.Context, purpose, id, conversation string) (Sco
 // Only a verified terminal event stores native_session. Cancellation has
 // no reply. A claim without either receipt remains unknown after a crash.
 func outcome(terminal, done bool) error {
-	if !terminal {
-		return ErrUnknown
+	if done {
+		return nil
 	}
-	if !done {
+	if terminal {
 		return ErrCancelled
 	}
-	return nil
+	return ErrUnknown
 }
 
 // Cancel the delivery context to interrupt a running turn. Reconcile with
@@ -239,7 +239,7 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 		} else {
 			var matches bool
 			err = tx.QueryRow(ctx, `SELECT agent=$4 AND conversation=$5 AND fingerprint=$6,
- native_session IS NOT NULL OR reply IS NOT NULL, reply IS NOT NULL, history.numbers,history.payable
+ native_session IS NOT NULL, reply IS NOT NULL, history.numbers,history.payable
  FROM freehand_messages m `+sources+` WHERE ledger=$1 AND operator_id=$2 AND message_id=$3`, append(key, digest[:])...).Scan(&matches, &terminal, &done, &refs, &payable)
 			if err == nil && !matches {
 				return ErrConflict
