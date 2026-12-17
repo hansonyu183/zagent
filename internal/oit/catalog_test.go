@@ -1,0 +1,158 @@
+package oit
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Probe the real router with an empty body. The #39 ledgers have no browser
+// write services. A 503 after authentication is not a successful operation.
+func TestBrowserGuards(t *testing.T) {
+	if os.Getenv("ZA39_DATABASE") == "" {
+		t.Skip("run tests/oit/identity.sh")
+	}
+	login := loginAs(t, "east", "worker")
+	const model = "oit-application-model-27"
+	for _, step := range []struct {
+		name, ledger, version, csrf string
+		status                      int
+	}{
+		{"wrong model", "east", "stale", "", 409},
+		{"other ledger", "west", model, login.csrf, 401},
+		{"missing csrf", "east", model, "", 403},
+		{"wrong csrf", "east", model, "wrong", 403},
+		{"disabled operation", "east", model, login.csrf, 503},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, server+"/api/v1/sup/v_ab", nil)
+			must(t, err)
+			req.Header.Set("X-OIT-Model-Version", step.version)
+			req.Header.Set("X-OIT-Ledger", step.ledger)
+			req.Header.Set("Authorization", "Bearer "+login.token)
+			req.Header.Set("X-CSRF-Token", step.csrf)
+			res, err := http.DefaultClient.Do(req)
+			must(t, err)
+			defer res.Body.Close()
+			if res.StatusCode != step.status || res.Header.Get("X-OIT-Model-Version") != model {
+				t.Fatalf("unexpected response: %d", res.StatusCode)
+			}
+		})
+	}
+}
+
+// Use the same running client across shutdown, permission changes and expiry.
+func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string, string) {
+	t.Helper()
+	dir := os.Getenv("ZA39_BIN")
+	env := append(os.Environ(), "PGDATABASE="+os.Getenv("ZA39_DATABASE"), "OIT_URL="+server)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	address := listener.Addr().String()
+	_, port, err := net.SplitHostPort(address)
+	must(t, err)
+	listener.Close()
+	management := exec.Command(dir + "/zagent")
+	management.Env = append(env, "ZAGENT_PASSWORD="+hex.EncodeToString(randomKey(t)), "ZAGENT_PORT="+port)
+	must(t, management.Start())
+	stop := func() {
+		if management.ProcessState == nil {
+			must(t, management.Process.Kill())
+			management.Wait()
+		}
+	}
+	t.Cleanup(stop)
+	for n := 0; ; n++ {
+		res, err := http.Get("http://" + address + "/status")
+		if err == nil {
+			res.Body.Close()
+			if res.StatusCode != 401 {
+				t.Fatalf("management status %d", res.StatusCode)
+			}
+			break
+		}
+		if n == 100 {
+			t.Fatal("management unavailable")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_, err = db.Exec(context.Background(), `INSERT INTO gov_agents(id,department,enabled) VALUES('buyer','test',true);
+ INSERT INTO gov_templates VALUES('reader','{"tool:oit":"allow"}');
+ INSERT INTO gov_assignments VALUES('agent:buyer','reader')`)
+	must(t, err)
+	cmd := exec.Command(dir+"/oit-tools", "buyer")
+	cmd.Env = append(env, "OIT_AGENT_KEY="+callerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
+	in, err := cmd.StdinPipe()
+	must(t, err)
+	out, err := cmd.StdoutPipe()
+	must(t, err)
+	must(t, cmd.Start())
+	t.Cleanup(func() { in.Close(); must(t, cmd.Wait()) })
+	responses := json.NewDecoder(out)
+	probe := func(ledger, action, state string) {
+		t.Helper()
+		q := map[string]string{"module": "sup", "ledger": ledger, "action": action}
+		switch action {
+		case "call":
+			q["tool"] = "sup.v_ab.by-number"
+			q["number"] = "AB-1"
+		case "spoof":
+			q["action"] = "catalog"
+			q["agent"] = "other"
+		case "script":
+			q["action"] = "call"
+			q["tool"] = "script"
+			q["number"] = "AB-1"
+		}
+		must(t, json.NewEncoder(in).Encode(q))
+		var r struct {
+			State string
+			Tools []string
+			Rows  []Receipt
+		}
+		must(t, responses.Decode(&r))
+		if r.State != state {
+			t.Fatalf("%s %s: got %q, want %q", ledger, action, r.State, state)
+		}
+		if state != "ok" {
+			if len(r.Tools)+len(r.Rows) != 0 {
+				t.Fatal("unauthorized result")
+			}
+		} else if action == "catalog" {
+			if len(r.Tools) != 1 || r.Tools[0] != "sup.v_ab.by-number" {
+				t.Fatal("catalog mismatch")
+			}
+		} else {
+			if len(r.Rows) != 1 {
+				t.Fatal("unexpected row count")
+			}
+			verifyReceipt(t, r.Rows[0], ledger)
+		}
+	}
+	probe("east", "spoof", "invalid")
+	probe("east", "script", "invalid")
+	probe("east", "catalog", "ok")
+	probe("east", "call", "ok")
+	stop()
+	if conn, err := net.DialTimeout("tcp", address, time.Second); err == nil {
+		conn.Close()
+		t.Fatal("management still reachable")
+	}
+	return probe
+}
+
+func randomKey(t *testing.T) []byte {
+	p := make([]byte, 32)
+	_, err := rand.Read(p)
+	must(t, err)
+	return p
+}

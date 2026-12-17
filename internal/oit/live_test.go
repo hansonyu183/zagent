@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Only the isolated harness supplies the temporary binary and four databases.
@@ -76,10 +78,13 @@ func TestMain(m *testing.M) {
 
 func TestLiveGrant(t *testing.T) {
 	ctx := context.Background()
-	db := database(t, "")
-	key := make([]byte, 32)
-	_, err := rand.Read(key)
+	if os.Getenv("ZA39_DATABASE") == "" {
+		t.Skip("run tests/oit/identity.sh")
+	}
+	db, err := pgxpool.New(ctx, "dbname="+os.Getenv("ZA39_DATABASE"))
 	must(t, err)
+	t.Cleanup(db.Close)
+	key := randomKey(t)
 	restart := func() *Service {
 		s, err := NewToolService(ctx, db, server, key, callerKey)
 		must(t, err)
@@ -113,6 +118,7 @@ func TestLiveGrant(t *testing.T) {
 		return grant
 	}
 	eg, wg := enroll(east), enroll(west)
+	probe := startTools(t, db, key)
 	if _, err = s.grants.Exchange(ctx, east, wg); err == nil {
 		t.Fatal("cross-ledger credential accepted")
 	}
@@ -147,6 +153,8 @@ func TestLiveGrant(t *testing.T) {
 	modify("UPDATE isolated.mup_user SET pwd=(SELECT pwd FROM isolated.mup_user WHERE user_id='manager') WHERE user_id='worker'")
 	old = exchange(east, eg)
 	modify("UPDATE isolated.mup_role_priv SET actions=''")
+	probe("east", "catalog", "denied")
+	probe("east", "call", "denied")
 	if exchange(east, eg).CanReadAB {
 		t.Fatal("stale permissions")
 	}
@@ -157,6 +165,7 @@ func TestLiveGrant(t *testing.T) {
 		t.Fatal("scope not enforced")
 	}
 	modify("UPDATE isolated.mup_role_priv SET actions='A'")
+	probe("east", "catalog", "ok")
 	checkReceipts(t, s, request, "east", "west")
 	old = exchange(east, eg)
 	modify("UPDATE isolated.mup_user SET state='X' WHERE user_id='worker'")
@@ -169,6 +178,7 @@ func TestLiveGrant(t *testing.T) {
 	}
 	request.Ledgers = []string{"west"}
 	checkReceipts(t, s, request, "west")
+	probe("west", "call", "ok")
 	old = exchange(west, wg)
 	t.Log("Waiting for actual 60s token expiry")
 	time.Sleep(61 * time.Second)
@@ -177,7 +187,15 @@ func TestLiveGrant(t *testing.T) {
 	}
 	checkReceipts(t, s, request, "west")
 	old = exchange(west, wg)
+	probe("west", "catalog", "ok")
+	probe("west", "call", "ok")
+	for _, step := range [][2]string{{"confirm", "confirm"}, {"deny", "denied"}, {"allow", "ok"}} {
+		_, err = db.Exec(ctx, `UPDATE gov_templates SET rules=jsonb_build_object('tool:oit','allow','operation:oit:sup.v_ab.by-number',$1::text)`, step[0])
+		must(t, err)
+		probe("west", "call", step[1])
+	}
 	must(t, s.Stop(ctx, west, Unbound))
+	probe("west", "call", "unavailable")
 	reject(west, wg, old.Token)
 	registry := database(t, "_grants")
 	var revoked int

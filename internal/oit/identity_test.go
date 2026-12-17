@@ -98,14 +98,20 @@ func checkReceipts(t *testing.T, s *Service, r Request, ledgers ...string) {
 		t.Fatal("wrong count")
 	}
 	for i, l := range ledgers {
-		c := loginAs(t, l, "worker")
-		var receipt struct{ NativeAmount string }
-		c.call("sup/v_ab/by-number/AB-1", &bytes.Buffer{}, &receipt)
-		var stored string
-		must(t, database(t, "_"+l).QueryRow(ctx, "SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id=1").Scan(&stored))
-		if got[i].Source != (Identity{l, "worker"}) || got[i].Number != "AB-1" || got[i].NativeAmount != receipt.NativeAmount || receipt.NativeAmount != stored {
-			t.Fatal("source mismatch")
-		}
+		verifyReceipt(t, got[i], l)
+	}
+}
+
+func verifyReceipt(t *testing.T, got Receipt, l string) {
+	t.Helper()
+	ctx := context.Background()
+	c := loginAs(t, l, "worker")
+	var receipt struct{ NativeAmount string }
+	c.call("sup/v_ab/by-number/AB-1", &bytes.Buffer{}, &receipt)
+	var stored string
+	must(t, database(t, "_"+l).QueryRow(ctx, "SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id=1").Scan(&stored))
+	if got.Source != (Identity{l, "worker"}) || got.Number != "AB-1" || got.NativeAmount != receipt.NativeAmount || receipt.NativeAmount != stored {
+		t.Fatal("source mismatch")
 	}
 }
 
