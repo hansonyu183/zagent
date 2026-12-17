@@ -38,7 +38,7 @@ def sql(env, query):
     ).splitlines()
 
 
-def bind(stack, root, env, govern):
+def start_ledger(stack, root, env, url):
     source = Path(os.getenv("OIT_SRC", "../oit-go")).resolve()
     print("oit-go", subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip())
     subprocess.run(
@@ -65,7 +65,7 @@ def bind(stack, root, env, govern):
     config.write_text(
         json.dumps(
             {
-                "listen": "127.0.0.1:18737",
+                "listen": url.removeprefix("http://"),
                 "ledgers": [
                     {
                         "id": "trial",
@@ -81,12 +81,16 @@ def bind(stack, root, env, govern):
     for _ in range(100):
         assert proc.poll() is None
         try:
-            with urlopen(OIT + "/healthz", timeout=1):
+            with urlopen(url + "/healthz", timeout=1):
                 break
         except URLError:
             time.sleep(0.05)
     else:
         raise TimeoutError("oit-go unavailable")
+
+
+def bind(stack, root, env, govern):
+    start_ledger(stack, root, env, OIT)
     proofs = {}
     for agent, operator in zip(AGENTS, ("worker", "manager"), strict=True):
         req = Request(

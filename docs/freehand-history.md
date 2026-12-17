@@ -66,9 +66,9 @@ python3 -B -m tests.freehand.history_pg --periodic
 
 重启前后第二轮游标一致。补采后核对三轮正文、回复、用量和最终游标，与原生读取一致。仅验证专用单计划队列、预先许可的已结束轮次和批次间重启。未验证多计划路由、执行中断回执丢失、线上持续采集或平台会话授权。调度许可不授予会话读取权限。
 
-### 人员访问的身份前置（#37、#41、#44）
+### 主线身份前置核查（#37、#41、#44）
 
-按 [#29 引用的权限决策](https://github.com/hansonyu183/zagent/issues/14#issuecomment-7793061788)，本人查询限本人，系统管理员查看全部历史无需另行审批，其他 Agent 含上级不能凭关系直接读取或引用。这里仅核对现有身份入口，人员对同步记录的查询和引用仍未验收。
+按 [#29 引用的权限决策](https://github.com/hansonyu183/zagent/issues/14#issuecomment-7793061788)，本人查询限本人，系统管理员查看全部历史无需另行审批，其他 Agent 含上级不能凭关系直接读取或引用。以下为 #94 之前的主线核查，草稿联验见下一节。
 
 2026-12-17，main 63ae713、oit-go f537c7f、PostgreSQL 18.4。用 [management](../tests/freehand/quota.py) 在私有集群、动态回环端口启动实际平台服务，传入 [bind](../tests/freehand/linked.py) 使用的本机 OIT 地址。仅用合成账套 trial，不设置 OIT_ADMIN。复用 [TestConnect](../tests/management/binding_test.go) 核验首次本人绑定，SQL 确认用户 alice 和独立 Agent bot 均启用且绑定 active。分别 POST /sessions，持各自令牌调用以下两个管理入口。
 
@@ -82,7 +82,28 @@ python3 -B -m tests.freehand.history_pg --periodic
 
 [管理服务](../internal/management/service.go)内部保存会话，受保护的管理请求复核 OIT 身份后仍要求管理员权限。[已发布契约](../contracts/openapi.yaml)没有从管理令牌取得普通用户本人身份的入口。[Lookup](../internal/oit/registry.go)需要可信账套与操作员，返回结果还包含未激活的预留绑定。调用方填写的 Agent、操作员、审计摘要或管理请求状态码均不能作为本人证明。
 
-待 D 确认如何在受信宿主逐请求取得系统管理员判定或当前启用、已绑定的本人用户 Agent。C 侧取得可信身份后才能在检索和旧引用解析时限定访问范围。本轮未发布路由、传递上游凭证或修改共享权限。
+### 草稿 #94 同实例人员联验
+
+本轮固定 #89 的 d742002 和 [#94 的 5bf512e](https://github.com/hansonyu183/zagent/pull/94)。D 的身份入口仍在草稿中。在 #89 增量验收分支准备上文的专用引擎、za44:native 镜像和干净的相邻 oit-go 检出（或设置 OIT_SRC）。使用独立临时工作树检出 D 候选。Go 依赖须已缓存。
+
+```sh
+git fetch origin refs/pull/94/head
+tmp=$(mktemp -d)
+git worktree add --detach "$tmp/identity" 5bf512ee6fbab840d7da029ebf2a4473e57a43e2
+python3 -B -m tests.freehand.history_pg --person "$tmp/identity"
+git worktree remove "$tmp/identity"
+rmdir "$tmp"
+```
+
+[验收入口](../tests/freehand/person.py)只在 go test -race 编译时用 overlay 把[测试文件](../tests/freehand/testdata/history_person_test.go)接进管理包。登录和治理调用同一个真实管理 mux，每次检索、引用都在该服务实例上调用 s.person。失败立即返回。查询只接收本次 admin、agent 范围和待查目标、会话、轮次，凭证留在管理侧。未注册内容路由。
+
+2026-12-17，真实 Freehand 0.1.5、PostgreSQL 18.4、oit-go 03f20a6。两套隔离沙箱通过 read_delta 同步三轮。回环模拟推理及用量，合成账套 trial 的 worker 和 manager 分别绑定启用的用户 Agent alice 和 bob。以下比对完整轮次与同步底表。
+
+- 本人按共同词检索和按旧轮次引用均成功。本地系统管理员无需额外审批可查两人的记录。互换目标、完整会话 ID 和引用后，双方跨人请求均无内容，查询参数自报管理员也无效。
+- 单独撤回 alice 来源 A 的合成读取许可。两种入口均经 readable 视图核对目标会话的当前来源许可。本人及管理员均不再取得第一轮，第二轮仍可检索和引用。bob 的同名来源仍可引用。
+- 再通过治理入口停用 alice。本人原令牌检索和引用仍有来源许可的第二轮均被拒绝（403），管理员仍可引用该轮。SQL 独立核对两份绑定仍 active，仅 alice 停用，底表三轮，来源视图两轮。
+
+本轮未验证真实 OIT 上下级关系。manager 只是另一名操作员。未接真实资料来源授权、混合来源或已发出的副本。人员范围和来源许可均逐请求检查，未验证并发撤权与披露之间的原子性。
 
 ### 已同步副本撤权
 
@@ -115,4 +136,4 @@ docker -H "unix://$ZAGENT_SOCKET" image rm za44:restore
 
 ## 保持开放
 
-sessions 目录按现行规则排除。已恢复可读历史，无法凭归档游标在空目标上按原 ID 续聊。原生会话迁移、人员访问权限、线上周期同步与组合检索、独立记忆、撤权后的副本治理、任务进度和实际费用仍待联验。任何归档位置、现权复核或跨线接口变更须先协调。
+sessions 目录按现行规则排除。已恢复可读历史，无法凭归档游标在空目标上按原 ID 续聊。原生会话迁移、主线人员访问集成、线上周期同步与组合检索、独立记忆、撤权后的副本治理、任务进度和实际费用仍待联验。任何归档位置、现权复核或跨线接口变更须先协调。

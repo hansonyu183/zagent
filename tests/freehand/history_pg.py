@@ -34,28 +34,26 @@ FROM jsonb_array_elements(:'rows'::jsonb) item;
 """
 
 
-def verify_revocation(sql, ask, sync, search, alice):
-    sid = ask("alice", APPROVED[0])
-    assert ask("alice", APPROVED[1], sid) == sid
+def sources(sql, sid):
     # Trusted fixture provenance, independent of the stored text and any reference supplied.
     sql(
         """
-        CREATE TABLE permits (agent text, source text, PRIMARY KEY (agent, source));
-        INSERT INTO permits VALUES ('alice','A'), ('alice','B');
+        CREATE TABLE permits (agent text, sid text, source text, PRIMARY KEY (agent, sid, source));
+        INSERT INTO permits VALUES ('alice',:'sid','A'), ('alice',:'sid','B');
         CREATE VIEW readable AS
         SELECT t.* FROM turns t
         JOIN (VALUES (1,'A'), (2,'B'), (3,'B')) AS origin(n,source) ON t.n=origin.n
-        JOIN permits p ON p.agent=t.agent AND p.source=origin.source
-        WHERE t.agent='alice' AND t.sid=:'sid';
+        JOIN permits p ON (p.agent,p.sid,p.source)=(t.agent,t.sid,origin.source);
     """,
         sid=sid,
     )
 
+
+def verify_revocation(sql, ask, sync, search, alice, sid):
     def cite(n):
         raw = sql("SELECT body FROM readable WHERE n=:'n';", n=n)
         return json.loads(raw) if raw else None
 
-    assert sync("alice", sid) == 2
     before = search("alice", sid, "sample")
     assert [row["user"] for row in before] == APPROVED[:2]
     assert search("alice", sid, "blue") == before[:1]
@@ -146,10 +144,21 @@ def verify(stack, root, args):
         )
         return json.loads(raw) if raw else []
 
-    if args.revoke:
-        return verify_revocation(sql, ask, sync, search, alice)
-    boxes["bob"] = history.sandbox(stack)
     sid = ask("alice", APPROVED[0])
+    if args.revoke or args.person:
+        assert ask("alice", APPROVED[1], sid) == sid
+        assert sync("alice", sid) == 2
+        sources(sql, sid)
+    if args.revoke:
+        return verify_revocation(sql, ask, sync, search, alice, sid)
+    boxes["bob"] = history.sandbox(stack)
+    if args.person:
+        from tests.freehand.person import verify_access
+
+        bob = ask("bob", APPROVED[2])
+        assert sync("bob", bob) == 1
+        sql("INSERT INTO permits VALUES ('bob',:'sid','A');", sid=bob)
+        return verify_access(stack, root, args.person, sql)
     upload(alice, "/workspace/.freehand/auth.json", json.dumps({"token": history.CANARY}))
     other = ask("alice", APPROVED[1])
     bob = ask("bob", APPROVED[2])
@@ -197,6 +206,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--revoke", action="store_true")
     mode.add_argument("--periodic", action="store_true")
+    mode.add_argument("--person", type=Path, help="clean detached #94 worktree")
     args = parser.parse_args()
     with ExitStack() as stack:
         verify(stack, Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve(), args)
