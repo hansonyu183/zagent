@@ -79,6 +79,9 @@ func release(tool, version string) (string, string, error) {
 
 func next(c Command, i Install) (Install, error) {
 	if c.Action == "deploy" {
+		if c.Tool == DXExcel && c.Mode != "sandbox" {
+			return i, invalid
+		}
 		if c.Version == "" {
 			return i, invalid
 		}

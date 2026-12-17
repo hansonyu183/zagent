@@ -1,6 +1,6 @@
 # #45 业务 2 的本地 Excel 独立验收
 
-[工单](https://github.com/hansonyu183/zagent/issues/45)复用 #43 已合入主线的在线工具和 [合成数据](online_dx.sql)。真实 Freehand 返回两组未结汇总和明细，验收宿主调用本地 Excel 写入器。无新增文件工具、离线授权或云文档操作。
+[工单](https://github.com/hansonyu183/zagent/issues/45)复用 #43 已合入主线的在线工具和 [合成数据](online_dx.sql)。Freehand 经本人在线会话调用 [dx-excel 版本 1](../../internal/toolkit/packages/dx-excel/1)，在自身断网沙箱生成工作簿。验收宿主只回读。
 
 ## 已核实的样本边界
 
@@ -17,11 +17,34 @@
 
 接口未提供币种，不做折算。此处不定义全部应付的期间、分组、币种或汇率，不用 ds_012 替代。来源止于账套、接口、截止条件、供应商及账单 ID，未验原单联查。
 
-## 运行
+## 文件工具
 
-准备 [#43 的专用 Docker 引擎与镜像](../../docs/oit-tools.md)，设置 ZA43_SOCKET 和 OIT_SRC。使用非 root 账号、PostgreSQL、Go 和装有 openpyxl 3.1.5、XlsxWriter 3.2.9 的 Python 3.10+。执行 `tests/oit/payables_xlsx.sh`。
+沿用 [工具库](../../docs/tools.md) 的登记、部署和授权机制。仅适用于已有在线 DX 两项读取许可、沙箱工具授权、独占密钥和指定文件创建权的本人。工具运行在已核验归属的原容器，依赖 Python 3 与 XlsxWriter 3.2.9。受信宿主按 [在线登录](../../docs/oit-tools.md) 运行 `oit-tools -freehand-online`，另提供同一 ZAGENT_TOOL_DIRECTORY。沙箱内不配置目录或凭证。
 
-2026-12-17 使用 oit-go 7c31386、Go 1.26.6、PostgreSQL 18.4、回环 39498。脚本创建独立临时集群，仅监听私有 Unix socket。断网 Freehand 0.1.5 在合成 finance 绑定下用回环脚本模型发起查询。以不同分页大小独立请求浏览器 API 核组数、账单和余额，另核原生明细。Excel 仅接收 Freehand 的结果。结束时沿用 DX 夹具在一次性库撤销测试读权验证拒绝，回收容器、集群和工作簿。
+```json
+{"action":"catalog","module":"excel","ledger":"east"}
+{"action":"call","module":"excel","ledger":"east","tool":"dx-excel","arguments":{"target":"finance.xlsx","through":"20261216"}}
+```
 
-- XlsxWriter 在指定路径 outputs/finance.xlsx 独占新建文件，按截止条件分表。openpyxl 回读两表的来源、分组、样本合计和逐笔金额。SQL 独立按部门和截止条件重算未结，再对照每组和每笔。
-- 省略 `--summary` 时追加原拒写用例。第二次请求仅指定 outputs/read-only/sample.xlsx。新建的目录无写位，系统必须在打开目标时拒绝。检查整个输出目录无新增文件且此前工作簿 SHA-256 不变。此项只验证本地文件系统拒写，不代替平台或云文档授权验收。
+- 只接受文件名 finance.xlsx 和有效截止日。固定在 /workspace/finance.xlsx 独占新建，禁止覆盖、链接跟随或改存。使用内存组装工作簿。仅回送文件名和 SHA-256。失败或响应未知先检查原目标，不自动重投。
+- 两张表分别读取当前与指定截止日的在线 DX 汇总和明细。宿主从绑定身份取数，按页核权，不接受模型自报数据。只走读接口，不调用 OIT 导出或 ds_012。打包后的 gzip 正文受现有 8192 字节输入限制，超限不写。各请求有独立快照，未提供跨请求一致性保证。
+- 受信入口同时要求工具库的启用与授权、tool:dx-excel 和 operation:dx-excel:call 允许、document:workspace:finance.xlsx:create 允许。需确认时不写。策略只约束该工具，不改变沙箱用户本身已有的文件系统访问能力。
+
+## 隔离运行
+
+使用专用引擎，设置 ZA43_SOCKET 和干净的 OIT_SRC。对 [Freehand 镜像](../../docs/oit-tools.md) 在构建期加入 XlsxWriter，运行用户仍为 agent。宿主使用非 root 账号、PostgreSQL、Go 和装有 openpyxl 3.1.5 的 Python 3.10+。
+
+```sh
+docker -H "unix://$ZA43_SOCKET" build -t za45:base adapters/freehand
+docker -H "unix://$ZA43_SOCKET" build -t za43:freehand - <<'EOF'
+FROM za45:base
+USER root
+RUN python -m pip install --no-cache-dir XlsxWriter==3.2.9
+USER agent
+EOF
+tests/oit/payables_xlsx.sh
+```
+
+2026-12-17 使用 oit-go 7c31386、Go 1.26.6、PostgreSQL 18.4、回环 39498、Freehand 0.1.5 与回环脚本模型。实测镜像在构建期离线装入相同版本的 Python 包。脚本创建临时集群，使用一次性合成身份，经管理 API 注册、部署、授权，不接既有账号或账套。
+
+独立比较浏览器 API 和原生明细，从容器回读原文件并核摘要，openpyxl 与 SQL 核对两表的来源、分组、合计和逐笔金额。省略 `--summary` 时另验越界路径拒绝。验收端移开已核实的样本文件，使原目标空闲，再移除合成用户的文件创建权。目录与调用均拒绝，核对调用历史、工作区及 /tmp 无转存工作簿，原样本哈希不变。未接云文档。
