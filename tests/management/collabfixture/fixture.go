@@ -61,7 +61,7 @@ func New(t *testing.T, ctx context.Context, db *pgxpool.Pool) Fixture {
 		t.Helper()
 		raw, e := json.Marshal(q)
 		check(e)
-		r := queue.Handle(ctx, agent, q.Action == "signal", raw)
+		r := queue.Handle(ctx, agent, q.Action == "signal" || q.Action == "resume", raw)
 		if r.Code != 200 {
 			t.Fatalf("%s: %d", q.Action, r.Code)
 		}

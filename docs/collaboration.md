@@ -22,9 +22,13 @@
 
 按下方环境设置执行 `tests/management/collaboration.sh transfer`，回环端口 39557。四个独立库用实际管理登录、管理员保护及审计事务，进程内发起请求。仅文件的空任务清单、单任务、全部任务分别迁移 0、1、2 条待批。丢回执后重连按原 ID 复查。另用 `ZA57_MODE=withdraw tests/management/collaboration.sh` 单测两项子任务转交。一项批准并接收，一项仍待批。原派发方撤回父任务，登记提交即排除两项任务，即使队列尚未取消也拒绝接收确认、旧新审批人决定及先前批准的回送。原清单重放只读历史，不能恢复当前任务。独立 psql 回读有效暂停以 collaboration_current_tasks 为准。未复制文件、记忆，未执行原用户归档、正式人员渠道、业务核验、调度放行或历史快照恢复。
 
+### 只验带签名的转交
+
+按下方隔离环境设置，指定包含 oit-go #263 固定提交 225a0a4 的 OIT_SRC，单独执行 `tests/management/collaboration.sh signed-transfer`，使用回环端口 39557。批次在原 Agent 第二轮领取后登记协作，只保留合成租约，不启动框架。签发夹具先后用 manager、worker 两个独立会话和同一临时签发密钥。原证明在转交前核验成功后回滚，保持待批。管理员转交后，原请求与任务 ID 保留，展示只变更被请求方。原证明对旧、新展示均须拒绝。接收人重读并签发新证明后才批准，交接仍暂停。原派发方撤回，通知须匹配原任务 UUID、批次、原执行方和第二轮 attempt。实际中断、真实员工渠道和生产信任配置不在本次验证内。
+
 ## 受信宿主调用
 
-[internal/collaboration](../internal/collaboration/request.go) 各入口的前两个参数为 ctx 和调用者持有的 pgx.Tx。下列身份由宿主逐次核实。不得从模型、沙箱或请求正文读取调用者身份。员工决定还须有绑定本次请求 ID 和动作的明确意图证明，本包只校验当前绑定和处理资格，不签发或验证渠道证明。
+[internal/collaboration](../internal/collaboration/request.go) 各入口的前两个参数为 ctx 和调用者持有的 pgx.Tx。下列身份由宿主逐次核实。不得从模型、沙箱或请求正文读取调用者身份。员工决定还须有绑定本次请求 ID 和动作的明确意图证明，本包核验协作证明、当前绑定和处理资格，不签发证明。
 
 1. 用 `Ask(ctx, tx, requester, responder, task.ID, scope)` 取得新 ID，与登记一起提交。collaboration_requests.task_id 外键指向 collaboration_tasks.id，responder 必须和当前任务归属一致。Request.TaskID 随审批摘要返回。范围描述目的、工作、数据类别、操作和预计结果，直接接收方固定为请求 Agent。只保存脱敏描述，禁止写入凭证、原单、记忆或实际结果。再求助另建请求。提交未知时先对账，不盲目重建。
 2. `Review(ctx, tx, id, user)` 仅让当前审批人查看待批摘要。user 是已核验的 oit.Identity。用户 Agent 由本人处理，独立 Agent 由当前负责人处理。当前负责人取自治理记录，不推断上下级。待批无超时，负责人变更不改 ID。审批摘要必须显示请求方身份、请求时部门及完整范围。Department 为空时明确显示“部门未登记”，不得推断为直属公司或补造人员关系。展示后结束事务，不跨人员等待持锁。
@@ -32,11 +36,25 @@
 4. C 每步及回送前用 `Approved(ctx, tx, id, task.ID, responder)` 核对原任务、被请求方和现行状态。仅返回固定范围，重复读取不代表领取任务。失败或结果未知时停止。实际执行仍须独立核对来源现权、工具策略、#46 操作确认和返回内容。协作批准不授予读取记忆或 OIT 的权限。
 5. A 可在隔离库保存待批时点，随后改变负责人、决定或撤销，按原 ID 对照当前权威库的 Review、Decide 和 Approved。独立 SQL 核对 collaboration_requests 的 state、decided_by、decided_at、stopped_at。恢复旧副本本身不能证明当前授权。审批表引用治理身份，正式接入前须与 A 协调历史留存与删除检查。
 
+## 员工明确意图（仅受信宿主准备）
+
+1. 宿主核实渠道资格与在线身份，批准或拒绝前用 Review 读取待批展示。撤销前用 `ReviewRevocation(ctx, tx, id, user)` 重新读取权威完整 Request。仅限仍关联当前任务的已批准请求，复用 Revoke 的原批准人、启用状态和有效本人绑定检查。接任负责人不能据此查看前任批准的展示。仅返回原展示，不能读取执行结果。展示后结束事务，不跨员工等待持锁。
+2. 宿主独立固定本人、原请求 ID、展示原值和明确动作组成 expected。按 [oit-go #263 固定候选](https://github.com/hansonyu183/oit-go/blob/225a0a465a8a6fc81c84e1dda63d3ac1e238560a/tests/collabintent/README.md) 另取当次证明。使用受信配置中的专用 Ed25519 公钥在新事务调用 [ApplySignedIntent(ctx, tx, expected, key, proof)](../internal/collaboration/proof.go)。禁止使用请求携带的公钥、身份、摘要或核验结果，禁止复用 #67 操作确认用途和密钥。协作批准不替代业务确认。
+3. 验签后以签出的身份、原请求 ID、动作和摘要匹配的展示交给 [ApplyIntent](../internal/collaboration/intent.go)。在任务共享锁下与数据库重新比较，转交沿用原 ID 时旧展示不能授权新范围。Decide 和 Revoke 仅为内部事务原语。撤销须新证明。响应未知先按原 ID 对账，过期重新操作。
+
+按下方隔离库设置执行 `tests/management/collaboration.sh intent`。OIT_SRC 须包含上述固定提交。脚本从 git archive 读取源码和固定向量，另用测试 overlay 在监听前通过私有管道调用原 signCollaboration。合成员工在线登录、CSRF、当次口令复核和临时密钥仅在签发进程内。核对批准、拒绝、换负责人后原批准人重新展示和撤销、重放和范围变化。默认协作回归保留独立的核验结果替身。正式员工渠道、生产信任配置与可信展示界面未验，未开放路由。
+
 ## 父任务撤回
 
 在权威库的默认读已提交事务中，新子批次用 `collaboration.RegisterChild(ctx, tx, parentID, actor, ref, checkDispatch)` 登记。宿主从认证上下文取父任务当前归属方 actor，本地拆分无需人员关系。跨 Agent 新派发必须提供受信目录的 CheckDispatch，缺失即拒绝。先在同一事务固定父 UUID、派发方和子批次，再向执行端放行。原登记不能改挂。审批按实际执行任务 UUID 建立。
 
 受信宿主以原派发方（根任务为原 Agent）调用 `dispatch.Withdraw(ctx, db, actor, id)`。按父到子顺序锁定任务树，穿过已完成的中间节点，只对仍在途的任务登记撤回，同事务取消待批、撤销有效批准。此后 LockTask、Approved 和新子任务登记均不能放行。提交后逐批调用 Queue.Handle 的 cancel，失败或中断由宿主用同一身份和 UUID 重试，直至确认队列已停止。两步之间的执行准入依赖 A 侧 LockTask，回送依赖 C 侧 Approved。不会强杀进程或撤销已提交的业务操作。
+
+### 通知持有执行句柄的宿主
+
+保留原 Withdraw。需要本地通知的受信宿主改调 `dispatch.WithdrawAndNotify(ctx, db, actor, id, notify)`。撤回事务在原批次锁内记录 running 或 checking 的原轮次。只有明确提交成功才继续，先照常尝试队列取消，再同步调用 `notify(dispatch.Execution)`。取消出错仍通知已核准的在途轮次，调用方仍须处理原错误。回调应快速返回。排队、等待、已完成和其他任务不发执行中断通知。
+
+C 按 Task（任务 UUID）、Batch（本库批次 ID）、Agent（原调度执行方）和 Attempt（该次领取轮次）完整匹配本地句柄，复核撤回后只中断该轮。不得仅凭 Agent、批次号或当前归属终止进程。提交结果未知不发通知。取消阻塞会延迟通知，重试可能重复，进程退出或句柄缺失可能漏达。未提供跨进程投递、持久补发或中断回执，实际终态由执行宿主对账。
 
 ## 定向验收
 
@@ -44,4 +62,4 @@
 
 经 Queue.Handle 执行 plan、signal、claim、wait，未执行实际业务。四种组合分别只接受一次并发批准。相同正文、同一计划的两个批次分别登记，跨批次使用批准失败。重连后重复登记保留原 ID 和暂停，另一批次不受影响。另核对取消、拒绝、负责人变化、错任务、撤销与解绑，最后由 psql 独立回读。该审批测试未验证正式渠道、真实人员意图、快照恢复、跨框架执行或业务披露。
 
-同一夹具通过本地拆分建立三层任务树。核对非派发方拒绝、等待及执行中的子任务和排队孙任务取消、批准失效、断开重连后重复撤回及迟到响应拒绝。已完成批次保留合成提交号和回执。未接跨 Agent 人员目录或真实执行器。
+同一夹具通过本地拆分建立三层任务树。核对非派发方拒绝、等待及执行中的子任务和排队孙任务取消、批准失效、断开重连后重复撤回及迟到响应拒绝。已完成批次保留合成提交号和回执。用延迟触发器在提交时强制回滚，验证未发通知。成功时仅收到恢复后第二轮的四项标识，同 Agent 另一任务仍正常完成。未接跨 Agent 人员目录或真实执行器。

@@ -56,6 +56,8 @@ func deniedIfMissing(err error) error {
 const employee = ` JOIN oit_bindings b ON b.ledger=$2 AND b.operator=$3 AND b.state='active'
  JOIN oit_agents o ON o.agent=b.agent AND o.kind='user' `
 
+const requestColumns = `SELECT r.task_id::text,r.requester,r.department,r.responder,r.scope`
+
 const linked = ` FROM collaboration_requests r
  JOIN collaboration_current_tasks t ON t.id=r.task_id AND t.owner=r.responder
  AND t.transfer_id IS NOT DISTINCT FROM r.transfer_id
@@ -74,7 +76,7 @@ func read(row pgx.Row) (Request, error) {
 
 // Review is for the current approver only. Reassignment never changes the request.
 func Review(ctx context.Context, tx pgx.Tx, id string, user oit.Identity) (Request, error) {
-	return read(tx.QueryRow(ctx, `SELECT r.task_id::text,r.requester,r.department,r.responder,r.scope`+pending+` FOR SHARE`, id, user.Ledger, user.Operator))
+	return read(tx.QueryRow(ctx, requestColumns+pending+` FOR SHARE`, id, user.Ledger, user.Operator))
 }
 
 // Decide locks the live owner and binding through commit. Approval
@@ -93,10 +95,17 @@ func Cancel(ctx context.Context, tx pgx.Tx, id, requester string) error {
  WHERE id=$1 AND state='pending' AND requester=$2`, id, requester)
 }
 
+const revocable = ` WHERE r.id=$1 AND r.state='approved' AND r.decided_by IN (
+ SELECT p.id FROM collaboration_participants p` + employee + ` WHERE p.id=b.agent AND p.responsible=p.id FOR SHARE)`
+
+// ReviewRevocation returns only the original display, never execution data.
+// Being the responder's current manager alone does not authorize this read.
+func ReviewRevocation(ctx context.Context, tx pgx.Tx, id string, user oit.Identity) (Request, error) {
+	return read(tx.QueryRow(ctx, requestColumns+linked+revocable+` FOR SHARE`, id, user.Ledger, user.Operator))
+}
+
 func Revoke(ctx context.Context, tx pgx.Tx, id string, user oit.Identity) error {
-	return change(ctx, tx, `UPDATE collaboration_requests SET state='revoked',stopped_at=now()
- WHERE id=$1 AND state='approved' AND decided_by IN (
- SELECT p.id FROM collaboration_participants p`+employee+` WHERE p.id=b.agent AND p.responsible=p.id FOR SHARE)`, id, user.Ledger, user.Operator)
+	return change(ctx, tx, `UPDATE collaboration_requests r SET state='revoked',stopped_at=now()`+revocable, id, user.Ledger, user.Operator)
 }
 
 func change(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
@@ -110,7 +119,7 @@ func change(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 // Approved returns only the fixed scope to the original responder. Recheck
 // before each step and release. This is neither a task claim nor a business grant.
 func Approved(ctx context.Context, tx pgx.Tx, id, task, responder string) (Request, error) {
-	return read(tx.QueryRow(ctx, `SELECT r.task_id::text,r.requester,r.department,r.responder,r.scope`+linked+`
+	return read(tx.QueryRow(ctx, requestColumns+linked+`
  JOIN collaboration_participants a ON a.id=r.requester
  WHERE r.id=$1 AND r.state='approved' AND r.task_id=$2 AND NOT t.paused AND r.responder=$3 FOR SHARE`, id, task, responder))
 }

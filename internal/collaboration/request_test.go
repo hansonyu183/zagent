@@ -47,10 +47,10 @@ func TestCollaboration(t *testing.T) {
 	decide := func(id, user, decision string) error {
 		return commit(func(tx pgx.Tx) error { return collaboration.Decide(ctx, tx, id, users[user], decision) })
 	}
-	inspect := func(id, task, actor string, review bool, want collaboration.Request) {
+	inspect := func(id, task, actor string, review bool, want collaboration.Request) collaboration.Request {
 		t.Helper()
+		var got collaboration.Request
 		check(commit(func(tx pgx.Tx) error {
-			var got collaboration.Request
 			var err error
 			if review {
 				got, err = collaboration.Review(ctx, tx, id, users[actor])
@@ -67,6 +67,7 @@ func TestCollaboration(t *testing.T) {
 			}
 			return nil
 		}))
+		return got
 	}
 	var none collaboration.Request
 	for _, from := range []string{"alice", "buyer"} {
@@ -99,26 +100,110 @@ func TestCollaboration(t *testing.T) {
 	denied(decide(id, "bob", "approved"))
 	inspect(id, want.TaskID, "audit", false, none)
 	id, want = ask("buyer", batch("audit", "reject"))
-	check(decide(id, "bob", "rejected"))
-	denied(decide(id, "bob", "approved"))
+	// Only the verifier result is synthetic. Actual OIT sessions and bindings
+	// above are not proof of an employee action.
+	apply := func(expected collaboration.Intent, evidence *collaboration.Intent) error {
+		var verify func() (collaboration.Intent, error)
+		if evidence != nil {
+			verify = func() (collaboration.Intent, error) { return *evidence, nil }
+		}
+		return commit(func(tx pgx.Tx) error { return collaboration.ApplyIntent(ctx, tx, expected, verify) })
+	}
+	review := func(id, employee string, want collaboration.Request) collaboration.Intent {
+		shown := inspect(id, want.TaskID, employee, true, want)
+		return collaboration.Intent{Employee: users[employee], RequestID: id, Shown: shown, Action: "approved"}
+	}
+	choice := review(id, "bob", want)
+	denied(apply(choice, nil))
+	wrong := choice
+	wrong.RequestID = want.TaskID
+	denied(apply(choice, &wrong))
+	wrong = choice
+	wrong.Employee = users["alice"]
+	denied(apply(choice, &wrong))
+	wrong = choice
+	wrong.Shown.Scope.Expected = "different"
+	denied(apply(wrong, &wrong))
+	reject := choice
+	reject.Action = "rejected"
+	denied(apply(reject, &choice))
+	check(apply(reject, &reject))
+	denied(apply(choice, &choice))
 	inspect(id, want.TaskID, "audit", false, none)
 
 	otherTask := want.TaskID
 	// Only the isolated governance fixture changes owner. No transfer or grant.
 	id, want = ask("buyer", batch("audit", "owner"))
+	oldChoice := review(id, "bob", want)
 	db.Reset() // Resolve pending ownership on fresh connections.
 	_, err = db.Exec(ctx, "UPDATE gov_agents SET owner_id='alice' WHERE id='audit'")
 	check(err)
 	inspect(id, want.TaskID, "bob", true, none)
-	denied(decide(id, "bob", "approved"))
-	inspect(id, want.TaskID, "alice", true, want)
-	check(decide(id, "alice", "approved"))
+	denied(apply(oldChoice, &oldChoice))
+	approved := review(id, "alice", want)
+	check(apply(approved, &approved))
+	denied(apply(approved, &approved))
+	revoke := approved
+	revoke.Action = "revoked"
+	denied(apply(revoke, &approved))
+	inspect(id, want.TaskID, "audit", false, want)
 	inspect(id, otherTask, "audit", false, none)
 	denied(commit(func(tx pgx.Tx) error { return collaboration.Revoke(ctx, tx, id, users["bob"]) }))
-	check(commit(func(tx pgx.Tx) error { return collaboration.Revoke(ctx, tx, id, users["alice"]) }))
+	check(apply(revoke, &revoke))
+	denied(apply(revoke, &revoke))
 	inspect(id, want.TaskID, "audit", false, none)
 	denied(decide(id, "alice", "approved"))
 
+	if os.Getenv("ZA51_VECTOR") != "" {
+		key, sign := collabfixture.Signer(t)
+		submit := func(i collaboration.Intent, proof string) error {
+			return commit(func(tx pgx.Tx) error { return collaboration.ApplySignedIntent(ctx, tx, i, key, proof) })
+		}
+		id, want := ask("bob", batch("alice", "signed-reject"))
+		reject := review(id, "alice", want)
+		reject.Action = "rejected"
+		check(submit(reject, sign(reject)))
+		id, want = ask("bob", batch("audit", "signed-revoke"))
+		original := review(id, "alice", want)
+		display := func(actor string) (collaboration.Request, error) {
+			var shown collaboration.Request
+			err := commit(func(tx pgx.Tx) error {
+				var e error
+				shown, e = collaboration.ReviewRevocation(ctx, tx, id, users[actor])
+				return e
+			})
+			return shown, err
+		}
+		_, err := display("alice")
+		denied(err)
+		proof := sign(original)
+		changed := original
+		changed.Shown.Responder = "alice"
+		changedProof := sign(changed)
+		denied(submit(original, changedProof)) // frozen display differs
+		denied(submit(changed, changedProof))  // database differs
+		check(submit(original, proof))
+		denied(submit(original, proof))
+		inspect(id, want.TaskID, "audit", false, want)
+		// Restore the synthetic manager. This must not transfer revocation visibility.
+		_, err = db.Exec(ctx, "UPDATE gov_agents SET owner_id='bob' WHERE id='audit'")
+		check(err)
+		if got, e := display("bob"); !errors.Is(e, governance.Forbidden) || got != (collaboration.Request{}) {
+			t.Fatal("revocation display disclosed")
+		}
+		shown, err := display("alice")
+		check(err)
+		if shown != want {
+			t.Fatal("wrong revocation display")
+		}
+		revoke := collaboration.Intent{Employee: users["alice"], RequestID: id, Action: "revoked", Shown: shown}
+		denied(submit(revoke, proof))
+		check(submit(revoke, sign(revoke)))
+		_, err = display("alice")
+		denied(err)
+		inspect(id, want.TaskID, "audit", false, none)
+		t.Log("oit-go #263 signed rejection, approval and fresh revocation")
+	}
 	// Two actual batches of the same plan have separate approvals.
 	ref := batch("bob", "first")
 	id, want = ask("buyer", ref)

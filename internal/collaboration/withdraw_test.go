@@ -64,6 +64,14 @@ func testWithdrawal(t *testing.T, db *pgxpool.Pool, user oit.Identity, scope col
 		run(agent, scheduler.Request{Action: "wait", ID: b.ID, Attempt: b.Attempt})
 		return b
 	}
+	expect := func(want int, q scheduler.Request) {
+		t.Helper()
+		raw, err := json.Marshal(q)
+		check(err)
+		if code := (scheduler.Queue{DB: db}).Handle(ctx, agent, q.Action == "resume" || q.Action == "configure", raw).Code; code != want {
+			t.Fatalf("%s: got %d want %d", q.Action, code, want)
+		}
+	}
 	root := create("tree-root", "")
 	wait()
 	waiting := create("tree-wait", root.task)
@@ -75,14 +83,42 @@ func testWithdrawal(t *testing.T, db *pgxpool.Pool, user oit.Identity, scope col
 	run(agent, scheduler.Request{Action: "done", ID: done.ID, Attempt: done.Attempt, Evidence: "synthetic-receipt"})
 	running := create("tree-running", root.task)
 	check(approve(running))
+	prior := wait()
+	expect(200, scheduler.Request{Action: "resume", ID: prior.ID, Attempt: prior.Attempt})
 	active := take()
+	if active.ID != prior.ID || active.Attempt != prior.Attempt+1 {
+		t.Fatal("wrong resumed turn")
+	}
+	expect(200, scheduler.Request{Action: "configure", Slots: 2})
+	check(approve(create("unrelated", "")))
+	other := take()
 	queued := create("tree-queued", waiting.task)
-	deny(dispatch.Withdraw(ctx, db, "alice", root.task))
+	var notices []dispatch.Execution
+	notify := func(n dispatch.Execution) { notices = append(notices, n) }
+	deny(dispatch.WithdrawAndNotify(ctx, db, "alice", root.task, notify))
+	// Force the transaction to fail at COMMIT, after all jobs were collected.
+	_, err := db.Exec(ctx, `CREATE FUNCTION abort_withdrawal() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'rollback withdrawal'; END $$;
+ CREATE CONSTRAINT TRIGGER rollback_test AFTER UPDATE ON collaboration_tasks
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION abort_withdrawal()`)
+	check(err)
+	if dispatch.WithdrawAndNotify(ctx, db, agent, root.task, notify) == nil || len(notices) != 0 {
+		t.Fatal("uncommitted withdrawal notified")
+	}
+	_, err = db.Exec(ctx, "DROP TRIGGER rollback_test ON collaboration_tasks; DROP FUNCTION abort_withdrawal()")
+	check(err)
 	check(commit(func(tx pgx.Tx) error {
 		_, err := collaboration.Approved(ctx, tx, running.request, running.task, agent)
 		return err
 	}))
-	check(dispatch.Withdraw(ctx, db, agent, root.task))
+	check(dispatch.WithdrawAndNotify(ctx, db, agent, root.task, notify))
+	want := dispatch.Execution{Task: running.task, Agent: agent, Batch: active.ID, Attempt: active.Attempt}
+	if len(notices) != 1 || notices[0] != want {
+		t.Fatalf("wrong stop hints: %+v, want %+v", notices, want)
+	}
+	// The concurrent turn on the same Agent was neither notified nor cancelled.
+	run(agent, scheduler.Request{Action: "done", ID: other.ID, Attempt: other.Attempt})
+	expect(200, scheduler.Request{Action: "configure", Slots: 1})
 	db.Reset()
 	check(dispatch.Withdraw(ctx, db, agent, root.task))
 	deny(approve(queued))
@@ -94,16 +130,8 @@ func testWithdrawal(t *testing.T, db *pgxpool.Pool, user oit.Identity, scope col
 		deny(err)
 		return nil
 	}))
-	for _, q := range []scheduler.Request{
-		{Action: "resume", ID: old.ID, Attempt: old.Attempt},
-		{Action: "done", ID: active.ID, Attempt: active.Attempt},
-	} {
-		raw, err := json.Marshal(q)
-		check(err)
-		if (scheduler.Queue{DB: db}).Handle(ctx, agent, q.Action == "resume", raw).Code != 409 {
-			t.Fatal("accepted late response")
-		}
-	}
+	expect(409, scheduler.Request{Action: "resume", ID: old.ID, Attempt: old.Attempt})
+	expect(409, scheduler.Request{Action: "done", ID: active.ID, Attempt: active.Attempt})
 	if run(agent, scheduler.Request{Action: "claim"}) != nil {
 		t.Fatal("replayed withdrawn work")
 	}

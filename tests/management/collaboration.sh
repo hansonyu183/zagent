@@ -7,6 +7,7 @@ if [[ ${1:-} == transfer ]]; then
   for mode in files selected all withdraw; do ZA57_MODE="$mode" "$0"; done
   exit
 fi
+if [[ ${1:-} == signed-transfer ]]; then export ZA57_MODE=signed; fi
 umask 077
 export ZA39_PORT=39551 ZA39_DATABASE="za51_$$_$RANDOM"
 suite=(./internal/collaboration)
@@ -23,7 +24,18 @@ cleanup() {
 }
 trap cleanup EXIT
 src=${OIT_SRC:-../oit-go}
-git -C "$src" rev-parse HEAD
+if [[ ${1:-} == intent || ${ZA57_MODE:-} == signed ]]; then
+  pin=225a0a465a8a6fc81c84e1dda63d3ac1e238560a
+  git -C "$src" rev-parse "$pin^{commit}"
+  mkdir "$ZA39_BIN/source"
+  git -C "$src" archive "$pin" | tar xf - -C "$ZA39_BIN/source"
+  src="$ZA39_BIN/source"
+  python3 tests/management/testdata/collab_overlay.py "$ZA39_BIN"
+  export ZA51_VECTOR="$src/tests/collabintent/testdata/intent-v1.json"
+  (cd -P "$src" && go build -mod=readonly -overlay="$ZA39_BIN/overlay.json" -o "$ZA39_BIN/signer" ./cmd/oit)
+else
+  git -C "$src" rev-parse HEAD
+fi
 (cd "$src" && go build -mod=readonly -o "$ZA39_BIN/oit" ./cmd/oit)
 for db in "$ZA39_DATABASE" "${ZA39_DATABASE}_grants" "${ZA39_DATABASE}_ledger"; do
   createdb "$db"

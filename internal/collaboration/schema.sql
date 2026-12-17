@@ -21,7 +21,7 @@ CREATE INDEX IF NOT EXISTS collaboration_children ON collaboration_tasks(parent_
 
 -- A restored scheduler is never the authority for registration or resumption.
 CREATE OR REPLACE VIEW collaboration_batches AS
- SELECT b.agent,b.plan,b.occurrence,b.id,p.resource,
+ SELECT b.agent,b.plan,b.occurrence,b.id,b.state,b.attempt,p.resource,
         b.state='waiting' AND b.operation_ref='' AND b.evidence='' AND b.progress='' AS clean_wait
  FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
  WHERE NOT p.cancelled AND b.state IN ('queued','running','waiting','checking','verify','held')

@@ -17,6 +17,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/collaboration"
 	"github.com/hansonyu183/zagent/internal/dispatch"
 	"github.com/hansonyu183/zagent/internal/governance"
+	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/hansonyu183/zagent/tests/management/collabfixture"
 	"github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5"
@@ -79,6 +80,73 @@ func TestTaskTransfer(t *testing.T) {
 	recipient := login("worker", "trial", "abc123")
 	original := login("manager", "trial", "abc123")
 	refs := []collaboration.BatchRef{f.Batch("bob", "first", "")}
+	q := collaboration.TransferSpec{From: "bob", To: "alice"}
+	check(db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&q.ID))
+	transfer := s.protected(command(s, collaboration.Transfer))
+	if mode == "signed" {
+		ref := refs[0]
+		// Only a synthetic lease, with no external execution. Establish attempt 2
+		// before asking for collaboration or moving the task.
+		var prior scheduler.Batch
+		check(db.QueryRow(ctx, `SELECT id,attempt FROM collaboration_batches
+ WHERE agent=$1 AND plan=$2 AND occurrence=$3 AND clean_wait`, ref.Agent, ref.Plan, ref.Occurrence).Scan(&prior.ID, &prior.Attempt))
+		f.Run(ref.Agent, scheduler.Request{Action: "resume", ID: prior.ID, Attempt: prior.Attempt})
+		active := f.Run(ref.Agent, scheduler.Request{Action: "claim"}).(scheduler.Batch)
+		if active.ID != prior.ID || active.Attempt != prior.Attempt+1 {
+			t.Fatal("wrong resumed attempt")
+		}
+		id, task := f.Ask("buyer", ref)
+		q.Tasks = []string{task.TaskID}
+		pub, sign := collabfixture.Signer(t)
+		review := func(actor string) collaboration.Intent {
+			choice := collaboration.Intent{Employee: f.Users[actor], RequestID: id, Action: "approved"}
+			check(commit(func(tx pgx.Tx) error {
+				var e error
+				choice.Shown, e = collaboration.Review(ctx, tx, id, choice.Employee)
+				return e
+			}))
+			return choice
+		}
+		apply := func(expected collaboration.Intent, proof string) error {
+			return commit(func(tx pgx.Tx) error { return collaboration.ApplySignedIntent(ctx, tx, expected, pub, proof) })
+		}
+		before := review(q.From)
+		proof := sign(before)
+		// Prove the original signature is valid, without committing a decision.
+		tx, err := db.Begin(ctx)
+		check(err)
+		defer tx.Rollback(ctx)
+		check(collaboration.ApplySignedIntent(ctx, tx, before, pub, proof))
+		check(tx.Rollback(ctx))
+		call(transfer, "transfer", admin, q, 200)
+		after := review(q.To)
+		expected := before.Shown
+		expected.Responder = q.To
+		if before.Shown != task || after.Shown != expected {
+			t.Fatal("unexpected display change")
+		}
+		for _, i := range []collaboration.Intent{before, after} {
+			if err := apply(i, proof); !errors.Is(err, governance.Forbidden) {
+				t.Fatal("accepted old signature", err)
+			}
+		}
+		check(apply(after, sign(after)))
+		var by string
+		check(db.QueryRow(ctx, `SELECT r.decided_by FROM collaboration_requests r
+ JOIN collaboration_current_tasks t ON t.id=r.task_id AND t.transfer_id=r.transfer_id
+ WHERE r.id=$1 AND t.id=$2 AND t.transfer_id=$3 AND r.state='approved' AND t.paused`, id, task.TaskID, q.ID).Scan(&by))
+		if by != q.To {
+			t.Fatal("wrong approver")
+		}
+		var notices []dispatch.Execution
+		check(dispatch.WithdrawAndNotify(ctx, db, q.From, task.TaskID, func(n dispatch.Execution) { notices = append(notices, n) }))
+		want := dispatch.Execution{Task: task.TaskID, Agent: ref.Agent, Batch: active.ID, Attempt: active.Attempt}
+		if len(notices) != 1 || notices[0] != want {
+			t.Fatalf("wrong withdrawal notice: %+v", notices)
+		}
+		t.Log("old proof denied, recipient approved while paused, original attempt notified", active.Attempt)
+		return
+	}
 	var parent string
 	evidence := "existing-receipt"
 	if mode == "withdraw" {
@@ -110,8 +178,7 @@ func TestTaskTransfer(t *testing.T) {
 			return e
 		}))
 	}
-	q := collaboration.TransferSpec{From: "bob", To: "alice"}
-	check(db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&q.ID))
+
 	n := 0
 	switch mode {
 	case "files":
@@ -127,7 +194,7 @@ func TestTaskTransfer(t *testing.T) {
 	default:
 		t.Fatal(mode)
 	}
-	transfer := s.protected(command(s, collaboration.Transfer))
+
 	call(transfer, "transfer", original, q, 403)
 	call(transfer, "transfer", admin, q, 200) // discard receipt after commit
 	db.Reset()
