@@ -1,10 +1,13 @@
 package freehand_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
+	"reflect"
 	"testing"
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
@@ -40,6 +43,27 @@ func TestInbox(t *testing.T) {
 		}
 		return scope, nil
 	}
+	var audit bytes.Buffer
+	var text string
+	var usage map[string]json.RawMessage
+	phase := os.Getenv("ZA40_INBOX_PHASE")
+	b.Observe = func(got freehand.Scope, id, conv string, p freehand.Progress) {
+		if got != scope || id != m.MessageID || conv != m.ConversationID || usage != nil {
+			t.Error("unexpected delivery event")
+		}
+		switch p.Type {
+		case "model_call":
+			if phase == "first" {
+				if err := exec.CommandContext(ctx, "docker", "exec", box, "touch", "/tmp/release").Run(); err != nil {
+					t.Error(err)
+				}
+			}
+		case "text":
+			text += p.Delta
+		case "completed":
+			usage = p.Usage
+		}
+	}
 	b.Command = func(ctx context.Context, agent string) *exec.Cmd {
 		calls++
 		if calls != 1 || agent != "alice" {
@@ -50,11 +74,17 @@ func TestInbox(t *testing.T) {
 			t.Fatal("claim not independently visible", err)
 		}
 		check(b.Deliver(ctx, m), freehand.ErrUnknown) // repeat while the original claim is pending
-		run := "python /tmp/capture.py python -I /opt/freehand-runtime.py"
+		run := "python /tmp/capture.py"
+		if phase == "first" {
+			run += " --gate"
+		}
+		run += " python -I /opt/freehand-runtime.py"
 		if lose {
 			run += " >/dev/null"
 		}
-		return exec.CommandContext(ctx, "docker", "exec", "-i", box, "sh", "-c", run)
+		cmd := exec.CommandContext(ctx, "docker", "exec", "-i", box, "sh", "-c", run)
+		cmd.Stderr = &audit
+		return cmd
 	}
 	read := func(id string) {
 		t.Helper()
@@ -63,7 +93,7 @@ func TestInbox(t *testing.T) {
 			t.Fatal("missing private reply", err)
 		}
 	}
-	switch os.Getenv("ZA40_INBOX_PHASE") {
+	switch phase {
 	case "first":
 		_, err = db.Exec(ctx, freehand.Schema)
 		check(err, nil)
@@ -99,6 +129,22 @@ func TestInbox(t *testing.T) {
 		check(b.Deliver(ctx, m), freehand.ErrUnknown)
 	default:
 		t.Fatal("missing phase")
+	}
+	if lose {
+		if usage != nil {
+			t.Fatal("missing receipt reported completion")
+		}
+	} else {
+		lines := bytes.Split(bytes.TrimSpace(audit.Bytes()), []byte("\n"))
+		var receipt struct {
+			Event string
+			Usage map[string]json.RawMessage
+		}
+		check(json.Unmarshal(lines[len(lines)-1], &receipt), nil)
+		if text != "recorded" || receipt.Event != "completed" || usage == nil || !reflect.DeepEqual(usage, receipt.Usage) {
+			t.Fatal("progress or usage mismatch")
+		}
+		t.Logf("native usage matched: input=%s output=%s cost=%s", usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])
 	}
 	if calls != 1 {
 		t.Fatal("missing execution")
