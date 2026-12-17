@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 
-def management(stack):
+def management(stack, **options):
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
     subprocess.run(
         ["go", "build", "-o", str(root) + "/", "./cmd/zagent", "./cmd/zagentctl", "./cmd/zagent-quota"],
@@ -20,6 +20,7 @@ def management(stack):
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     env = {
+        **options,
         "PATH": os.environ["PATH"],
         "PGHOST": str(root),
         "PGDATABASE": "postgres",
@@ -50,9 +51,22 @@ def management(stack):
     raise TimeoutError("management not ready")
 
 
-def reserve(stack, model):
+def setup(stack, model, provider):
     root, env = management(stack)
+    govern = governance(root, env)
+    request, settle = controls(root, env, "lab")
 
+    govern("create", kind="user", id="owner")
+    govern("create", kind="dedicated", id="lab", owner="owner", department="test")
+    govern("activate", agent="lab", enabled=True)
+    secret = secrets.token_hex(16)
+    govern("key", id="local", account="test", provider=provider, secret=secret)
+    govern("model", agent="lab", model=model, key="local", rate=2)
+
+    return govern, request, settle, secret
+
+
+def governance(root, env):
     def govern(action, **params):
         output = subprocess.check_output(
             [root / "zagentctl", "govern", action],
@@ -62,14 +76,10 @@ def reserve(stack, model):
         )
         return json.loads(output)["data"]
 
-    govern("create", kind="user", id="owner")
-    govern("create", kind="dedicated", id="lab", owner="owner", department="test")
-    govern("activate", agent="lab", enabled=True)
-    secret = secrets.token_hex(16)
-    govern("key", id="local", account="test", provider="llama", secret=secret)
-    govern("model", agent="lab", model=model, key="local", rate=2)
-    govern("limits", scope="agent:lab", day={"requests": 1})
+    return govern
 
+
+def controls(root, env, agent):
     def request():
         read, write = os.pipe()
         with os.fdopen(read, "rb") as incoming:
@@ -78,18 +88,13 @@ def reserve(stack, model):
                     ["sh", "-c", f'exec "$1" reserve 3>&{write}', "sh", root / "zagent-quota"],
                     pass_fds=(write,),
                     env=env,
-                    input=b'{"agent":"lab","tokens":4096}',
+                    input=json.dumps({"agent": agent, "tokens": 4096}).encode(),
                     capture_output=True,
                     check=False,
                 )
             return proc, incoming.read()
 
-    proc, key = request()
-    assert proc.returncode == 0 and key.decode() == secret
-    grant = json.loads(proc.stdout)
-    assert grant["model"] == model and grant["provider"] == "llama"
-
-    def settle(tokens):
+    def settle(grant, tokens):
         subprocess.run(
             [root / "zagent-quota", "settle"],
             input=json.dumps({"id": grant["id"], "tokens": tokens}),
@@ -97,6 +102,20 @@ def reserve(stack, model):
             text=True,
             check=True,
         )
+
+    return request, settle
+
+
+def reserve(stack, model):
+    govern, request, record, secret = setup(stack, model, "llama")
+    govern("limits", scope="agent:lab", day={"requests": 1})
+    proc, key = request()
+    assert proc.returncode == 0 and key.decode() == secret
+    grant = json.loads(proc.stdout)
+    assert grant["model"] == model and grant["provider"] == "llama"
+
+    def settle(tokens):
+        record(grant, tokens)
         report = govern("usage", scope="agent:lab")
         assert report["concurrent"] == 0 and report["day"] == {
             "tokens": tokens,

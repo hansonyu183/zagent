@@ -23,6 +23,7 @@ async function start() {
     env: {
       ...process.env,
       ZAGENT_PASSWORD: password,
+      ZAGENT_FREEHAND_GATEWAY: "https://gateway.test/v1",
       ZAGENT_PORT: "18738",
       OIT_URL: "http://127.0.0.1:18737",
       OIT_ADMIN: "trial:manager",

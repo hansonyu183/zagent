@@ -38,17 +38,21 @@ func (s *service) governance(mux *http.ServeMux) error {
 				return directory.Sync(ctx, tx, u.ledger, operators)
 			})(w, r, u)
 		},
-		"template":  command(s, governance.SaveTemplate),
-		"assign":    command(s, governance.Assign),
-		"effective": command(s, governance.Effective),
-		"check":     command(s, governance.CheckPolicy),
-		"key":       command(s, governance.SaveKey),
-		"revoke":    command(s, governance.Revoke),
-		"model":     command(s, governance.Configure),
-		"models":    command(s, governance.Inventory),
-		"limits":    command(s, governance.SetLimits),
-		"alerts":    command(s, governance.Alerts),
-		"usage":     command(s, governance.Report),
+		"template":      command(s, governance.SaveTemplate),
+		"assign":        command(s, governance.Assign),
+		"effective":     command(s, governance.Effective),
+		"check":         command(s, governance.CheckPolicy),
+		"key":           command(s, governance.SaveKey),
+		"revoke":        command(s, governance.Revoke),
+		"instruction":   command(s, governance.ReadInstruction),
+		"instructions":  command(s, governance.SaveInstruction),
+		"framework":     command(s, governance.SaveFramework),
+		"configuration": command(s, governance.ReadConfiguration),
+		"model":         command(s, governance.Configure),
+		"models":        command(s, governance.Inventory),
+		"limits":        command(s, governance.SetLimits),
+		"alerts":        command(s, governance.Alerts),
+		"usage":         command(s, governance.Report),
 	}
 	for name, handler := range routes {
 		mux.HandleFunc("POST /governance/"+name, s.protected(handler))
@@ -107,7 +111,11 @@ func command[T any](s *service, run func(context.Context, pgx.Tx, T) (any, error
 			s.record(w, r, u, code, "")
 			return
 		}
-		id, err := insertOperation(tx, r, u, 200, "")
+		var status string
+		if summary, ok := data.(interface{ AuditStatus() string }); ok {
+			status = summary.AuditStatus()
+		}
+		id, err := insertOperation(tx, r, u, 200, status)
 		if err != nil || tx.Commit(ctx) != nil {
 			w.WriteHeader(503)
 			return

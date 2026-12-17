@@ -102,8 +102,12 @@ func insertOperation(db interface {
 		agent, verb, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, action), "/")
 		action = fmt.Sprintf("%s /sandboxes/%x", r.Method, sha256.Sum256([]byte(agent)))
 		switch verb {
-		case "start", "stop", "restart", "logs":
+		case "start", "stop", "restart", "logs", "policy", "wake", "rebuild":
 			action += "/" + verb
+		default:
+			if target, ok := strings.CutPrefix(verb, "clone/"); ok {
+				action += fmt.Sprintf("/clone/%x", sha256.Sum256([]byte(target)))
+			}
 		}
 	}
 	var id string

@@ -38,3 +38,20 @@ CREATE INDEX IF NOT EXISTS gov_usage_by_agent ON gov_usage(agent,started);
 CREATE TABLE IF NOT EXISTS gov_alerts (
  scope text PRIMARY KEY, reason text NOT NULL, updated timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS gov_instructions (
+ scope text PRIMARY KEY,
+ agent_id text GENERATED ALWAYS AS (CASE WHEN scope LIKE 'agent:%' THEN substr(scope,7) END) STORED REFERENCES gov_agents(id) ON DELETE CASCADE,
+ content text NOT NULL, version bigint NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gov_frameworks (
+ agent text REFERENCES gov_agents(id) ON DELETE CASCADE,
+ framework text NOT NULL, native json NOT NULL,
+ version bigint NOT NULL, digest text NOT NULL,
+ PRIMARY KEY(agent,framework)
+);
+CREATE TABLE IF NOT EXISTS gov_loads (
+ agent text PRIMARY KEY REFERENCES gov_agents(id) ON DELETE CASCADE,
+ container_id text NOT NULL, version bigint NOT NULL, digest text NOT NULL,
+ framework_version text NOT NULL
+);

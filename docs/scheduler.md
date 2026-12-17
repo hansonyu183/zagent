@@ -1,0 +1,50 @@
+# #47 任务调度、周期批次与恢复
+
+单机宿主先启动[管理服务](management.md)初始化治理和[沙箱](runtime.md)，创建沙箱并启用 Agent。为其分配 `tool:scheduler=allow`，可用 `operation:scheduler:call=deny` 禁用。使用相同 PostgreSQL、ZAGENT_SOCKET 和 Docker CLI。在宿主运行一个调度进程，参数是预装在沙箱镜像中的客户端命令。客户端由部署方指定，须在业务就绪后主动领取。以下路径为示例。
+
+```sh
+go run ./cmd/zagent-scheduler /usr/local/bin/task-client
+```
+
+在受信宿主另开终端，使用同一数据库。控制命令仅供运维和已鉴权的平台适配器使用，不能暴露给渠道或沙箱。
+
+```sh
+go run ./cmd/zagent-scheduler -control clock <<'JSON'
+{"action":"configure","slots":2}
+{"action":"plan","plan":"daily","text":"每天08:30 整理昨日记录"}
+{"action":"plan","plan":"watch","text":"每10分钟 核对待处理清单","resource":"operation:files:call"}
+{"action":"plan","plan":"arrival","kind":"event","task":"整理到货记录"}
+{"action":"signal","plan":"arrival","kind":"event","event":"arrival-1"}
+JSON
+```
+
+[历史恢复的离线 AB 计划](recovery.md#恢复后的离线-ab-门禁)还需要指定受信工具套接字。已恢复的这类计划只保留核对过的历史范围，不自动补新周期或接收新事件。领取前按当前批次和下一轮次重新核验。没有新核验结果时，即使底层状态为 queued 或 verify，也不交付、不增加轮次、不占名额。
+
+## 接口与职责
+
+每行一个 JSON 对象。沙箱客户端把请求写到标准输出，从标准输入读取响应，诊断走标准错误。宿主控制命令从标准输入读取请求。响应 code 为 200、400 参数错误、403 拒绝、404 未找到、409 重复或状态冲突、503 服务异常。无可领任务时 200 不带 data。不要写入密码、令牌、原始业务数据或会话。用最小任务说明、进度和受控记录引用。
+
+- 平台负责本人绑定、派发关系、审批、撤回范围与权威信号。D 在确认范围后使用宿主入口，级联撤回需逐项调用 cancel。C 负责业务就绪和实际执行。调度器按容器归属绑定标准流，客户端不能指定其他 Agent。唤醒只启动或续期，未领取不消耗批次。等待和回复持久化，不依赖容器存活。
+- plan 按 Agent 和 plan 唯一。text 仅支持「每N秒」「每N分钟」「每N小时」和「每天HH:mm」后跟任务，按北京时间，间隔从创建后首个周期开始。其他表达需要调用方澄清。结构化 task 可指定 RFC3339 的 at 和间隔秒 period，省略 at 从当前开始，省略 period 只执行一次。也可指定 kind 为 event 或 condition。受信宿主用 signal 提交同 kind 和唯一 event，条件成立时加 met=true，每个满足条件的事件仅生成一批。事实采集在调用方。
+- priority 可逐计划设置 urgent、interactive、normal、background，依次代表明确紧急、实时交互、普通业务、后台。指定时间和周期默认后台，其他默认普通。同级按可执行时间、入队次序排列。同一时点按建计划顺序生成。每个时点一批，每轮每计划最多入队 1000 批，剩余继续追补。每秒检查，按各 Agent 名额及当前权限唤醒。单机总名额与每个 Agent 的名额同时约束领取，CPU、内存和磁盘由沙箱限制。
+- configure 仅限宿主。capacity 配置整台宿主的并发名额，默认 10。单 Agent 的 slots 默认 1，可调并发。lease 默认 60 秒。networkLimit、modelLimit 分别默认最多重试 3 次，设为 0 关闭。networkDelay、modelDelay 分别默认 5、30 秒。时长和名额须为正，省略或 0 保持原值。
+- claim 主动领取，data 含 ID、Plan、Task、Scheduled、State、Attempt、Progress、Reference、Evidence。一次领取占一个名额，每个 Agent 同时连接一个客户端，客户端可多次领取并自行并发执行。每次领取、核实和运行反馈重读启用状态、调度权限和计划所列 resource，拒绝时不交付。只有 allow 可执行。平台准入不代替工具、来源系统授权与操作确认。
+- status 按 id 查状态。任务权限不足时返回 Blocked=permission_denied，调度权限不足时返回 403。运行中的反馈须带 id、attempt。progress 写进度并续租。wait 等待批准或协作并释放名额，宿主凭相同 id 和 attempt 发送 resume 或 reject。首次有效，后续冲突返回 409。cancel 指定 id 取消单批，指定 plan 停止计划与未完批次。执行端须检查状态并停止后续动作。已完成的业务效果不会自动回滚。
+- 非幂等操作前先 submit 保存 reference，收到确认再执行。done 完成，提交后需附 evidence。denied 用 progress 说明业务拒绝原因并终止。无提交记录时 network 和 model 延迟重试，耗尽转 failed。unknown、提交后失联或执行租约到期，原批优先核实。
+- 领到 checking 只能核对原业务结果。带 evidence 报 verified 已完成、absent 已确认未发生且原执行已停止、unresolved 无法确认。只有 absent 会重新排队，按原进度重新规划。无法确认时保持 held，待受信方 recheck 后再查。任务客户端负责独立查证，平台保存证据引用，无法替外部系统证明业务结果。禁止把超时当作未发生。
+
+## #29 自动验收
+
+仅在隔离 PostgreSQL 与空闲的专用 Docker 引擎运行。配置 PG 环境与 ZAGENT_SOCKET，确保 18838 空闲。ROOTFS 使用 [A1](sandbox.md) 的 Alpine minirootfs。数据库测试使用全新库。集成脚本自行建库、销毁测试库和容器。
+
+```sh
+db=queue_test_$$
+createdb "$db" && (trap 'dropdb "$db"' EXIT
+ PGDATABASE="$db" ZAGENT_QUEUE_TEST=1 go test -race -count=1 -v ./internal/scheduler)
+docker -H "unix://$ZAGENT_SOCKET" import --change 'CMD ["sleep","infinity"]' "$ROOTFS" za47:alpine
+ZAGENT_IMAGE=za47:alpine python3 -B tests/scheduler/acceptance.py
+```
+
+2026-12-17，macOS arm64、Go 1.26.6、PostgreSQL 18.4、Colima Linux arm64、Docker Engine 29.5.2、Alpine 3.22.2。数据库测试验证自然语言、指定时间、事件、条件、四档顺序、同级 FIFO、待批释放、旧回复拒绝、单名额排队、双名额下八个请求争抢一个余位、两个 Agent 争抢单机最后一个名额、取消、撤权、网络重试上限、模型延迟与未知结果。重试测试前移可执行时间，不用长时间等待。
+
+真实调度进程启动隔离容器，合成客户端就绪前 SQL 为 queued。首批登记提交并写入合成账本后丢失回执，强停进程和容器。漏三批后重启，独立 SQL 回读原批 ID 1、尝试 2、证据 ledger-1，补批 ID 2–4 各尝试一次。Docker 独立读取持久账本，四笔各一次。未接真实模型、渠道、跨人审批、OIT 或外部业务系统，不计入跨线业务验收。
