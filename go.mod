@@ -2,7 +2,10 @@ module github.com/hansonyu183/zagent
 
 go 1.23
 
-require github.com/jackc/pgx/v5 v5.7.4
+require (
+	github.com/hashicorp/yamux v0.1.2
+	github.com/jackc/pgx/v5 v5.7.4
+)
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect
