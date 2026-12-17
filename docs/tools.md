@@ -1,0 +1,91 @@
+# A2 工具库与部署
+
+[#38](https://github.com/hansonyu183/zagent/issues/38) 的 [OpenAPI](../contracts/tools.yaml) 分为两个入口。
+[管理服务](management.md) 负责版本和部署，独立进程 toolhost 接受 Agent 的目录、申请与调用请求。调用正文不经过管理服务。
+当前交付一个可执行的签名摘要包 [receipt](../internal/toolkit/packages/receipt)，两个版本验证完整路径。
+
+## 运行
+
+在管理服务的 PostgreSQL 和专用 Docker 引擎上，准备支持 Docker CLI 的宿主机及预装的 Linux Alpine 3.22 镜像。
+启动管理服务前，设置 ZAGENT_SOCKET、ZAGENT_IMAGE 和 ZAGENT_TOOL_DIRECTORY。后者是受控主机上的 JSON 文件路径，
+只允许服务账号读取，勿提交。以下为结构示意，须替换占位值。
+
+```json
+{
+  "agent-a": {
+    "Department": "sales", "Templates": ["reader"],
+    "Allowed": ["receipt"],
+    "TokenSHA256": "<Agent 独占随机令牌的 SHA-256 十六进制>",
+    "Keys": {"receipt": "<该 Agent 独占的随机签名密钥，至少 32 字节>"}
+  }
+}
+```
+
+由受信主机按已启用 Agent、部门、模板和有效工具许可提供只读快照。只将明确允许的工具放入 Allowed。
+本单不写治理表，不分配平台权限，不提供 D 线实时目录同步。配置变更以原子替换文件生效，两个进程均按请求读取。
+移除身份前先撤权并卸载。令牌和密钥分别独立随机生成，例如各用一次 `openssl rand -hex 32`。
+只把令牌交给对应客户端。签名密钥留在受控主机。缺少工具许可或密钥时拒绝部署、授权及调用。
+
+先启动管理服务建表，再带相同 PostgreSQL 配置、ZAGENT_SOCKET 和目录路径运行 `go run ./cmd/toolhost`。
+默认仅监听 127.0.0.1:8738，可通过 ZAGENT_TOOL_PORT 调整。HTTP 调用端为宿主机本地的 Agent 客户端。
+沙箱维持断网，部署与执行通过宿主 Docker CLI 进入目标容器。不要向沙箱挂载 Docker socket 或凭证文件。
+
+断网沙箱内的客户端支持标准输入输出交互。受信宿主运行
+`go run ./cmd/toolhost -sandbox agent-a /workspace/client`，指定沙箱内已安装的客户端命令。
+toolhost 校验容器的归属标签，绑定容器 ID 后启动该命令。每行发送一个 JSON 请求并从标准输入读取一行
+`{"code":200,"data":...}` 结果，身份取自已核验的沙箱。客户端不能指定其他 Agent 或宿主命令。
+
+```json
+{"Action":"catalog"}
+{"Action":"request","Tool":"receipt"}
+{"Action":"call","Tool":"receipt","Input":"sample"}
+```
+
+## 管理操作
+
+用管理会话向 `POST /tools` 发送 JSON，每次一个动作。管理员按以下顺序演练。
+
+```json
+{"action":"register","tool":"receipt","version":"1"}
+{"action":"register","tool":"receipt","version":"2"}
+{"action":"deploy","tool":"receipt","version":"1","mode":"shared","targets":["department:sales","template:reader"]}
+{"action":"grant","tool":"receipt","targets":["agent:agent-a"]}
+{"action":"upgrade","tool":"receipt","version":"2","targets":["department:sales"]}
+{"action":"rollback","tool":"receipt","targets":["department:sales"]}
+```
+
+- 工具程序随仓库构建。注册固定 SHA-256，已注册版本不可覆盖。每次按选择器并集去重，任一选择器未命中则整批拒绝。
+- sandbox 在指定运行中沙箱的 /opt/zagent 下安装。private 为每个 Agent 分配独立服务容器，shared 让同包同版本复用一个服务容器。后两种模式使用隔离网络内的 BusyBox nc 监听，每次连接启动独立进程。签名由 toolhost 完成，容器只收到本次编码后的数据。
+- 新部署默认启用且未授权。grant / revoke 调整授权，enable / disable 控制可用性。lock / unlock 控制版本变更。锁定对象会阻止整批升级或回退。管理员显式选择版本，rollback 切回上次版本。uninstall 取消部署，最后一个引用释放时才删除服务容器。
+- 同包变更串行。先安装并运行健康检查，通过后一次提交新版本映射。失败保留原映射，清理前重查引用。遇到 503 先查状态、事件和实际容器，尤其是数据库中断或进程强停后，未确认的残留资源需要管理员核对。沙箱内的普通摘要程序可由其用户自行运行，只有独立服务能签发有效回执。
+- `GET /tools/status/receipt` 返回登记摘要、部署版本、容器 ID 和授权状态。`GET /tools/history` 返回最近 200 条申请、操作、调用及异常。通过管理操作编号回读管理审计。
+
+## Agent 使用和包契约
+
+向 toolhost 发送 Agent Bearer 令牌。GET /catalog 浏览，POST /request/receipt 提交申请。管理员从历史记录查看申请并决定部署和授权。
+POST /call/receipt 输入最多 8192 字节。工具程序从标准输入读取一行十六进制数据，输出版本和摘要，空格分隔。
+版本 1 依赖 sha256sum，版本 2 依赖 sha512sum，均需要 /bin/sh。安装时用 health 探针检查依赖和版本。沙箱程序每次调用先按登记摘要核验，再执行已经核验的字节。
+回执签名是 HMAC-SHA256，内容依次为 Agent、包名、版本、摘要，字段间用 NUL 分隔。密钥按 UTF-8 字节使用。
+新包需随仓库加入对应目录的版本程序和验收样本，遵守该输入输出约定。当前只验收此类 CLI 包及其服务调用，未接入 OIT、模型或外部业务服务。
+
+## #29 自动化验收
+
+使用一次性 PostgreSQL 集群和空闲 Docker 测试引擎，准备 psql、createdb、dropdb、Go、Python 3、Docker CLI。
+设置 PGHOST、PGPORT、PGUSER、PGDATABASE 及 ZAGENT_SOCKET，确保本机 18838 和 18839 空闲。
+镜像需有持续运行的默认命令，例如将校验后的 Alpine 官方 minirootfs 导入专用引擎。
+
+```sh
+docker -H "unix://$ZAGENT_SOCKET" import --change 'CMD ["sleep","infinity"]' "$ROOTFS" za38:local
+ZAGENT_IMAGE=za38:local python3 tests/tools/acceptance.py
+```
+
+2026-12-17 在 macOS arm64、Go 1.26.6、PostgreSQL 18.4、Colima Docker Engine 29.5.2、
+Alpine 3.22.2 aarch64 上实测。脚本建临时库并启动两个真实进程，使用合成身份，逐项独立回读。
+
+| 场景 | 结果 |
+|---|---|
+| 5 个身份，4 个部署目标，两个断网沙箱客户端 | 按 Agent、部门、模板选中，未选者可申请，调用被拒。缺少密钥、撤销许可、禁用或撤权均拒绝 |
+| 两个身份共用服务 | 相同容器 ID，18 次并发请求逐条独立计算摘要和签名，身份、数据和凭证匹配 |
+| 锁版和失败 | 锁版升级返回 409，篡改沙箱程序调用返回 422。移除沙箱 sha512sum 后升级返回 422，容器清单不变，四个对象仍执行版本 1 |
+| 升级和回退 | 恢复依赖后整批执行版本 2，容器内直接执行也返回 2，回退后四个对象均返回 1 |
+| 卸载与审计 | 释放单个共享引用后另一方仍可调用。最终无服务容器和沙箱程序残留。管理 API 与 SQL 逐条对照 89 条事件，未发现测试正文、令牌及密钥 |
