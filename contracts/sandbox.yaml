@@ -1,0 +1,117 @@
+openapi: 3.0.3
+info: {title: ZAgent Sandbox Management, version: 0.1.0}
+security: [{session: []}]
+paths:
+  /sandboxes/{agent}:
+    parameters: [{$ref: '#/components/parameters/Agent'}]
+    post:
+      summary: Create a stopped sandbox for one Agent
+      requestBody: {$ref: '#/components/requestBodies/Limits'}
+      responses:
+        '201': {description: Created}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      summary: Replace CPU and memory limits
+      requestBody: {$ref: '#/components/requestBodies/Limits'}
+      responses:
+        '204': {description: Configured}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      summary: Read current state and resource usage
+      responses:
+        '200':
+          description: Current container. Usage counters are zero when stopped.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Outcome'}
+                  - type: object
+                    required: [id, status, cpus, memoryMiB, cpuUsageNS, memoryBytes]
+                    properties:
+                      id: {type: string}
+                      status: {type: string}
+                      cpus: {type: integer}
+                      memoryMiB: {type: integer}
+                      cpuUsageNS: {type: integer, format: int64}
+                      memoryBytes: {type: integer, format: int64}
+        default: {$ref: '#/components/responses/Error'}
+  /sandboxes/{agent}/start:
+    parameters: [{$ref: '#/components/parameters/Agent'}]
+    post:
+      summary: Start or resume the same container
+      responses:
+        '204': {description: Start accepted. Read status for process outcome.}
+        default: {$ref: '#/components/responses/Error'}
+  /sandboxes/{agent}/stop:
+    parameters: [{$ref: '#/components/parameters/Agent'}]
+    post:
+      summary: Stop and retain writable layer
+      responses:
+        '204': {description: Stopped}
+        default: {$ref: '#/components/responses/Error'}
+  /sandboxes/{agent}/restart:
+    parameters: [{$ref: '#/components/parameters/Agent'}]
+    post:
+      summary: Restart the same container
+      responses:
+        '204': {description: Restart accepted. Read status for process outcome.}
+        default: {$ref: '#/components/responses/Error'}
+  /sandboxes/{agent}/logs:
+    parameters: [{$ref: '#/components/parameters/Agent'}]
+    get:
+      summary: Recent Docker lifecycle events and latest process outcome
+      responses:
+        '200':
+          description: Redacted lifecycle log
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Outcome'}
+                  - type: object
+                    required: [startedAt, finishedAt, events]
+                    properties:
+                      startedAt: {type: string, format: date-time}
+                      finishedAt: {type: string, format: date-time}
+                      events:
+                        type: array
+                        items:
+                          type: object
+                          required: [action, timeNano]
+                          properties:
+                            action: {type: string}
+                            timeNano: {type: integer, format: int64}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    session: {type: http, scheme: bearer}
+  parameters:
+    Agent:
+      name: agent
+      in: path
+      required: true
+      schema: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$'}
+  responses:
+    Error:
+      description: Invalid request (400), forbidden (403), missing container or image (404), conflicting name or ownership (409), internal (500) or engine error (502).
+  requestBodies:
+    Limits:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [cpus, memoryMiB]
+            properties:
+              cpus: {type: integer, minimum: 1, maximum: 128}
+              memoryMiB: {type: integer, minimum: 16, maximum: 1048576}
+  schemas:
+    Outcome:
+      type: object
+      required: [exitCode, oomKilled, startError]
+      properties:
+        exitCode: {type: integer}
+        oomKilled: {type: boolean}
+        startError: {type: boolean}
