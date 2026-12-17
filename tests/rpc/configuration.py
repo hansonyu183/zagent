@@ -1,13 +1,15 @@
 """Real RPC peers with isolated governance and text-only loopback responses."""
 
 import json
-import secrets
 from contextlib import ExitStack
 
 from tests.freehand.acceptance import docker, turn, upload
-from tests.freehand.configuration import offline_sandbox
-from tests.freehand.linked import AGENTS, OIT, bind
-from tests.freehand.quota import governance, management
+from tests.freehand.configuration import (
+    assert_instructions,
+    configuration_fixture,
+    offline_sandbox,
+)
+from tests.freehand.linked import AGENTS
 from tests.rpc.acceptance import RUN, shell_fixture
 
 
@@ -60,8 +62,7 @@ def verify(stack, govern, profile, framework):
         else:
             prompt = "\n".join(m["content"] for m in body["messages"] if m["role"] == "system")
             assert [tool["function"]["name"] for tool in body["tools"]] == ["bash"]
-        assert "\n\n".join(snapshot[k] for k in ("enterprise", "department", "agent")) in prompt
-        assert prompt.count("部门指令-") == prompt.count("个人指令-") == 1
+        assert_instructions(snapshot, prompt)
         return result["session"]
 
     revise_department("部门指令-" + profile["department"])
@@ -81,14 +82,8 @@ def verify(stack, govern, profile, framework):
 
 if __name__ == "__main__":
     with ExitStack() as stack:
-        root, env = management(stack, OIT_URL=OIT)
-        govern = governance(root, env)
-        bind(stack, root, env, govern)
-        govern("department", agent="alice", department="sales")
-        govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
+        govern, profiles = configuration_fixture(stack)
         shell_fixture(govern, AGENTS)
-        profiles = {row["id"]: row for row in govern("agents")}
-        assert profiles["alice"]["department"] == "sales" and profiles["bot"]["department"] == "company"
         govern("instructions", scope="enterprise", content="公司指令", expectedVersion=0)
         for agent in AGENTS:
             govern("instructions", scope="agent:" + agent, content="个人指令-" + agent, expectedVersion=0)
