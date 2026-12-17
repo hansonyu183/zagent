@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -140,6 +141,13 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 	}
 	if err != nil {
 		return nil, err
+	}
+	if action == "call" {
+		policies, e := governance.Policies(ctx, tx, []string{id})
+		if e != nil {
+			return nil, unavailable
+		}
+		p.policy = policies[id]
 	}
 	i := state.Installs[id]
 	var result any

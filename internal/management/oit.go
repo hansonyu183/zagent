@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+const directoryPath = "/mup/mup_user/users"
+
 var oitClient = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (u session) request(ctx context.Context, method, path string, body io.Reader, result any) int {
@@ -18,7 +20,7 @@ func (u session) request(ctx context.Context, method, path string, body io.Reade
 		return 503
 	}
 	req.Header.Set("X-OIT-Ledger", u.ledger)
-	directory := path == "/mup/mup_user/users"
+	directory := path == directoryPath
 	if directory {
 		req.Header.Set("X-OIT-Model-Version", "oit-application-model-27")
 	} else {

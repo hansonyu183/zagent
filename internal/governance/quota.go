@@ -14,7 +14,7 @@ type Reservation struct {
 }
 type Receipt struct {
 	ID     string `json:"id"`
-	Tokens int64  `json:"tokens"`
+	Tokens *int64 `json:"tokens"`
 }
 type Grant struct {
 	ID       string `json:"id"`
@@ -152,8 +152,11 @@ func Reserve(ctx context.Context, tx pgx.Tx, r Reservation) (Grant, error) {
 }
 
 func Settle(ctx context.Context, tx pgx.Tx, r Receipt) error {
+	if r.Tokens == nil {
+		return Invalid
+	}
 	tag, err := tx.Exec(ctx, `UPDATE gov_usage SET tokens=$2,active=false
- WHERE id=$1 AND active AND $2 BETWEEN 0 AND tokens`, r.ID, r.Tokens)
+ WHERE id=$1 AND active AND $2 BETWEEN 0 AND tokens`, r.ID, *r.Tokens)
 	if err != nil {
 		return err
 	}

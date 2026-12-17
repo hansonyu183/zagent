@@ -21,7 +21,7 @@ document:work:read=allow
 document:work:space:folder:file:read=deny
 ```
 
-操作受工具总许可约束，拒绝优先。文档从来源到空间、目录、文件取最具体规则，动作支持 read、create、update、delete、share。网络模式支持 offline、allowlist（默认）、internet、intranet、open。目标按主机与端口允许或拒绝。网络执行端应提供解析后的 IP 和目标沙箱身份，其他沙箱恒拒绝。管理端策略验证不执行网络或文档请求。
+[工具服务](tools.md)部署和调用直接复用同一套权限计算，调用对应 operation:包名:call。操作受工具总许可约束，拒绝优先。文档从来源到空间、目录、文件取最具体规则，动作支持 read、create、update、delete、share。网络模式支持 offline、allowlist（默认）、internet、intranet、open。目标按主机与端口允许或拒绝。网络执行端应提供解析后的 IP 和目标沙箱身份，其他沙箱恒拒绝。管理端策略验证不执行网络或文档请求。
 
 ## 模型与费用
 
@@ -33,4 +33,4 @@ limits 完整替换范围配置，零表示不限。日月按上海时间和预�
 
 ## #29 验收
 
-按[管理验收](management.md#29-自动化验收)运行 tests/management/run.sh。脚本用真实 oit-go、隔离账套和合成身份验证目录及首次绑定，对照 Web、CLI、审计 API 和数据库，启动独立网关进程争用最后一个额度。2026-12-17 在 macOS arm64、Go 1.26.6、Node 26.5.0、PostgreSQL 17.12、Docker 29.5.2、oit-go fe74577b 实测。文档拒绝的 Web 与 CLI 操作编号前缀为 561ca2e7 和 7da512cf。四个并发请求仅一个获准，最终独立 SQL 回读 3 次、15 Token、55 微元。
+按[管理验收](management.md#29-自动化验收)运行 tests/management/run.sh。实际工具撤权另按[工具验收](tools.md#29-自动化验收)运行 tests/tools/acceptance.py。管理脚本用真实 oit-go、隔离账套和合成身份验证目录及首次绑定，对照 Web、CLI、审计 API 和数据库，启动独立网关进程争用最后一个额度。2026-12-17 在 macOS arm64、Go 1.26.6、Node 26.5.0、PostgreSQL 17.12、Docker 29.5.2、oit-go fe74577b 实测。文档拒绝的 Web 与 CLI 操作编号前缀为 6ad279d6 和 b9cdf62f。四个并发请求仅一个获准，最终独立 SQL 回读 3 次、15 Token、55 微元。

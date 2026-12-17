@@ -183,11 +183,11 @@ export async function verifyGovernance({
     assert.equal(out.stderr.toString().trim(), expected);
     if (expected || action === "settle") return;
     assert.ok(!out.stdout.toString().includes(secret));
+    const grant = JSON.parse(out.stdout);
     return {
-      ...JSON.parse(out.stdout),
+      ...grant,
       match:
-        out.output[3].toString() ===
-        (JSON.parse(out.stdout).version === 1 ? secret : rotated),
+        out.output[3].toString() === (grant.version === 1 ? secret : rotated),
     };
   }
   const reserve = (tokens, err) => gateway("reserve", { agent, tokens }, err);
@@ -199,6 +199,8 @@ export async function verifyGovernance({
   assert.equal((await report()).alert, "warning:day.cost");
   assert.equal((await call("alerts"))[0].reason, "warning:day.cost");
   await call("model", model, 409);
+  gateway("settle", { id: first.id }, "invalid configuration");
+  assert.equal((await report()).concurrent, 1);
   settle(first.id, 10);
   gateway("settle", { id: first.id, tokens: 10 }, "conflict");
   const rotated = randomBytes(16).toString("hex");

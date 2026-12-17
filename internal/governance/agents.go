@@ -111,17 +111,19 @@ type Operator struct {
 func (d Directory) Sync(ctx context.Context, tx pgx.Tx, ledger string, operators []Operator) (any, error) {
 	created := int64(0)
 	for _, op := range operators {
-		if ledger == "" || op.ID == "" {
+		if op.ID == "" {
 			return nil, Invalid
 		}
-		id := fmt.Sprintf("oit-%x", sha256.Sum256([]byte(ledger+"\x00"+op.ID)))[:36]
+		var id string
 		prior, err := d.Identities.Lookup(ctx, oit.Identity{Ledger: ledger, Operator: op.ID})
 		if err == nil {
 			if prior.Kind == oit.Dedicated {
 				continue
 			}
 			id = prior.Agent
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		} else if errors.Is(err, pgx.ErrNoRows) {
+			id = fmt.Sprintf("oit-%x", sha256.Sum256([]byte(ledger+"\x00"+op.ID)))[:36]
+		} else {
 			return nil, err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO gov_agents(id,department,ledger,operator) VALUES($1,'',$2,$3)

@@ -66,7 +66,7 @@ func (u session) operators(ctx context.Context) ([]governance.Operator, int) {
 			Rows     []governance.Operator
 		}
 	}
-	if code := u.request(ctx, "GET", "/mup/mup_user/users", nil, &out); code != 200 {
+	if code := u.request(ctx, "GET", directoryPath, nil, &out); code != 200 {
 		return nil, code
 	}
 	if out.Data.Resource != "users" {
