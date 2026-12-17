@@ -38,14 +38,14 @@ func (d *Directory) apply(ctx context.Context, tx pgx.Tx, ledger string, old, no
 		return err
 	}
 	for _, m := range members {
-		if err := d.change(ctx, tx, ledger, m, old[m.Operator], now); err != nil {
+		if err := change(ctx, tx, ledger, m, old[m.Operator], now); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (d *Directory) change(ctx context.Context, tx pgx.Tx, ledger string, m member, previous Person, now roster) error {
+func change(ctx context.Context, tx pgx.Tx, ledger string, m member, previous Person, now roster) error {
 	b := oit.Binding{Agent: m.Agent, Identity: oit.Identity{Ledger: ledger, Operator: m.Operator}}
 
 	p, ok := now[m.Operator]
@@ -78,7 +78,7 @@ func (d *Directory) change(ctx context.Context, tx pgx.Tx, ledger string, m memb
 		}
 	}
 	if departed {
-		return d.depart(ctx, tx, b, previous.ConfirmedDeparture)
+		return depart(ctx, tx, b, previous.ConfirmedDeparture)
 	}
 	if p.available() {
 		if !p.Top && !now[p.Superior].available() {
@@ -95,32 +95,17 @@ func (d *Directory) change(ctx context.Context, tx pgx.Tx, ledger string, m memb
 	return nil
 }
 
-func (d *Directory) depart(ctx context.Context, tx pgx.Tx, b oit.Binding, already bool) error {
+func depart(ctx context.Context, tx pgx.Tx, b oit.Binding, already bool) error {
 	if !already {
 		if err := event(ctx, tx, b, "handover"); err != nil {
 			return err
 		}
 	}
-	rows, err := tx.Query(ctx, "SELECT id FROM gov_agents WHERE (id=$1 OR owner_id=$1) AND enabled ORDER BY id FOR UPDATE", b.Agent)
-	if err != nil {
-		return err
-	}
-	agents, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	directory := governance.Directory{Identities: d.ids}
-	for _, id := range agents {
-		enabled := false
-		if _, err = directory.Activate(ctx, tx, governance.Activation{Agent: id, Enabled: &enabled}); err != nil {
-			return err
-		}
-		if id == b.Agent {
-			continue
-		}
-		if err = event(ctx, tx, oit.Binding{Agent: id, Identity: b.Identity}, "owner-left"); err != nil {
-			return err
-		}
-	}
-	return nil
+	// Only agents actually disabled by this departure need an owner event.
+	_, err := tx.Exec(ctx, `WITH stopped AS (
+ UPDATE gov_agents SET enabled=false WHERE (id=$1 OR owner_id=$1) AND enabled
+ RETURNING id)
+ INSERT INTO org_events(ledger,operator,agent,action)
+ SELECT $2,$3,id,'owner-left' FROM stopped WHERE id<>$1`, b.Agent, b.Ledger, b.Operator)
+	return err
 }

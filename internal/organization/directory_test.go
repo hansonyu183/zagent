@@ -15,7 +15,7 @@ import (
 func TestOrganization(t *testing.T) {
 	name := os.Getenv("ZA39_DATABASE")
 	if name == "" {
-		t.Skip("run tests/oit/identity.sh")
+		t.Skip("use a fresh isolated PostgreSQL database as ZA39_DATABASE")
 	}
 	ctx := context.Background()
 	must := func(err error) {

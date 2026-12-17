@@ -37,4 +37,4 @@
 按[隔离环境要求](oit-identity.md)运行 `tests/oit/identity.sh monitor`，另用 `ZA48_REVOKE=monitor tests/oit/identity.sh monitor` 验证监控方撤权。macOS arm64、Go 1.26.6、PostgreSQL 18.4、oit-go 7c31386 干净构建。每轮新建隔离合成账套。
 
 - TestMonitorBatches 通过真实 #47 Queue 重复 tick，三批漏跑各自命中并暂停，第四批缩小交集后无匹配，第五批撤销一方 OIT 权限后停止。独立服务 API 和 SQL 核对合成账单 26 的余额 37.25，回读批次状态并拒绝旧尝试、身份互换及重放。仅为在线独立验证，未验真实停机唤醒和微信送达。
-- TestOrganization 使用合成组织输入和独立 PostgreSQL 验证人员变化、过期暂停及撤销失败保留待办。未计为真实组织同步或离职。#50 渠道、#51 派发及完整 #29 业务 4 联验仍待完成。
+- 设 PGHOST 指向隔离实例，ZA39_DATABASE 指向新建的空库，执行 `go test -count=1 -race -run '^TestOrganization$' ./internal/organization`。用合成组织输入验证人员变化、过期暂停及撤销失败保留待办。未计为真实组织同步或离职。#50 渠道、#51 派发及完整 #29 业务 4 联验仍待完成。
