@@ -15,7 +15,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/sandbox"
 )
 
-func TestDocker(t *testing.T) {
+func dockerHost(t *testing.T, image string) (func(...string) string, func(string, string, string, int) string, func()) {
 	socket := os.Getenv("ZAGENT_SOCKET")
 	if socket == "" {
 		t.Skip("set ZAGENT_SOCKET for real Docker acceptance")
@@ -30,7 +30,7 @@ func TestDocker(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	newHost := func() *httptest.Server {
-		return httptest.NewServer(sandbox.New(socket, "zagent-test:34", func(r *http.Request) bool {
+		return httptest.NewServer(sandbox.New(socket, image, func(r *http.Request) bool {
 			return r.Header.Get("Authorization") == "Bearer test-admin"
 		}))
 	}
@@ -58,6 +58,11 @@ func TestDocker(t *testing.T) {
 		}
 		return string(data)
 	}
+	return docker, call, func() { host.Close(); host = newHost() }
+}
+
+func TestDocker(t *testing.T) {
+	docker, call, restartHost := dockerHost(t, "zagent-test:34")
 	prefix := fmt.Sprintf("test%d", time.Now().UnixNano())
 	foreign := docker("create", "--name", "zagent-"+prefix, "zagent-test:34")
 	t.Cleanup(func() { docker("rm", "-f", foreign) })
@@ -101,8 +106,7 @@ func TestDocker(t *testing.T) {
 		if docker("inspect", "-f", "{{.State.Status}}", id) != "exited" {
 			t.Fatal("not stopped")
 		}
-		host.Close()
-		host = newHost()
+		restartHost()
 		call("POST", a+"/start", "", 204)
 		call("POST", a+"/restart", "", 204)
 		docker("exec", id, "sh", "-ec", `test "$(cat "$1")" = "$1"; test "$(cat /etc/agent.conf)" = "$1"; tree --version`, "sh", a)
