@@ -45,6 +45,9 @@ def verify(stack):
     check("hot")
     inbox = dict(host, PGDATABASE="inbox")
     assert sql(inbox, "SELECT count(*) FROM freehand_messages") == ["0"]
+    sql(inbox, "ALTER TABLE freehand_messages RENAME COLUMN payable_filters TO absent")
+    check("missing")
+    sql(inbox, "ALTER TABLE freehand_messages RENAME COLUMN absent TO payable_filters")
     sql(inbox, "ALTER TABLE freehand_messages RENAME TO unavailable")
     check("missing")
     assert sql(host, schedule) == before
