@@ -24,7 +24,7 @@ def calls_log(cid):
     return docker("exec", cid, "sh", "-ec", "if test -f collab.calls; then cat collab.calls; fi")
 
 
-def verify(stack, scenario):
+def verify(stack, scenario, signed):
     assert not docker("ps", "-aq")
     settings = dict(ZAGENT_SOCKET=os.environ["ZAGENT_SOCKET"], ZAGENT_RPC_GATEWAY="https://gateway.test/v1",
                     ZAGENT_FREEHAND_GATEWAY="https://gateway.test/v1")
@@ -49,6 +49,11 @@ def verify(stack, scenario):
         "listen": "127.0.0.1:" + port,
         "ledgers": [dict(id="trial", driver="postgres", schema="isolated", dsn="dbname=postgres_ledger sslmode=disable")],
     }))
+    for operator in ("worker", "manager"):
+        home = root / operator
+        home.mkdir()
+        (home / "config").symlink_to(root / "config")
+        (home / "signer").symlink_to(src.parent / operator)
     driver = dict(host, ZA39_PORT=port, ZA39_DATABASE="postgres", ZA39_BIN=str(root))
     for agent, operator in (("alice", "worker"), ("bob", "manager")):
         govern("create", id=agent, department=agent, kind="user", ledger="trial", operator=operator)
@@ -76,10 +81,13 @@ def verify(stack, scenario):
         verify_withdrawal(root, driver, targets, scenario)
         return
 
+    modes = ("revoke", "send") if signed else ("pause", "revoke", "send", "expire")
+    driver["ZA49_MODES"] = ",".join(modes)
+
     def evidence(pending):
         rows, calls = [], {a: [] for a in targets}
         for sender, target in RESPONDER.items():
-            for mode in ("send", "pause", "revoke", "expire"):
+            for mode in modes:
                 task = sender + "-" + mode
                 state = "pending" if pending else ("revoked" if mode == "revoke" else "approved")
                 actor = "" if pending else OWNERS.get(target, target)
@@ -200,5 +208,7 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--withdraw", dest="scenario", action="store_const", const="Withdraw")
     group.add_argument("--dispatch", dest="scenario", action="store_const", const="Dispatch")
+    group.add_argument("--signed", action="store_true", help="only signed approval, return and revocation")
+    args = parser.parse_args()
     with ExitStack() as stack:
-        verify(stack, parser.parse_args().scenario)
+        verify(stack, args.scenario, args.signed)
