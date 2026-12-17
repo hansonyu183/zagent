@@ -25,8 +25,14 @@ func (f FreehandInstaller) CheckInstalled(ctx context.Context, tx pgx.Tx, agent 
 	if err != nil {
 		return FreehandState{}, err
 	}
-	if !wake && c.State.Status != "running" {
-		return FreehandState{}, nil
+	if !wake {
+		switch c.State.Status {
+		case "created", "exited":
+			return FreehandState{}, nil
+		case "running":
+		default:
+			return FreehandState{}, errors.New("sandbox unavailable")
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
