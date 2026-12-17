@@ -12,8 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var server = oittest.Server
-
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -61,7 +59,7 @@ func checkReceipts(t *testing.T, s *Service, r Request, ledgers ...string) {
 
 func TestSeparateOwners(t *testing.T) {
 	ctx := context.Background()
-	s, err := New(ctx, database(t, ""), server, nil, nil)
+	s, err := New(ctx, database(t, ""), oittest.Server, nil, nil)
 	must(t, err)
 	sessions := map[string]string{}
 	for ledger, agent := range map[string]string{"east": "alice", "west": "bob"} {
@@ -84,7 +82,7 @@ func TestSeparateOwners(t *testing.T) {
 func TestBinding(t *testing.T) {
 	ctx := context.Background()
 	db := database(t, "")
-	s, err := New(ctx, db, server, nil, nil)
+	s, err := New(ctx, db, oittest.Server, nil, nil)
 	must(t, err)
 	east := Binding{"alice", Identity{"east", "worker"}}
 	west := Binding{"alice", Identity{"west", "worker"}}
