@@ -50,10 +50,12 @@ def offline_sandbox(stack, image):
     return name
 
 
-def configuration_fixture(stack):
+def configuration_fixture(stack, *, bot_owner="alice"):
     root, env = management(stack, OIT_URL=OIT)
     govern = governance(root, env)
-    bind(stack, root, env, govern)
+    if bot_owner != "alice":
+        govern("create", id=bot_owner, kind="user")
+    bind(stack, root, env, govern, bot_owner=bot_owner)
     govern("department", agent="alice", department="sales")
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
     profiles = {row["id"]: row for row in govern("agents")}
