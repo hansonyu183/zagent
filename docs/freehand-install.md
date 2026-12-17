@@ -1,6 +1,14 @@
 # Freehand 沙箱安装 · #40 A
 
-沿用 [C 的发布对象、摘要和加载判定](freehand.md#受信宿主校验与原生加载回执40)。A 只提供[受信宿主 Go 入口](../internal/sandbox/install.go)，不注册管理路由，不启动沙箱，不持有模型凭证。
+沿用 [C 的发布对象、摘要和加载判定](freehand.md#受信宿主校验与原生加载回执40)。[安装器](../internal/sandbox/install.go)由受信宿主调用，不注册管理路由，不持有模型凭证。
+
+## 新建独立 Agent 的首次安装
+
+仅用于已启用、尚未接入业务、无调度记录和容器的独立 Agent。先按下方准备空白配额卷与派生镜像，设定管理库 PG 环境、ZAGENT_SOCKET、ZAGENT_IMAGE（镜像 ID）及 ZAGENT_FREEHAND_GATEWAY。在仓库根目录运行 `go run ./cmd/zagent-first-install -agent bot -disk 256 -version 1`，按实际卷大小（MiB）和治理 configuration 的 desiredVersion 填写。默认 1 CPU、512 MiB，可用 -cpus 和 -memory 指定。
+
+命令独占新调度行和配额容器创建名 `za-stage-<Agent>`，拒绝已有目标和非空工作区。仅安装事务按新容器 ID 访问，InstallPaused 提交后才改名为 `zagent-<Agent>`。收到含 appliedVersion 的回读回执后再接入业务。失败须核查暂存名、正式名、工作区与登记，禁止直接改名放行。在线更新仍需下述排空条件。
+
+隔离回放使用独占空引擎、256 MiB 的 za-data-bot 新卷、上述镜像设置及 OIT_SRC 指向本地 oit-go，预留 127.0.0.1:18737 后运行 `python3 -B -m tests.runtime.first_install`。
 
 ## 给 D 的调用顺序
 

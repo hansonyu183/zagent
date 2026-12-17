@@ -12,7 +12,22 @@ const configDir = "/run/zagent"
 const freehandLabel = "com.zagent.freehand"
 const diskLabel = "com.zagent.diskMiB"
 
+type creation struct{ ID string }
+
 func (m *manager) create(ctx context.Context, id string, limits resources) int {
+	var created creation
+	code := m.createContainer(ctx, id, limits, &created)
+	if code != 200 || limits.DiskMiB == 0 {
+		return code
+	}
+	return m.publish(ctx, id, created.ID)
+}
+
+// Quota creators reserve the same private name until the workspace can
+// be exposed. Ordinary creation publishes immediately, while first install
+// retains the reservation through the governance commit.
+func (m *manager) createContainer(ctx context.Context, id string, limits resources, created *creation) int {
+	name := "zagent-" + id
 	labels := map[string]string{owner: id}
 	host := struct {
 		resources
@@ -25,6 +40,7 @@ func (m *manager) create(ctx context.Context, id string, limits resources) int {
 	}{resources: limits, NetworkMode: "none", CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"}, Init: true, PidsLimit: 256}
 	image := m.image
 	if limits.DiskMiB != 0 {
+		name = "za-stage-" + id
 		volume := "za-data-" + id
 		var v struct {
 			Driver          string
@@ -53,10 +69,20 @@ func (m *manager) create(ctx context.Context, id string, limits resources) int {
 		host.Tmpfs = map[string]string{"/tmp": "size=64m,nodev,nosuid,noexec"}
 		host.Binds = []string{volume + ":/workspace"}
 	}
-	return m.engine(ctx, "POST", "containers/create?name=zagent-"+id, map[string]any{
+	return m.engine(ctx, "POST", "containers/create?name="+name, map[string]any{
 		"Image": image, "WorkingDir": "/workspace", "Labels": labels,
 		"Volumes": map[string]struct{}{"/workspace": {}}, "HostConfig": host,
-	}, nil)
+	}, decode(created))
+}
+
+func (m *manager) publish(ctx context.Context, agent, id string) int {
+	code := m.engine(ctx, "POST", "containers/"+id+"/rename?name=zagent-"+agent, nil, nil)
+	if code == 409 {
+		// A conflicting name was not published. Never remove by name or
+		// on an ambiguous transport error.
+		m.engine(ctx, "DELETE", "containers/"+id+"?force=1&v=1", nil, nil)
+	}
+	return code
 }
 
 // A quota sandbox has exactly one persistent workspace. Only the
