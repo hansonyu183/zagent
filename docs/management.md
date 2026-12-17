@@ -39,14 +39,14 @@ go run ./cmd/zagentctl audit "$OPERATION_ID" < "$PASSWORD_FILE"
 
 ## #29 自动化验收
 
-在独立测试引擎和上述独立 PostgreSQL 容器执行。需 psql、createdb、dropdb、curl，空闲端口 18737 和 18738。先完成 Web 构建，设置 ZAGENT_SOCKET。测试镜像需支持 sleep 命令，下面复用数据库镜像启动无网络的临时容器。OIT_SRC 默认指向相邻 oit-go 检出，仅构建到临时目录。
+在独立测试引擎和上述独立 PostgreSQL 容器执行。需 psql、createdb、dropdb、curl、openssl，空闲端口 18737 和 18738。先完成 Web 构建，设置 ZAGENT_SOCKET。测试镜像需支持 sleep 命令，下面复用数据库镜像启动无网络的临时容器。OIT_SRC 默认指向相邻 oit-go 检出，仅构建到临时目录。
 
 ```sh
 (cd web && pnpm exec playwright install chromium)
 ZAGENT_IMAGE=postgres:17-alpine tests/management/run.sh
 ```
 
-脚本新建并清理两个临时数据库，用合成账套运行真实 oit-go。通过独立会话 API 和账套 SQL 核实操作员，以 REST、CLI、Chromium 操作管理服务，重启后对照 REST、SSE 和独立 SQL。标准输出列版本和脱敏操作编号。
+脚本新建并清理管理、账套和离线授权三个临时数据库。真实 oit-go 需包含 [绑定授权](oit-identity.md)及对应建表脚本。另见 [#46 停机核验与渠道契约草案](oit-entry.md)。通过独立会话 API 和账套 SQL 核实操作员，以 REST、CLI、Chromium 操作管理服务，重启后对照 REST、SSE 和独立 SQL。标准输出列版本和脱敏操作编号。
 
 2026-12-17 在 macOS arm64、Go 1.26.6、Docker Engine 29.5.2、PostgreSQL 17.12、Node 26.5.0、Playwright 1.61.1、@zerp/ui 0.52.0 mobile-summary、oit-go 2b4c77416a924f22cac10ab8f1b5fdcd76dace61 实测通过。以下为该轮操作编号前八位，临时库在取证后删除。
 

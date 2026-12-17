@@ -10,8 +10,11 @@ export async function verifyGovernance({
   worker,
   sql,
   proofs,
+  start,
+  stop,
+  verifyOperator,
 }) {
-  const headers = await login(local);
+  let headers = await login(local);
   const user = await login(worker);
   const operator = await login(manager);
   async function call(action, input = {}, expected = 200, auth = headers) {
@@ -66,8 +69,9 @@ export async function verifyGovernance({
     {
       env: {
         ...process.env,
-        ZA41_WORKER: proofs.worker,
-        ZA41_MANAGER: proofs.manager,
+        ZA41_WORKER: proofs.worker.token,
+        ZA46_CSRF: proofs.worker.csrfToken,
+        ZA41_MANAGER: proofs.manager.token,
       },
     },
   );
@@ -279,6 +283,65 @@ export async function verifyGovernance({
   for (const value of [secret, rotated]) assert.ok(!dump.includes(value));
   console.log(
     "key rotation, revocation, single model, daily/monthly caps and concurrent limit OK",
+  );
+  // #46 exercises the offline grant and policy persistence separately.
+  const check = { agent, resource: "operation:oit:post" };
+  await call("template", {
+    name: "personal",
+    rules: { "tool:oit": "allow", [check.resource]: "confirm" },
+  });
+  assert.equal((await call("check", check)).decision, "confirm");
+  const operations = () => sql("select count(*) from management_operations");
+  const before = operations();
+  await stop();
+  await assert.rejects(
+    fetch(base + "/status"),
+    (err) => err.cause?.code === "ECONNREFUSED",
+  );
+  const ledger = (query) => sql(query, process.env.LEDGER_DB);
+  const receipt = () =>
+    ledger("select amount from isolated.ebs_vr where voucher_id=1");
+  const amount = receipt();
+  assert.equal(amount, "11.25");
+  const independent = (await verifyOperator(worker)).token;
+  const lookup = () =>
+    fetch("http://127.0.0.1:18737/api/v1/sup/v_ab/by-number/AB-1", {
+      headers: {
+        "X-OIT-Client": "service",
+        "X-OIT-Ledger": worker.ledger,
+        Authorization: "Bearer " + independent,
+      },
+    });
+  const response = await lookup();
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).nativeAmount, amount);
+  function read(denied) {
+    execFileSync(
+      "go",
+      ["test", "-count=1", "-run", "^TestBoundRead$", "./tests/management"],
+      {
+        env: {
+          ...process.env,
+          ZA46_AMOUNT: amount,
+          ZA46_DENIED: denied ? "1" : "0",
+        },
+        stdio: "inherit",
+      },
+    );
+  }
+  read(false);
+  ledger(
+    "update isolated.mup_role_priv set actions='' where role_id='buyer' and priv_obj_id='v_ab'",
+  );
+  read(true);
+  assert.equal((await lookup()).status, 403);
+  assert.equal(operations(), before);
+  await start();
+  headers = await login(local);
+  assert.equal((await call("check", check)).decision, "confirm");
+  assert.equal(receipt(), amount);
+  console.log(
+    "management stopped: offline AB read/API/SQL agree, source revocation denied; confirm policy persisted",
   );
 }
 

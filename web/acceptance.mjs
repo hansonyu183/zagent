@@ -64,7 +64,8 @@ async function verifyOperator({ operator, password, ledger }) {
     body: JSON.stringify({ operator, password }),
   });
   assert.equal(auth.status, 200);
-  headers.Authorization = "Bearer " + (await auth.json()).token;
+  const proof = await auth.json();
+  headers.Authorization = "Bearer " + proof.token;
   const session = await (await fetch(url, { headers })).json();
   assert.deepEqual(
     [session.ledger, session.operator, session.administrator],
@@ -80,7 +81,7 @@ async function verifyOperator({ operator, password, ledger }) {
     operator + "|A|N",
   );
   console.log("oit-go API and ledger agree", operator);
-  return headers.Authorization.slice(7);
+  return proof;
 }
 try {
   const proofs = {
@@ -291,7 +292,18 @@ try {
     );
   }
   assert.equal(new Set(actors.values()).size, cases.length);
-  await verifyGovernance({ base, login, local, manager, worker, sql, proofs });
+  await verifyGovernance({
+    base,
+    login,
+    local,
+    manager,
+    worker,
+    sql,
+    proofs,
+    start,
+    stop,
+    verifyOperator,
+  });
 } finally {
   await stop();
 }
