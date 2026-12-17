@@ -9,8 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/hansonyu183/zagent/internal/oit"
 )
 
 //go:embed contracts.py
@@ -19,6 +19,10 @@ var consumer string
 // One serial stream per host. Cache the verified adapter contract only, never
 // the operator's catalog, token or authorization decision.
 type release struct {
+	Purchase []struct {
+		Tool      string
+		Resources []string
+	}
 	Reads                                                   []struct{ Tool, Module, Resource, Operation string }
 	Payables                                                struct{ Tool, Revision, Route string }
 	Revision, Version, Model, Module, Tool, Object, Voucher string
@@ -60,6 +64,5 @@ func (r *release) sync(ctx context.Context) error {
 }
 
 func (r release) validNumber(n string) bool {
-	return n != "" && n != "." && n != ".." && strings.TrimSpace(n) == n &&
-		utf8.RuneCountInString(n) <= r.Limit && strings.IndexFunc(n, unicode.IsControl) < 0
+	return oit.ValidVoucherNumber(n, r.Limit)
 }
