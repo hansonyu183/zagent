@@ -25,11 +25,10 @@ func TestFirstSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	type signed struct {
+	var messages []struct {
 		Message       json.RawMessage
 		Deliver, Read string
 	}
-	var messages []signed
 	if json.Unmarshal(raw, &messages) != nil || len(messages) != 4 {
 		t.Fatal("missing Prepare output")
 	}
@@ -104,17 +103,12 @@ func TestFirstSend(t *testing.T) {
 		if err := b.DeliverPrepared(ctx, messages[2].Message, messages[2].Deliver); !errors.Is(err, freehand.ErrUnknown) || calls != 0 {
 			t.Fatal("old session continued", err)
 		}
-		raw, err := os.ReadFile(os.Getenv("ZA40_FRESH"))
-		var fresh signed
-		if err != nil || json.Unmarshal(raw, &fresh) != nil {
-			t.Fatal("missing new conversation")
-		}
+		pair, want = messages[3:], "fresh-v2"
 		allowed = false
-		if b.DeliverPrepared(ctx, fresh.Message, fresh.Deliver) == nil {
+		if b.DeliverPrepared(ctx, pair[0].Message, pair[0].Deliver) == nil {
 			t.Fatal("delivery bypassed current authorization")
 		}
 		allowed = true
-		pair, want = []signed{fresh}, "fresh-v2"
 	case "hot":
 		pair, entry, want = messages[2:], "business", "continued"
 	default:
