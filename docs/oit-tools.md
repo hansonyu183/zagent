@@ -83,13 +83,17 @@ TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工
 
 - 宿主在 Wait 前将账套、当前绑定操作员和单号加密存入 oit_ab_requests，认证数据包含 Agent 与执行键。复用 ZAGENT_OIT_SEAL_KEY 分域派生 AES-GCM 和证据摘要密钥。
 - 仅当前策略为 confirm 且调用与原请求相符时进入等待。登记失败返回 unavailable，成功只回 confirm。原请求即使遇到策略变化也不会进入普通查询的披露路径。
-- 按 [#67 固定契约](https://github.com/hansonyu183/zagent/blob/19dced64ec339e5b738df924c6f058dd438a6819/docs/oit-entry.md#46-独立宿主等待和管理恢复对账)，首次登记调用 Wait，管理停机时仍可登记。恢复只调用 Reconcile。宿主与管理进程使用同一受信系统账号、平台库和独占 0700 目录下的绝对路径 `ZAGENT_CONFIRM_SOCKET`，不传给沙箱。两端回读的 ID、状态一致才算对账成功。管理不可达、记录缺失或复核失败时返回 unavailable，保留原键，不补建或换键重投。对账不能充当 Ready。
+- 按 [#67 固定契约](https://github.com/hansonyu183/zagent/blob/15d1d17e41e05c232ef11a688c8d3b29a5bb57d7/docs/oit-entry.md#46-独立宿主等待和管理恢复对账)，首次登记调用 Wait，管理停机时仍可登记。恢复只调用 Reconcile。宿主与管理进程使用同一受信系统账号、平台库和独占 0700 目录下的绝对路径 `ZAGENT_CONFIRM_SOCKET`，不传给沙箱。两端回读的 ID、状态一致才算对账成功。管理不可达、记录缺失或复核失败时返回 unavailable，保留原键，不补建或换键重投。对账不能充当 Ready。
 - Current 传回原键调用 abCurrent，按绑定重新换取离线授权并查当前单据范围。绑定和操作由宿主提供，单号的 HMAC-SHA256 同时用作 Target 和 Parameters，金额的独立域摘要用作 Baseline。只核对该只读投影，不代表凭证版本。等待记录留在管理端。
 - 含 #67 的集成树使用 `go build -tags oit_wait ./cmd/oit-tools` 和 `tests/oit/identity.sh wait`。独立 #69 未链接 #67 时，普通通道仅暂停，-begin 可保存原请求，但登记和续办返回 unavailable。此时仅保存的原请求没有等待记录，后续对账也不会补建。
 
-### 批准后的单次读取（#67 19dced6）
+### 批准后的单次读取（#67 15d1d17e）
 
-受信宿主内部的 `deliver` 只接受原持久键、确认 ID 和受信管理生命周期回调。它恢复原操作并调用一次 Consume，仅在本次 Current 内保留重新核权取得的 AB 结果。提交成功且交付前 Ready 仍通过才返回该结果。失败即丢弃，提交未知时只能按原键对账，不补查或重投。等待和对账不保留结果。工具报文、CLI 和 Freehand 均未新增消费入口。正式跨进程 Ready 与员工证明递交仍缺，不能交付。
+受信宿主内部的 `deliver` 按原持久键和确认 ID 交付。每次尝试通过 [WatchManager](https://github.com/hansonyu183/zagent/blob/15d1d17e41e05c232ef11a688c8d3b29a5bb57d7/docs/oit-entry.md#46-消费期间的管理实例核验) 新建专用连接，将同一连接的 Ready 交给 Consume，提交成功后在返回前再核验一次。只返回本次 Current 核权取得的 AB 结果。检查失败即丢弃，不重连、不重投。结果未知时由受信宿主用原键执行 `-resume` 对账，不补发。管理可用性只在各检查时点成立，无法与提交及披露组成原子操作。工具报文、CLI 和 Freehand 均未新增消费入口。实际员工证明递交和正式渠道调用仍未接通。
+
+临时 TestLocalDelivery 竞态联验使用独立 zagent 管理进程、私有 Unix 套接字和管理包内临时 Ed25519 测试签名。真实 oit-go 29df540、PostgreSQL 18.4、回环 39493。重建工具宿主后，正常消费仅发出一次 AB 按号查询，west 合成 AB-1 的来源和金额 22.50 经独立 API 和 SQL 核对。另一次在 AB 查询响应返回宿主前重启管理进程，新进程已监听同一路径，旧连接仍失败，宿主无数据、无重试。按原键对账仍为原 ID、approved。SQL 共两条记录，仅一条 consumed。
+
+#### 前版受控生命周期联验（#67 19dced6）
 
 临时隔离联验使用管理包内的临时 Ed25519 测试签名、私有决定方法和受控生命周期。真实 oit-go 29df540、PostgreSQL 18.4、回环 39493。重建宿主后，批准的请求在消费时只发出一次 AB 按号查询，west 合成 AB-1 的来源与金额 22.50 经独立 API 和 SQL 核对。拒绝、缺 Ready、错配 ID 和重放均无数据。提交成功后在交付前停止生命周期，SQL 已为 consumed，仍无数据。未验证真实员工渠道或提交丢回执。
 
