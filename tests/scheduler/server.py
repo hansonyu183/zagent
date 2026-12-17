@@ -10,6 +10,14 @@ binary = "kit/zagent-scheduler"
 agent = "load0"
 
 
+def guest_env():
+    public = dict(PATH=str(Path("kit").resolve()) + ":" + os.environ["PATH"],
+                  PGHOST=str(Path("socket").resolve()), PGUSER="postgres", PGDATABASE="postgres",
+                  ZAGENT_SOCKET="/var/run/docker.sock")
+    manager = dict(line.split("=", 1) for line in Path("manager.env").read_text().splitlines())
+    return public, manager
+
+
 def before(api):
     observe()
     box = provision(api, 1)[agent]
@@ -75,10 +83,8 @@ if __name__ == "__main__":
         os.execv(binary, [binary, *client("stop.sh")])
     if not __debug__ or mode not in ("before", "after"):
         sys.exit("run before/after with assertions enabled")
-    os.environ.update(PATH=str(Path("kit").resolve()) + ":" + os.environ["PATH"],
-                      PGHOST=str(Path("socket").resolve()), PGUSER="postgres", PGDATABASE="postgres",
-                      ZAGENT_SOCKET="/var/run/docker.sock")
-    env = dict(line.split("=", 1) for line in Path("manager.env").read_text().splitlines())
+    public, env = guest_env()
+    os.environ.update(public)
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     if mode == "after":
         prior = json.loads(sys.stdin.read())
