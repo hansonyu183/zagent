@@ -10,6 +10,18 @@ import time
 from pathlib import Path
 
 
+def postgres(stack, root):
+    cluster = root / "data"
+    subprocess.run(
+        ["initdb", "-D", cluster, "-U", "postgres", "--auth=trust", "--no-locale", "-E", "UTF8"],
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+    ctl = ["pg_ctl", "-D", cluster, "-s", "-w"]
+    subprocess.run([*ctl, "-l", root / "pg.log", "-o", f"-k {root} -h ''", "start"], check=True)
+    stack.callback(subprocess.run, [*ctl, "stop"], check=True)
+
+
 def management(stack, **options):
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
     subprocess.run(
@@ -30,15 +42,7 @@ def management(stack, **options):
         "ZAGENT_PASSWORD": secrets.token_hex(20),
         "ZAGENT_VAULT_KEY": secrets.token_hex(32),
     }
-    cluster = root / "data"
-    subprocess.run(
-        ["initdb", "-D", cluster, "-U", "postgres", "--auth=trust", "--no-locale", "-E", "UTF8"],
-        stdout=subprocess.DEVNULL,
-        check=True,
-    )
-    ctl = ["pg_ctl", "-D", cluster, "-s", "-w"]
-    subprocess.run([*ctl, "-l", root / "pg.log", "-o", f"-k {root} -h ''", "start"], check=True)
-    stack.callback(subprocess.run, [*ctl, "stop"], check=True)
+    postgres(stack, root)
     service = stack.enter_context(subprocess.Popen([root / "zagent"], env=env))
     stack.callback(service.terminate)
     for _ in range(100):

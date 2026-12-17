@@ -139,3 +139,30 @@ WHERE s.instance=:'instance'::uuid AND s.snapshot=:'snapshot'
 在一次性空白引擎上按[安装验收](freehand-install.md#定向验收)准备镜像和专用 PostgreSQL，卷改用 `tests/runtime/volume.sh a52cfg 256`，同样初始化卷根属主。另需 restic、本机只读 oit-go 源码和空闲的本机 39526 端口。执行 `ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' za40:install) tests/oit/identity.sh configuration`。用例创建临时密钥、仓库和合成账套，清空本次生成的源文件后复用专用卷。结束后丢弃测试卷。
 
 2026-12-17 本机隔离实测使用 PostgreSQL 18.4、restic 0.20.0、Docker 29.5.2、Freehand 0.1.5 和 oit-go d323679。整机快照后撤销旧模型密钥，导入新库并恢复工作区。重新绑定和启用仍无法沿用旧授权预留模型或加载旧配置。新旧期望版本均为 1，旧容器发布被拒绝，当前发布前未确认，成功后核对原生文件与两张回执表。未接入在线流量、付费模型或异机。
+
+### 可写根的 Docker init 挂载点（#52）
+
+托管沙箱启用 `--init`。可写根备份在排除工作区挂载点后，只接受空差异或完整的 Docker init 差异。传统布局为 `C /sbin` 和 `A /sbin/docker-init`。合并 /usr 的布局为 `C /usr`、`C /usr/sbin` 和 `A /usr/sbin/docker-init`。仅有父目录变化、替换文件或额外系统层改动均拒绝备份。
+
+在一次性空白引擎设置 ZAGENT_SOCKET 和 DOCKER_HOST，准备本地 Go 依赖、Python 3、PostgreSQL、restic 和私有 TMPDIR。直接构建原镜像，不预置挂载点。
+
+```sh
+docker build -t za52init:base adapters/freehand
+LC_ALL=C GOPROXY=off ZAGENT_IMAGE=za52init:base python3 -B -m tests.recovery.docker_init
+```
+
+2026-12-17，Docker 29.5.2、Freehand 0.1.5、PostgreSQL 18.4、restic 0.20.0。原镜像复现手动备份 409。修复后同镜像备份成功，独立恢复快照并从工作区归档读回合成文件。沙箱用户另写 /opt/zagent/untracked 后返回 409，原文件仍可读，仓库未新增快照。
+
+### 独立 Agent 历史归属核对（#52）
+
+使用空白专用 Docker 引擎，设置 ZAGENT_SOCKET 指向该引擎。准备本机缓存的 Go 依赖、PostgreSQL、Python 3、restic 和私有 TMPDIR。脚本创建仅监听临时 Unix 套接字的数据库、回环管理服务、随机密钥和本地仓库。只验证平台数据，不创建工作容器。
+
+```sh
+GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/recovery/owner.py
+```
+
+通过治理 API 创建同属一人的三个独立 Agent，分别通过调度入口生成一个未取消的排队批次。手动加密备份后停止源管理服务。当前没有负责人变更 API，仅在测试权威库通过 SQL 改变 owner_id，保持启用状态和调度策略不变。每次核对期间冻结源库，不启动执行端。用 zagent-recovery 恢复到新库，分开核对身份、启用、计划放行和实际领取。
+
+本项只验证 [#21](https://github.com/hansonyu183/zagent/issues/21) 的恢复端隔离。核对与调度控制命令由受信宿主执行，不代表原负责人登录。未覆盖 [#57](https://github.com/hansonyu183/zagent/issues/57) 的人员转交、旧用户会话授权、任务接收确认、审批权迁移、工作区移交或异机恢复。
+
+2026-12-17 本机 PostgreSQL 18.4、restic 0.20.0、Docker 29.5.2 实测。三批历史记录均为 queued。备份后换负责人，身份核对拒绝，启用返回 409，仍停用且隔离，领取返回 403。另一组先核实身份、启用并重新分配调度权限，再变更权威库负责人，计划放行拒绝，领取为空。两次拒绝后所有放行时间仍为空，在线计划和批次均为零。归属不变的对照经核权放行，只有原批次 3 进入第 2 轮 running。

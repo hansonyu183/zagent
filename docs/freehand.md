@@ -23,6 +23,17 @@
 - stdout 为当前用户的私有 JSON 行，含 session、model_call、tool_start、tool_end、text 增量及 completed 最终回复。stderr 为操作日志，正常完成含模型及会话累计用量。按会话取差额，未知美元费用返回 null。不要把正文或原生轨迹送入管理日志。当前轮取消时由可信调用端向该轮适配进程发送 SIGINT，等 cancelled 和退出码 130。失败为 failed 和退出码 1，核实在途副作用后再决定是否续办。
 - 升级先停止旧容器，保留私卷和配置备份，以固定新版镜像挂原卷并重新提供快照。用 session 续接并核对结果，不能同时运行两个版本。验证失败暂停并恢复升级前卷及镜像。此处只演练同一 Agent 保卷换镜像，未改变 A1 的容器或网络契约。
 
+## 本地单轮接收（#40，供 #46 准备）
+
+[Inbox](../adapters/freehand/inbox.go) 只供 Agent 受信宿主进程内调用。宿主在独立私有 PostgreSQL 库一次安装 Schema，所有调用共享同一持久库，换版保留记录。不得把库交给沙箱或管理服务。Current 每次按 deliver 或 read 核实当前身份、绑定、目标启用、策略和相关来源权限（含续接历史或回读结果），缺少证明时拒绝。Command 只按已核定的 Agent 定位上述单轮入口。
+
+- [firstsend.Receiver](../adapters/freehand/firstsend/receiver.go) 供受信宿主接收 [oit-go 消息证明 v1](https://github.com/hansonyu183/oit-go/blob/bbf57716a5b14a6e18f55b8410ec68643c238f9c/docs/message-proof.md)。单独预置消息专用 Ed25519 公钥 MessageKey，无默认值。DeliverPrepared 接收原始五字段 JSON 与 deliver 证明，核对两项 ID、首次入口和原文指纹。Read 只收两项 ID 和 read 证明。两者每次都在 Inbox 副本内绑定本次用途及 ID，按已验账套、操作员调用 ResolveSelf 并独立调用宿主 CheckSource。缺少核验即拒绝，消息证明不能替代审批。
+- 准备下述镜像、可用的本机 18737 端口及只读 OIT_SRC（干净的 bbf5771），运行 [`python3 -B -m tests.freehand.firstsend`](../tests/freehand/firstsend.py)。通过测试 overlay 调用真实 prepareText 和 signMessage，使用合成员工目录、临时会话和密钥。核对正式向量、双入口重试、两库映射、原生续聊、来源撤权和解绑。来源许可与推理为模拟，未接外部渠道或宿主唤醒。
+- Deliver 仅支持 chat 或 business 纯文本，沿用首次入口，暂拒非空 context 与 replyTo。认证账套、操作员和 messageId 唯一，登记时固定目标、conversationId 及入口与正文摘要。提交后才启动。已完成的同一交付返回成功，异内容或目标、会话冲突返回 ErrConflict。Read 按原消息及会话回读回复，原生 ID 留在宿主与沙箱间。
+- 可选的 Inbox.Observe 只在实际执行时同步通知受信宿主，按本次身份范围、messageId 和 conversationId 区分。运行中逐条传递 model_call、tool_start、tool_end 和 text 增量。进程成功退出且回复入库后才发 completed 和原生会话累计 usage。未知费用保留 null。增量是私有内容，不能进入管理日志或代替最终回执。重复投递和 Read 不回放事件，通知不持久化。
+- 未决记录阻止同会话新轮次。ErrUnknown 只用原 ID 对账，不换号或自动重发。没有记录也不证明未接收。尚无未决裁定与业务回读，不能据此恢复业务操作。
+- 专用引擎构建 `docker build -t za40:local adapters/freehand` 后执行 [`python3 -B -m tests.freehand.inbox`](../tests/freehand/inbox.py)。真实 Freehand 0.1.5、独立 PostgreSQL、合成身份与回环模拟推理。未开放网络接收、未接外部证明或真实来源复核，未完成 #46 联验。
+
 ## 受信宿主校验与原生加载回执（#40）
 
 宿主发布对象为 `agentId/framework/version/digest/snapshot`。只将 `snapshot` 安装为上面的 JSON 文件，其中 `agent` 是指令。目标标识、框架选择、发布版本和预期摘要留在宿主。D 持久化、审计并管理 desiredVersion，A 核对目标并管理安装及 installedVersion。以下是 C 的两个独立入口。

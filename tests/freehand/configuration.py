@@ -10,7 +10,7 @@ from tests.freehand.linked import AGENTS, OIT, bind
 from tests.freehand.quota import governance, management
 
 CAPTURE = """
-import subprocess, sys, threading
+import subprocess, sys, threading, time
 from http.server import HTTPServer
 from pathlib import Path
 from chat import Chat
@@ -19,6 +19,13 @@ from codex_probe import Responses
 class Capture(Chat, Responses):
     def do_POST(self):
         Path("/tmp/request").write_bytes(self.rfile.read(int(self.headers["Content-Length"])))
+        if sys.argv[1] == "--gate":
+            for _ in range(500):
+                if Path("/tmp/release").exists():
+                    break
+                time.sleep(0.02)
+            else:
+                return self.send_error(504)
         command, self.server.command = self.server.command, None
         if self.path == "/v1/responses":
             self.respond(command, "recorded", 1)
@@ -35,7 +42,7 @@ with HTTPServer(("127.0.0.1", 8080), Capture) as server:
         Path("/tmp/ready").touch()
         server.serve_forever()
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    sys.exit(subprocess.call(sys.argv[1:]))
+    sys.exit(subprocess.call(sys.argv[2:] if sys.argv[1] == "--gate" else sys.argv[1:]))
 """
 
 
@@ -50,10 +57,12 @@ def offline_sandbox(stack, image):
     return name
 
 
-def configuration_fixture(stack):
+def configuration_fixture(stack, *, bot_owner="alice"):
     root, env = management(stack, OIT_URL=OIT)
     govern = governance(root, env)
-    bind(stack, root, env, govern)
+    if bot_owner != "alice":
+        govern("create", id=bot_owner, kind="user")
+    bind(stack, root, env, govern, bot_owner=bot_owner)
     govern("department", agent="alice", department="sales")
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
     profiles = {row["id"]: row for row in govern("agents")}

@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS scheduler_batches (
  FOREIGN KEY(agent,plan) REFERENCES scheduler_plans,
  UNIQUE(agent,plan,occurrence)
 );
+ALTER TABLE scheduler_batches
+ ADD COLUMN IF NOT EXISTS container_id text,
+ ADD COLUMN IF NOT EXISTS container_started timestamptz;
 CREATE INDEX IF NOT EXISTS scheduler_pending ON scheduler_batches(agent,state,available);
 
 CREATE TABLE IF NOT EXISTS scheduler_host (

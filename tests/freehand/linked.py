@@ -38,7 +38,7 @@ def sql(env, query):
     ).splitlines()
 
 
-def bind(stack, root, env, govern):
+def bind(stack, root, env, govern, *, bot_owner="alice"):
     source = Path(os.getenv("OIT_SRC", "../oit-go")).resolve()
     print("oit-go", subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip())
     subprocess.run(
@@ -100,7 +100,7 @@ def bind(stack, root, env, govern):
         )
         with urlopen(req) as res:
             proofs["ZA41_" + operator.upper()] = json.load(res)["token"]
-        extra = {} if agent == "alice" else {"owner": "alice", "department": "company"}
+        extra = {} if agent == "alice" else {"owner": bot_owner, "department": "company"}
         govern(
             "create",
             id=agent,
