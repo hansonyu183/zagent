@@ -76,7 +76,7 @@ const writes: [string, string, Fields][] = [
     {
       ...agent,
       ...version,
-      framework: "框架（freehand）",
+      framework: "框架（freehand、codex、pi）",
       native: "专属配置 JSON（无配置填 {}，禁止填入密钥）",
     },
   ],
