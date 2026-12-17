@@ -48,15 +48,18 @@ class Receipt(unittest.TestCase):
         finally:
             conn.close()
         if status != 200:
-            key, message = {401: ("unauthenticated", "登录凭据或会话无效。"),
-                            403: ("forbidden", "当前操作员没有所需权限。")}[status]
-            expected = {"code": key, "message": message}
-            if web:
-                data.pop("requestId")
-                expected.update(code=status, errorKey=key, data=None)
-            self.assertEqual(data, expected)
+            self.assert_denied(data, status, web)
             return
         return data["data"] if web else data
+
+    def assert_denied(self, data, status, web):
+        key, message = {401: ("unauthenticated", "登录凭据或会话无效。"),
+                        403: ("forbidden", "当前操作员没有所需权限。")}[status]
+        expected = {"code": key, "message": message}
+        if web:
+            data.pop("requestId")
+            expected.update(code=status, errorKey=key, data=None)
+        self.assertEqual(data, expected)
 
     def login(self, operator):
         password = os.environ["ZA35_PASSWORD"]
@@ -72,13 +75,13 @@ class Receipt(unittest.TestCase):
         return session["token"], service["token"]
 
     def test_supplier_day(self):
-        web, service = self.login("reader")
-        page = self.request(LIST, web, web=True)
+        web_token, service_token = self.login("reader")
+        page = self.request(LIST, web_token, web=True)
         self.assertIsNone(page["next"])
         self.assertCountEqual([row["number"] for row in page["rows"]], ["AB-11", "AB-12"])
         lines = []
         for row in page["rows"]:
-            detail = self.request(AB + "/" + row["id"], web, web=True)
+            detail = self.request(AB + "/" + row["id"], web_token, web=True)
             head, material, items = [s["rows"] for s in detail["sections"][:3]]
             self.assertEqual(head[0]["voucher_date"], DAY)
             self.assertEqual(head[0]["voucher_no"], row["number"])
@@ -87,7 +90,7 @@ class Receipt(unittest.TestCase):
             lines.extend((row["number"], int(i["item_id"]), Decimal(i["inp_num"]),
                           Decimal(i["tax_amount"])) for i in items)
 
-        check = self.request(AB + "/by-number/AB-11", service)
+        check = self.request(AB + "/by-number/AB-11", service_token)
         self.assertEqual((check["supplier"], check["date"]), (SUPPLIER, DAY))
         independent = [(check["number"], i["id"], Decimal(i["quantity"]),
                         Decimal(i["nativeTaxAmount"])) for i in check["lines"]]
@@ -98,10 +101,10 @@ class Receipt(unittest.TestCase):
         self.assertCountEqual(independent, stored)
         self.assertEqual(Decimal(check["nativeAmount"]), sum(line[3] for line in stored))
 
-    def denied(self, web, service, status):
-        self.request(LIST, web, web=True, status=status)
-        self.request(AB + "/11", web, web=True, status=status)
-        self.request(AB + "/by-number/AB-11", service, status=status)
+    def denied(self, web_token, service_token, status):
+        self.request(LIST, web_token, web=True, status=status)
+        self.request(AB + "/11", web_token, web=True, status=status)
+        self.request(AB + "/by-number/AB-11", service_token, status=status)
 
     def test_anonymous(self):
         self.denied(None, None, 401)
