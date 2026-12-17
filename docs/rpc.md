@@ -75,7 +75,7 @@ docker image rm za49:linked-pi za49:linked-codex za49:pi za49:codex
 
 1. 宿主执行 `python3 -I adapters/rpc/runtime.py --validate "$model" "$gateway"`，标准输入只给快照。校验六项字段、治理模型和受信 HTTPS 网关，成功返回 valid=true、loaded=false 及下文探测所用摘要。HTTP 示例仅用于隔离测试。
 2. 安装方核实不可变镜像、目标和只读快照后，在容器执行 `python -I /opt/agent-runtime.py --load`。与单轮共用互斥锁和原生启动路径。Codex 创建临时线程，Pi 读取 get_state，不发送 turn/start 或 prompt。成功回执含 valid=true、loaded=true、framework、frameworkVersion、model、digest。版本取自同一环境的 CLI。两个协议均没有完整指令回显，指令仍由请求侧验收。
-3. 宿主须逐项比对预期值，摘要本身不能区分框架。错误退出或缺项一律拒绝。当前治理保存、发布及安装登记仍限定 Freehand，以上回执不能单独写入 appliedVersion。正式宿主还需在调度锁内核对当前安装、本人绑定及现权才能唤醒。未登记或状态未知不得按冷态处理。
+3. 宿主须逐项比对预期值，摘要本身不能区分框架。错误退出或缺项一律拒绝。由下述安装路径登记，单独调用加载命令不会写入 appliedVersion。未登记或状态未知不得按冷态处理。
 
 在上节专用引擎和合成账套环境执行[定向验收](../tests/rpc/configuration.py)，无需外部网关。保留本机 18737 端口，使用只读 ../oit-go 或 OIT_SRC。
 
@@ -167,8 +167,32 @@ docker image rm za49:dispatch-pi za49:dispatch-codex
 
 临时 PostgreSQL 18.4、Docker 29.5.2、Go 1.26.6 竞态检测。合成员工身份 trial/worker → alice，真实登录、签发及逐用途验签。另核正式向量，跨用途、错误受众、附带目标、过期和篡改均拒绝。各框架渠道与 Inbox 独立 SQL 核对身份、消息和会话 ID、指纹一致，两次 attempted、两条回复、一个原生会话，调度为活动。容器断网，回环模拟端各收到两次推理请求。此为进程内组合，未验正式 RPC 安装登记、并发换容器、跨进程渠道传输或生产客户端。
 
+## 受信宿主安装与唤醒
+
+沿用[管理配置](governance.md#freehand-管理配置40)与[首次安装](freehand-install.md#新建-agent-的首次安装)。[管理服务](management.md)仍须设置 ZAGENT_SOCKET 和 ZAGENT_IMAGE 以初始化沙箱表并回读目标。管理服务与受信宿主使用同一 ZAGENT_RPC_GATEWAY（HTTPS）。宿主设置 ZAGENT_SOCKET 和对应的 ZAGENT_CODEX_IMAGE、ZAGENT_PI_IMAGE，值为本机不可变镜像 ID。Freehand 仍用原部署变量。下面以 Codex 为例，Pi 替换框架名及镜像变量。
+
+```sh
+f=codex
+docker build --build-arg FRAMEWORK="$f" -t "za49:base-$f" adapters/rpc
+docker build -f internal/sandbox/rpc.Dockerfile --build-arg BASE="za49:base-$f" --build-arg FRAMEWORK="$f" -t "za49:install-$f" internal/sandbox
+export ZAGENT_CODEX_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:install-$f")
+```
+
+在已有模型、身份和 shell 授权的目标上以 framework 操作提交 `{"agent":"alice","framework":"codex","native":{},"expectedVersion":0}`。准备全新配额卷后执行 `go run ./cmd/zagent-first-install -agent alice -disk 256 -version 1`，参数按实际目标、容量和版本填写。只读配置卷内为 runtime.json。切换框架会使原安装失效，禁止直接用另一框架接管原工作区。
+
+宿主直接复用 [LocalStatus、Wake](../internal/freehandhost/status.go) 与 [Inbox.Command](../internal/freehandhost/command.go)。本人入口仅接受已认证身份，独立 Agent 不走本人唤醒。调用方仍须逐条核权。治理解析时核实 shell 现权，调度锁内核实登记、镜像及状态，命令绑定容器及启动代次。缺失或未知返回不可用。启动后网关及工具仍须独立准入。
+
+[定向验收](../tests/rpc/installed.py)只用专用引擎。按上方先构建安装镜像，再从仓库根运行下列命令。每次准备全新的 alice、bot 256 MiB 配额卷，卷根属主 10001:10001。设定 OIT_SRC、ZAGENT_SOCKET，预留本机 18737。测试镜像内置临时 TLS 回环端，只用于模拟推理。
+
+```sh
+docker build -f tests/runtime/host.Dockerfile --build-arg BASE="za49:install-$f" -t "za49:host-$f" .
+ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:host-$f") python3 -B -m tests.rpc.installed "$f"
+```
+
+2026-12-17，Docker 29.5.2、隔离 PostgreSQL 和 oit-go ce56d94 合成账套。Codex 0.177.1 和 Pi 1.10.0 各覆盖用户和独立 Agent。首次安装后核对治理回读、安装表及加载表，断网回环完成冷发和同一启动代次热续聊。用户未安装时拒绝探测和唤醒，撤销 shell 后保持停止。独立 Agent 换到相同摘要的另一框架后版本递增、旧安装不可用。未执行跨框架业务交接。
+
 ## 待联验
 
-- 两类 Agent 由验收端按框架分别部署。生产网关、真实供应商和管理员统一框架选择仍待验证。
+- 生产网关、真实供应商、已有工作区的跨框架迁移仍待验证。
 - #46 仍需正式宿主接线及逐渠道端到端验收。结果未知时只按原 ID 对账，原生线程续接不能证明业务完成。
 - #51 四种协作组合、批准后限定披露、未批拒绝和任务审批记录独立回读待联验。未进行 OIT 业务读写。

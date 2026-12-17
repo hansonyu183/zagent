@@ -37,19 +37,38 @@ type Installation struct {
 }
 
 // Image is the immutable local Docker image ID, never a tag supplied by a caller.
-type FreehandInstaller struct{ Socket, Image, Adapter, Gateway, FrameworkVersion string }
+type FreehandInstaller struct {
+	Socket, Image, Adapter, Gateway, FrameworkVersion string
+	RPC                                               string // Empty for Freehand. Otherwise the exact RPC image framework.
+}
+
+func (f FreehandInstaller) framework() string {
+	if f.RPC != "" {
+		return f.RPC
+	}
+	return "freehand"
+}
+
+const rpcRuntime = "/opt/agent-runtime.py"
+
+func (f FreehandInstaller) runtime() string {
+	if f.RPC != "" {
+		return rpcRuntime
+	}
+	return "/opt/freehand-runtime.py"
+}
 
 type configurationReceipt struct {
-	Type, Digest, Model, FrameworkVersion string
-	Valid                                 bool
-	Loaded                                *bool
+	Type, Digest, Model, FrameworkVersion, Framework string
+	Valid                                            bool
+	Loaded                                           *bool
 }
 
 func verifyConfiguration(cmd *exec.Cmd, digest string, load bool) (configurationReceipt, error) {
 	var r configurationReceipt
 	out, err := cmd.Output()
 	if err != nil || json.Unmarshal(out, &r) != nil || r.Type != "configuration" || !r.Valid || r.Loaded == nil || *r.Loaded != load || r.Digest != digest || digest == "" {
-		return r, errors.New("Freehand configuration not confirmed")
+		return r, errors.New("runtime configuration not confirmed")
 	}
 	return r, nil
 }
@@ -67,10 +86,14 @@ func (f FreehandInstaller) stage(ctx context.Context, volume string, raw json.Ra
 	// Let the writer finish rollback even if validation is cancelled.
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 35*time.Second)
 	defer cancel()
+	filename := "freehand.json"
+	if f.RPC != "" {
+		filename = "runtime.json"
+	}
 	cmd := f.docker(finish, "run", "--rm", "-i", "--pull=never", "--network=none",
 		"--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--user=0:0",
 		"--pids-limit=16", "--memory=64m", "--cpus=1", "--mount", "type=volume,src="+volume+",dst="+configDir,
-		"--entrypoint=python", f.Image, "-I", "-c", writer)
+		"--entrypoint=python", f.Image, "-I", "-c", writer, filename)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -103,7 +126,7 @@ func (f FreehandInstaller) stage(ctx context.Context, volume string, raw json.Ra
 // This receipt never records or implies appliedVersion.
 func (f FreehandInstaller) Install(ctx context.Context, tx pgx.Tx, p Publication, model string) (Installation, error) {
 	var empty Installation
-	if p.Framework != "freehand" || !ValidAgentID(p.AgentID) || p.Version < 1 || f.FrameworkVersion == "" {
+	if p.Framework != f.framework() || !ValidAgentID(p.AgentID) || p.Version < 1 || f.FrameworkVersion == "" {
 		return empty, errors.New("invalid publication")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -120,9 +143,9 @@ func (f FreehandInstaller) Install(ctx context.Context, tx pgx.Tx, p Publication
 	defer m.client.CloseIdleConnections()
 	c, code := m.inspect(ctx, p.AgentID)
 	volume, ok := c.volumes(p.AgentID)
-	if code != 200 || !ok || volume == "" || c.Image != f.Image || c.Config.User != "agent" ||
+	if code != 200 || !ok || volume == "" || imageFramework(c.Config.Labels) != p.Framework || c.Image != f.Image || c.Config.User != "agent" ||
 		!c.HostConfig.ReadonlyRootfs || c.HostConfig.NetworkMode != "none" || c.State.Status != "running" {
-		return empty, errors.New("untrusted or unavailable Freehand sandbox")
+		return empty, errors.New("untrusted or unavailable runtime sandbox")
 	}
 	var v struct {
 		Driver          string
@@ -142,9 +165,9 @@ func (f FreehandInstaller) Install(ctx context.Context, tx pgx.Tx, p Publication
 	}
 	err = f.stage(ctx, volume, p.Snapshot, func() error {
 		var err error
-		loaded, err = verifyConfiguration(f.docker(ctx, "exec", c.ID, "python", "-I", "/opt/freehand-runtime.py", "--load"), p.Digest, true)
-		if err != nil || loaded.Model != model || loaded.FrameworkVersion != f.FrameworkVersion {
-			return errors.New("native Freehand load mismatch")
+		loaded, err = verifyConfiguration(f.docker(ctx, "exec", c.ID, "python", "-I", f.runtime(), "--load"), p.Digest, true)
+		if err != nil || loaded.Framework != f.RPC || loaded.Model != model || loaded.FrameworkVersion != f.FrameworkVersion {
+			return errors.New("native runtime load mismatch")
 		}
 		actual, status := m.inspect(ctx, p.AgentID)
 		if status != 200 || actual.ID != c.ID || actual.State.Status != "running" || actual.State.StartedAt != c.State.StartedAt {
@@ -176,22 +199,27 @@ func (f FreehandInstaller) InstalledCommand(ctx context.Context, tx pgx.Tx, agen
 	if err != nil {
 		return nil, err
 	}
-	return f.docker(ctx, "exec", "-i", c.ID, "sh", "-ec", `test "$(`+boot+`)" = "$1" || exit 75; exec python -I /opt/freehand-runtime.py`, "turn", string(bytes.TrimSpace(generation))), nil
+	return f.docker(ctx, "exec", "-i", c.ID, "sh", "-ec", `test "$(`+boot+`)" = "$1" || exit 75; exec python -I "$2"`, "turn", string(bytes.TrimSpace(generation)), f.runtime()), nil
 }
 
 func (f FreehandInstaller) installed(ctx context.Context, tx pgx.Tx, agent string, version int64, digest string, wake bool) (container, error) {
-	if _, code := lockSchedule(ctx, tx, agent, true); code != 200 {
+	if _, code := lockExistingSchedule(ctx, tx, agent, true); code != 200 {
 		return container{}, errors.New("sandbox held or unavailable")
 	}
 	m := newManager(f.Socket, f.Image)
 	defer m.client.CloseIdleConnections()
 	c, code := m.inspect(ctx, agent)
-	if code != 200 || c.Image != f.Image {
+	if code != 200 || c.Image != f.Image || imageFramework(c.Config.Labels) != f.framework() {
 		return container{}, errors.New("unexpected installation target")
 	}
 	tag, err := tx.Exec(ctx, "SELECT 1 FROM sandbox_installations WHERE agent=$1 AND container_id=$2 AND version=$3 AND digest=$4", agent, c.ID, version, digest)
 	if err != nil || tag.RowsAffected() != 1 {
 		return container{}, errors.New("installation unavailable")
+	}
+	switch c.State.Status {
+	case "created", "exited", "running":
+	default:
+		return container{}, errors.New("sandbox unavailable")
 	}
 	if wake {
 		if code, err := m.changeScheduled(ctx, tx, agent, c, "wake"); err != nil || code != 204 {

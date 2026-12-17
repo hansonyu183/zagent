@@ -35,7 +35,7 @@ func (f FreehandInstaller) FirstInstall(ctx context.Context, agent string, cpus,
 	}
 	private := context.WithValue(ctx, stagedContainer{}, stagedContainer{agent, id})
 	c, code := m.inspect(private, agent)
-	if code != 200 || c.Image != f.Image || c.Config.Labels[freehandLabel] != "1" || c.Config.User != "agent" {
+	if code != 200 || c.Image != f.Image || imageFramework(c.Config.Labels) != f.framework() || c.Config.User != "agent" {
 		return errors.New("untrusted installation image")
 	}
 	if m.change(ctx, agent, c, "start", resources{}) != 204 {
