@@ -32,6 +32,7 @@ type aaOriginal struct {
 	Check                   oit.AACheck
 }
 type liveAA struct {
+	id       string
 	original aaOriginal
 	evidence management.OperationEvidence
 	timer    *time.Timer
@@ -124,6 +125,9 @@ func (s *currentHost) respond(ctx context.Context, c net.Conn) {
 }
 
 func serveCurrent(h *host, ctx context.Context) error {
+	if _, err := h.db.Exec(ctx, `CREATE TABLE IF NOT EXISTS oit_aa_results(request_key text PRIMARY KEY,sealed bytea NOT NULL)`); err != nil {
+		return err
+	}
 	l, err := abgate.Listen(os.Getenv("ZAGENT_CONFIRM_CURRENT_SOCKET"))
 	if err != nil {
 		return err
@@ -150,6 +154,18 @@ func serveCurrent(h *host, ctx context.Context) error {
 				return nil
 			}
 			return err
+		}
+		if cmd.Mode == "apply" || cmd.Mode == "verify" {
+			var result reply
+			if cmd.Mode == "apply" {
+				result = s.apply(ctx, cmd.Key)
+			} else {
+				result = h.verifyResult(ctx, cmd.Key, cmd.Original)
+			}
+			if err = out.Encode(result); err != nil {
+				return err
+			}
+			continue
 		}
 		if cmd.Mode == "forget" {
 			s.forget(cmd.Key)
@@ -195,8 +211,8 @@ func serveCurrent(h *host, ctx context.Context) error {
 		}
 		response := reply{State: "unavailable"}
 		if err == nil {
-			if receipt.State == "waiting" {
-				a := &liveAA{original: cmd.Original, evidence: fresh}
+			if receipt.State == "waiting" || receipt.State == "approved" {
+				a := &liveAA{id: receipt.ID, original: cmd.Original, evidence: fresh}
 				s.live.Store(key, a)
 				a.timer = time.AfterFunc(time.Until(cmd.Original.Login.Data.AbsoluteExpiresAt), func() { s.live.CompareAndDelete(key, a) })
 			}

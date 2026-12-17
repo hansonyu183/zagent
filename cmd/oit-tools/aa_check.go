@@ -27,10 +27,18 @@ func (h *host) verifyAA(ctx context.Context, ledger, operator string, login brow
 		return reply{State: "unavailable"}
 	}
 	version := h.Version
+	tools := h.candidates("sup", login).Tools
 	check := func() bool {
+		if source != nil && q.Action == "create-from-aa" {
+			for _, name := range []string{"sup.v_ab.definition", "sup.v_ab.numbering"} {
+				if !slices.Contains(tools, name) || h.onlinePolicy(ctx, name) != "allow" {
+					return false
+				}
+			}
+		}
 		return h.onlinePolicy(ctx, "sup.v_ab."+q.Action) == "confirm" && h.onlinePolicy(ctx, "sup.v_ab.source") == "allow"
 	}
-	if !slices.Contains(h.Checks, q.Action) || !slices.Contains(h.candidates("sup", login).Tools, "sup.v_ab.source") || !check() {
+	if !slices.Contains(h.Checks, q.Action) || !slices.Contains(tools, "sup.v_ab.source") || !check() {
 		return reply{State: "denied"}
 	}
 	p, err := h.session(ctx, ledger, operator, login, true)
