@@ -1,4 +1,4 @@
-// Test-only overlay for oit-go #251. Runs before any network listener.
+// Test-only overlay for oit-go. Runs before any network listener.
 package httpapi
 
 import (
@@ -61,11 +61,6 @@ func (e endpoint) Read(ctx context.Context, id, conversation, proof string) (Cha
 }
 
 func exerciseChannel(deps Dependencies, router http.Handler) {
-	check := func(err error) {
-		if err != nil {
-			log.Fatal(err)
-		}
-	}
 	login := httptest.NewRequest("POST", apiRoot+"/_session/signin", strings.NewReader(`{"operator":"worker","password":"abc123"}`))
 	login.Header.Set("Content-Type", "application/json")
 	login.Header.Set("X-OIT-Client", "service")
@@ -80,6 +75,16 @@ func exerciseChannel(deps Dependencies, router http.Handler) {
 	r.Header.Set(browserLedgerHeader, "trial")
 	r.Header.Set("Authorization", "Bearer "+session.Token)
 	r.Header.Set("X-CSRF-Token", session.CSRFToken)
+	runChannel(deps, r)
+	os.Exit(0)
+}
+
+func runChannel(deps Dependencies, r *http.Request) {
+	check := func(err error) {
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	ctx := r.Context()
 	db, err := postgres.Open("oit_channel", "dbname=channel")
 	check(err)
@@ -123,7 +128,6 @@ func exerciseChannel(deps Dependencies, router http.Handler) {
 	inbox.Close()
 	platform.Close()
 	check(db.Close())
-	os.Exit(0)
 }
 
 func (run *channelRun) send(input firstsend.Request, path string) ChannelReceipt {

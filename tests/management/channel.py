@@ -24,7 +24,8 @@ def build(stack, scenario, revision=REV):
     anchor = "session := h.routes(deps)"
     text = router.read_text()
     assert text.count(anchor) == 1
-    (root / "router.go").write_text(text.replace(anchor, anchor + "\n\texerciseChannel(deps, session)"))
+    hook = 'exercisePayables(deps, handlers["trial"])' if scenario == "payables" else "exerciseChannel(deps, session)"
+    (root / "router.go").write_text(text.replace(anchor, anchor + "\n\t" + hook))
     overlay = root / "overlay.json"
     data = Path(__file__).resolve().parent / "testdata"
     files = {
@@ -34,6 +35,8 @@ def build(stack, scenario, revision=REV):
     }
     if scenario == "ab":
         files[str(data / "dispatch/ab.go")] = str(data / "ab_reference.go")
+    if scenario == "payables":
+        files[str(data / "dispatch/payables.go")] = str(data / "payable_reference.go")
     overlay.write_text(json.dumps({"Replace": files}))
     work = root / "go.work"
     subprocess.run(["go", "work", "init", Path.cwd(), src], cwd=root, check=True)

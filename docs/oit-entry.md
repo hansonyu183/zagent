@@ -59,6 +59,20 @@ python3 -B -m tests.management.channel_ab --selection
 - 去掉 `--selection` 可在另一空白环境复验单张 AB-1。该场景沿用原回执和失权断言。
 - 此项只验证合成引用、执行去重和历史结果访问控制。推理为断网回环，未验证真实客户端、外部传输、业务结果正确性或单据办理。未部署或迁移历史库。
 
+### 业务页 ds_012 筛选 · 临时集成验收
+
+在另一空白专用卷、隔离引擎和全新临时检出运行，绑定夹具需独占回环端口 18737。[渠道验收](../tests/management/channel_payables.py) 固定 oit-go #254 ce56d94，另在临时检出叠加 B 和 C 的文件。
+
+```sh
+git archive b7db8269d303c6f2eff2c89b243bfa552eecf9cd cmd/oit-tools internal/oit/read.go internal/oit/reference.go internal/oit/payables.go tests/oit/payables.sql | tar -xf -
+git archive f3935a23923320ebc49a4821d49d46f0df356e52 adapters/freehand/firstsend/receiver.go adapters/freehand/inbox.go internal/freehandhost/local/probe.go | tar -xf -
+python3 -B -m tests.management.channel_payables
+```
+
+[测试接线](../tests/management/testdata/channel_payables.go) 使用同次合成员工浏览器登录，登录响应和模型头经私有 stdin 交给 `oit-tools -payables alice trial worker`。管理适配器仍只接收动作和证明。业务页以供应商 S1、计划付款日截至 2026-01-31 冷交付，聊天入口原键重试只回读。渠道和收件箱须匹配两个 ID、指纹及筛选标记，回环模型只调用一次。
+
+首次交付和两次回读均经私有套接字调用 CheckPayables。删除合成角色的 ebm_rep.pay 后，渠道须在探测前拒绝。另用成功回读的原证明直接请求 Receiver.Read，须再次核权并拒绝返回历史回复。此处只验证筛选上下文和报表非导出访问权，未执行报表查询、校验行级可见性或接入真实客户端。
+
 ## 建议二 · 首发、重试与两次持久去重
 
 1. OIT 在首次发送前持久保存本次交办的 `clientRequestId`。丢回执、断线、重启或跨入口重试沿用该键，新交办使用新键。该键只用于 OIT 与 oit-go 之间的请求。
