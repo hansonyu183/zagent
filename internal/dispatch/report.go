@@ -17,6 +17,7 @@ import (
 func DeliverReport(ctx context.Context, tx pgx.Tx, from, to Execution, deliver func() error) error {
 	// Follow the registered edge, not today's hierarchy. Pin both attempts and
 	// task owners through handoff, including a waiting parent's original turn.
+	// Even a transfer back to the original owner leaves the old attempt stale.
 	var resource string
 	err := tx.QueryRow(ctx, `SELECT plan.resource
  FROM collaboration_current_tasks p
@@ -26,9 +27,9 @@ func DeliverReport(ctx context.Context, tx pgx.Tx, from, to Execution, deliver f
  JOIN scheduler_plans plan ON (plan.agent,plan.plan)=(c.agent,c.plan)
  JOIN oit_bindings sender ON sender.agent=c.owner AND sender.is_primary AND sender.state='active'
  JOIN oit_bindings receiver ON receiver.agent=p.owner AND receiver.is_primary AND receiver.state='active'
- WHERE c.id=$1 AND c.owner=$2 AND c.agent=c.owner AND NOT c.paused
+ WHERE c.id=$1 AND c.owner=$2 AND c.transfer_id IS NULL AND NOT c.paused
  AND src.id=$3 AND src.attempt=$4 AND src.state='running' AND src.expires>clock_timestamp()
- AND p.id=$5 AND p.owner=$6 AND p.agent=p.owner AND NOT p.paused
+ AND p.id=$5 AND p.owner=$6 AND p.transfer_id IS NULL AND NOT p.paused
  AND dst.id=$7 AND dst.attempt=$8 AND (dst.state='waiting' OR (dst.state='running' AND dst.expires>clock_timestamp()))
  FOR SHARE`, from.Task, from.Agent, from.Batch, from.Attempt, to.Task, to.Agent, to.Batch, to.Attempt).Scan(&resource)
 	if err == pgx.ErrNoRows {
