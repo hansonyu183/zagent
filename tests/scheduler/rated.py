@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 
 from replay import attach, command, docker, exercise, http, p95, report, run, sql, start, wait
+from server import guest_env
 
 
 def used(path):
@@ -45,10 +46,8 @@ def periodic(box, control, sample):
 
 def rated(stack):
     assert command("hostname", "-s") == "colima-za55rated"
-    env = dict(line.split("=", 1) for line in Path("manager.env").read_text().splitlines())
-    env.update(PATH=str(Path("kit").resolve()) + ":" + os.environ["PATH"],
-               PGHOST=str(Path("socket").resolve()), PGUSER="postgres", PGDATABASE="postgres",
-               ZAGENT_SOCKET="/var/run/docker.sock")
+    public, manager = guest_env()
+    env = public | manager
     start(stack, ["kit/zagent"], env)
 
     def ready():
