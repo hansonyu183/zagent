@@ -11,29 +11,26 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const runningAttempt = `
+ FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
+ JOIN org_available a ON a.id=$1
+ WHERE b.id=$2 AND b.attempt=$3 AND b.collaboration_id::text=$4
+ AND b.state='running' AND b.expires>clock_timestamp() AND b.operation_ref<>'' AND NOT p.cancelled`
+
 // CheckAttempt gates the trusted host's next action or disclosure. It does
 // not replace operation-specific approval, authorization or recipient checks.
 func (d *Directory) CheckAttempt(ctx context.Context, k freehandhost.TaskAttempt) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return pgx.BeginFunc(ctx, d.db, func(tx pgx.Tx) error {
-		var plan, occurrence, resource string
-		err := tx.QueryRow(ctx, available+`SELECT b.plan,b.occurrence,p.resource
- FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
- JOIN org_available a ON a.id=b.agent
- WHERE b.agent=$1 AND b.id=$2 AND b.attempt=$3 AND b.collaboration_id::text=$4
- AND b.state='running' AND b.expires>clock_timestamp() AND b.operation_ref<>'' AND NOT p.cancelled`,
-			k.Agent, k.BatchID, k.Attempt, k.TaskID).Scan(&plan, &occurrence, &resource)
+		resource, err := attemptResource(ctx, tx, k)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return oit.ErrDenied
 		}
 		if err != nil {
 			return err
 		}
-		if err = scheduler.CheckTask(ctx, tx, k.Agent, plan, occurrence, k.TaskID, false); err != nil {
-			return err
-		}
-		if err = scheduler.Allowed(ctx, tx, k.Agent, scheduler.Permission); err != nil {
+		if err = scheduler.Allowed(ctx, tx, k.Agent, scheduler.Permission); err != nil || resource == scheduler.Permission {
 			return err
 		}
 		return scheduler.Allowed(ctx, tx, k.Agent, resource)
