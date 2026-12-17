@@ -28,10 +28,11 @@ def verify(stack):
         "ZA40_KEY": str(root / "message.pub"),
         "ZA40_PREPARED": str(root / "messages.json"),
     }
-    if os.getenv("ZA40_UPDATE") == "1":
-        files["ZA40_FRESH"] = str(root / "fresh.json")
     subprocess.run(["createdb", "channel"], env=host, check=True)
     channel = {k: host[k] for k in ("PGHOST", "PGUSER", "PATH")}
+    update = os.getenv("ZA40_UPDATE") == "1"
+    if update:
+        channel["ZA40_UPDATE"] = "1"
     channel.update(files, PGDATABASE="channel", HOME=os.environ["HOME"], GOPROXY="off")
     subprocess.run(
         [
@@ -80,7 +81,6 @@ def verify(stack):
             check=True,
         )
 
-    update = "ZA40_FRESH" in files
     if update:
         deliver("cold")
         govern("instructions", scope="agent:alice", content="alice-rule-v2", expectedVersion=0)
