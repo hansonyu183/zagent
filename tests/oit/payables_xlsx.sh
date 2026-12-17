@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # #45 acceptance only. Own a temporary socket-only database and loopback server.
 set -euo pipefail
+case "${1:-}" in
+  ""|--summary) export ZA45_MODE="${1:-full}" ;;
+  *) exit 2 ;;
+esac
 cd "$(dirname "$0")/../.."
 python3 -c 'import openpyxl, xlsxwriter; print("openpyxl", openpyxl.__version__, "xlsxwriter", xlsxwriter.__version__)'
 tmp=$(mktemp -d /tmp/za45-test.XXXXXXXX)
@@ -24,7 +28,7 @@ initdb -D "$tmp/db" --no-locale -E UTF8 -A trust >"$tmp/init"
 pg_ctl -D "$tmp/db" -l "$tmp/postgres.log" -o "-k $tmp -h ''" start
 local_env=(env -i PATH="$PATH" PGHOST="$tmp" PGDATABASE=postgres)
 "${local_env[@]}" psql -XqAt -c 'SELECT version()'
-(cd tests/oit && "${local_env[@]}" psql -Xq -v ON_ERROR_STOP=1 -v amount=11.25 -f identity.sql -f - <"$tmp/payables.sql")
+(cd tests/oit && "${local_env[@]}" psql -Xq -v ON_ERROR_STOP=1 -v amount=11.25 -f identity.sql -f - -f payables_xlsx.sql <"$tmp/payables.sql")
 ZA39_PORT=$(python3 -c 'import socket
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
@@ -42,4 +46,5 @@ for i in {1..100}; do
   sleep .05
 done
 kill -0 "$pid"
-ZA45_DIR="$tmp" NO_PROXY='*' go test -count=1 -race -v -run '^TestPayablesXLSX$' ./tests/oit
+ZA45_MODEL=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["browserModelVersion"])' "${OIT_SRC:-../oit-go}/contracts/manifest.json")
+ZA45_MODEL="$ZA45_MODEL" ZA45_DIR="$tmp" NO_PROXY='*' go test -count=1 -race -v -run '^TestPayablesXLSX$' ./tests/oit
