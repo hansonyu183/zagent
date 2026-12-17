@@ -13,7 +13,7 @@ from freehand.quota import management
 from scheduler.acceptance import client, command, docker, http, sql, wait
 
 
-def replay(stack):
+def setup(stack, size, script):
     assert not docker("ps", "-aq"), "requires empty engine"
     root, env = management(stack, ZAGENT_SOCKET=os.environ["ZAGENT_SOCKET"],
                            ZAGENT_IMAGE=os.environ["ZAGENT_IMAGE"])
@@ -32,7 +32,7 @@ def replay(stack):
     govern("create", kind="user", id="owner")
     govern("template", name="schedule", rules={"tool:scheduler": "allow"})
     boxes = {}
-    for i in range(10):
+    for i in range(size):
         agent = f"load{i}"
         govern("create", kind="dedicated", id=agent, owner="owner", department="test")
         govern("activate", agent=agent, enabled=True)
@@ -42,7 +42,7 @@ def replay(stack):
         boxes[agent] = api(path, token=token)["id"]
         stack.callback(docker, "rm", "-fv", boxes[agent])
 
-    proc = stack.enter_context(subprocess.Popen([binary, *client("load.sh")]))
+    proc = stack.enter_context(subprocess.Popen([binary, *client(script)]))
     stack.callback(proc.terminate)
     wait(lambda: sql("SELECT to_regclass('scheduler_agents')") == "scheduler_agents")
     # Observe transitions in the private database without changing queue rows.
@@ -64,6 +64,12 @@ def replay(stack):
         result = subprocess.check_output([binary, "-control", agent], text=True,
                                          input="".join(json.dumps(q) + "\n" for q in requests))
         assert [json.loads(line)["code"] for line in result.splitlines()] == [200] * len(requests)
+
+    return boxes, control
+
+
+def replay(stack):
+    boxes, control = setup(stack, 10, "load.sh")
 
     def schedule(plans):
         # Give the control requests a common release time before any task is due.
