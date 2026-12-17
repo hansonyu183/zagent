@@ -15,12 +15,13 @@ import (
 const callAB = `{"action":"call","module":"sup","ledger":"west","tool":"sup.v_ab.by-number","number":"AB-1"}`
 
 type abFixture struct {
-	binding Binding
-	env     []string
-	stop    func()
-	run     func(string, ...string) string
-	start   func(string) string
-	waiting func(string) string
+	binding  Binding
+	baseline Receipt
+	env      []string
+	stop     func()
+	run      func(string, ...string) string
+	start    func(string) string
+	waiting  func(string) string
 }
 
 func newABFixture(t *testing.T, db *pgxpool.Pool) abFixture {
@@ -34,7 +35,8 @@ func newABFixture(t *testing.T, db *pgxpool.Pool) abFixture {
 	cmd, stop := toolCommand(t, db, key, b.Agent)
 	_, err = db.Exec(ctx, `UPDATE gov_templates SET rules='{"tool:oit":"confirm","operation:oit:sup.v_ab.by-number":"confirm"}' WHERE name='reader'`)
 	must(t, err)
-	if oittest.ReceiptAmount(t, b.Ledger, database(t, "_west")) != "22.50" {
+	amount := oittest.ReceiptAmount(t, b.Ledger, database(t, "_"+b.Ledger))
+	if amount != "22.50" {
 		t.Fatal("unexpected AB baseline")
 	}
 	run := func(input string, args ...string) string {
@@ -64,7 +66,8 @@ func newABFixture(t *testing.T, db *pgxpool.Pool) abFixture {
  WHERE r.agent=$1 AND request_key=$2 AND r.confirmation_id=m.id AND m.state='waiting' AND decided_at IS NULL AND consumed_at IS NULL`, b.Agent, request).Scan(&id))
 		return id
 	}
-	return abFixture{b, cmd.Env, stop, run, start, waiting}
+	return abFixture{binding: b, baseline: Receipt{Source: b.Identity, Number: "AB-1", NativeAmount: amount},
+		env: cmd.Env, stop: stop, run: run, start: start, waiting: waiting}
 }
 
 func TestABEmployeeDelivery(t *testing.T) {
@@ -88,8 +91,7 @@ func TestABEmployeeDelivery(t *testing.T) {
 	verify("approved")
 	var got toolReply
 	must(t, json.Unmarshal([]byte(f.run("", "-deliver", f.binding.Agent, key)), &got))
-	want := Receipt{Source: Identity{Ledger: "west", Operator: "worker"}, Number: "AB-1", NativeAmount: "22.50"}
-	if got.State != "ok" || len(got.Rows) != 1 || got.Rows[0] != want {
+	if got.State != "ok" || len(got.Rows) != 1 || got.Rows[0] != f.baseline {
 		t.Fatal("delivery differs from independent AB baseline")
 	}
 	verify("consumed")

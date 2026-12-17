@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"testing"
@@ -65,13 +66,16 @@ func TestABEmployeeEvidence(t *testing.T) {
 	send, receive := json.NewEncoder(in), json.NewDecoder(read)
 	check(h.confirm(ctx, r, func(h *host, ctx context.Context, _ string, b oit.Binding, op string, current abCurrent) error {
 		store := h.confirmations(b, op, current)
-		for receive.More() {
+		for {
 			var request string
-			check(receive.Decode(&request))
+			err := receive.Decode(&request)
+			if err == io.EOF {
+				return cmd.Wait()
+			}
+			check(err)
 			evidence, err := store.Current(ctx, request)
 			check(err)
 			check(send.Encode(evidence))
 		}
-		return cmd.Wait()
 	}, nil))
 }

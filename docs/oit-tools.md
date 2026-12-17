@@ -95,6 +95,12 @@ TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工
 
 本轮 `tests/oit/identity.sh wait` 核对宿主保存的 ID 与管理端一致，缺批准和缺记录时不交付，普通通道拒绝控制指令。临时独立进程联验使用 #67 的 testChoices 临时签名和私有 decide。批准后停管理，交付失败且未消费。恢复后按原键对账仍为 approved，独立进程交付 west 的 AB-1 一次，金额 22.50 与独立 API 和 SQL 一致。SQL 回读 consumed，重放无数据。未验证真实员工签名渠道。
 
+#### 原生登录签发与一次交付（#67 42ecdd1）
+
+在专用本机 PostgreSQL 上设置 PGHOST=127.0.0.1、PGPORT、PGUSER 和 PGPASSWORD，确保回环 39494 空闲。执行 [tests/oit/employee.sh](../tests/oit/employee.sh)。脚本使用本仓库已提交的 HEAD，需本地有 #67 的 42ecdd1 和 OIT_SRC（默认相邻 oit-go）中的 #245 合并提交 29df540。脚本在临时目录组合固定代码，复用 [签发夹具](https://github.com/hansonyu183/zagent/blob/42ecdd199740450a4ffb3127245646bdc23e75b9/tests/management/employee.sh) 与同包测试函数 decideEmployeeAB。受信工具测试进程通过私有管道按原键提供每次重新核验的证据，决定方法只在管理包测试内调用。
+
+隔离验收使用合成 west/worker 与 buyer。独立工具进程 -begin 后，oit-go 原生登录和签名逻辑处理夹具给出的选择。D 首次决定生效，反向选择冲突。-deliver 返回 AB-1，来源和金额 22.50 与独立本人 API 和账套 SQL 对照，重复交付无数据。平台 SQL 按同一执行键、确认 ID 核对 waiting、approved、consumed 及决定和消费时间。签发在监听前运行，密钥为临时生成，未验真实员工界面、正式密钥部署或跨项目生产递交。
+
 #### 前版宿主方法联验（a32fa30）
 
 临时 TestLocalDelivery 竞态联验使用独立 zagent 管理进程、私有 Unix 套接字和管理包内临时 Ed25519 测试签名。真实 oit-go 29df540、PostgreSQL 18.4、回环 39493。重建工具宿主后，正常消费仅发出一次 AB 按号查询，west 合成 AB-1 的来源和金额 22.50 经独立 API 和 SQL 核对。另一次在 AB 查询响应返回宿主前重启管理进程，新进程已监听同一路径，旧连接仍失败，宿主无数据、无重试。按原键对账仍为原 ID、approved。SQL 共两条记录，仅一条 consumed。
