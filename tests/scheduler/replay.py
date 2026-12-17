@@ -33,16 +33,23 @@ def start(stack, args, env=None):
     return proc
 
 
-def provision(api, size, stack=None):
+def provision(api, size, stack=None, *, receipts=False):
     def govern(action, **body):
         api("/governance/" + action, body)
 
-    govern("create", kind="user", id="owner")
-    govern("template", name="schedule", rules={"tool:scheduler": "allow"})
+    rules = {"tool:scheduler": "allow"}
+    if receipts:
+        rules.update({"tool:oit": "allow", "operation:oit:sup.v_ab.by-number": "allow"})
+    else:
+        govern("create", kind="user", id="owner")
+    govern("template", name="schedule", rules=rules)
     boxes = {}
     for i in range(size):
         agent = f"load{i}"
-        govern("create", kind="dedicated", id=agent, owner="owner", department="test")
+        if receipts:
+            govern("create", kind="user", id=agent, ledger="west", operator=agent)
+        else:
+            govern("create", kind="dedicated", id=agent, owner="owner", department="test")
         govern("activate", agent=agent, enabled=True)
         govern("assign", scope="agent:" + agent, template="schedule")
         path = "/sandboxes/" + agent
@@ -83,7 +90,7 @@ def setup(stack, size, script, instance=None):
     return attach(stack, size, script, binary, env)
 
 
-def attach(stack, size, script, binary, env):
+def attach(stack, size, script, binary, env, *, receipts=False):
     # Keep management secrets out of scheduler, Docker and SQL subprocesses.
     os.environ.clear()
     os.environ.update({k: env[k] for k in ("PATH", "ZAGENT_SOCKET", "PGHOST", "PGUSER", "PGDATABASE")})
@@ -91,7 +98,7 @@ def attach(stack, size, script, binary, env):
     os.environ["LC_ALL"] = "C"
     api = login(env)
 
-    boxes = provision(api, size, stack)
+    boxes = provision(api, size, stack, receipts=receipts)
     proc = start(stack, [binary, *client(script)])
     wait(lambda: sql("SELECT to_regclass('scheduler_agents')") == "scheduler_agents")
     observe()
@@ -180,8 +187,7 @@ def exercise(boxes, control, sample):
     count(43, "state='done'")
 
 
-def report(boxes, samples, periodic=False):
-    origin = samples[0]["mid_ns"]
+def batches(origin):
     rows = json.loads(sql(f"""
     SELECT json_agg(r ORDER BY claim_seq) FROM (
       SELECT b.agent,b.plan,b.id,b.attempt,b.evidence,b.scheduled,p.priority,
@@ -196,11 +202,17 @@ def report(boxes, samples, periodic=False):
       FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan) JOIN trace USING(id) GROUP BY b.id,p.priority
     ) r
     """))
-    assert len(rows) == (46 if periodic else 43)
     for r in rows:
         assert r["phases"] == ["queued", "running", "done"] and r["attempt"] == 1, r
         assert r["evidence"] == f"ledger-{r['id']}", r
         assert 0 <= r["dispatch_ms"] and 0 <= r["queue_ms"] <= r["total_ms"], r
+    return rows
+
+
+def report(boxes, samples, periodic=False):
+    origin = samples[0]["mid_ns"]
+    rows = batches(origin)
+    assert len(rows) == (46 if periodic else 43)
     for i, (agent, box) in enumerate(boxes.items()):
         jobs = [r for r in rows if r["agent"] == agent]
         expected = ["rated"] + (["single", "second", "third"] if i == 0 else []) + ["busy"]
