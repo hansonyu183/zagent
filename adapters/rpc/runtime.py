@@ -59,7 +59,13 @@ def codex(peer, config, instructions, sid):
         data = peer.rpc("thread/resume", threadId=sid, **options)
     else:
         data = peer.rpc("thread/start", **options)
-    if data["model"] != config["model"] or data["modelProvider"] != "assigned":
+    if (
+        data["model"] != options["model"]
+        or data["modelProvider"] != options["modelProvider"]
+        or data["approvalPolicy"] != options["approvalPolicy"]
+        or data["sandbox"]["type"] != "workspaceWrite"
+        or data["sandbox"]["networkAccess"] is not False
+    ):
         raise ValueError
     return data["thread"]["id"]
 
@@ -235,9 +241,12 @@ def run():
     if "session" in request and str(uuid.UUID(sid)) != sid:
         raise ValueError
     config = json.loads(Path("/etc/zagent-runtime.json").read_text())
+    layers = ("enterprise", "department", "agent")
+    if config.keys() != {*layers, "shell", "model", "gateway"}:
+        raise ValueError
     if config["shell"] != "allow" or not config["model"].strip():
         raise ValueError
-    instructions = "\n\n".join(config[k] for k in ("enterprise", "department", "agent"))
+    instructions = "\n\n".join(config[k] for k in layers)
     with launch(config, instructions, sid) as proc:
         peer = Peer(proc)
         try:
@@ -247,7 +256,13 @@ def run():
             else:
                 peer.send(type="get_state")
                 state = peer.read()["data"]
-                if state["model"]["id"] != config["model"] or state["model"]["provider"] != "assigned":
+                model = state["model"]
+                if (
+                    model["id"] != config["model"]
+                    or model["provider"] != "assigned"
+                    or model["api"] != "openai-completions"
+                    or model["baseUrl"] != config["gateway"]
+                ):
                     raise ValueError
                 actual = state["sessionId"]
                 turn = pi_turn
