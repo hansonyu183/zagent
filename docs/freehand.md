@@ -59,8 +59,6 @@ python3 -B tests/freehand/acceptance.py --local "$GGUF"
 
 **外部供应商未通过**。可选 `python3 -B tests/freehand/acceptance.py --live`，QWEN_KEY_FILE 指向受控宿主的 Token Plan 密钥文件。仅独立测试网关接入外网，最多转发一次合成请求给 qwen3.6-flash。实测返回 HTTP 403 AccessDenied.Unpurchased，未取得云端用量与账单。清理本次专用标签用 `docker image rm za40:prior za40:current`。
 
-**仍开放**。未确认该版本有独立原生插件和子代理入口，嵌套 CLI 不计为通过。两类身份的正式渠道联验、A2 授权工具与外部网关的逐请求审计和密钥隔离仍待联验。无 OIT 业务，未计入真实账套、API 或数据库业务验收。
-
 ### 两类 Agent 联验（#38、#41、#42）
 
 在专用空 Docker 引擎上执行[联验程序](../tests/freehand/linked.py)。非 root 宿主准备 Go、OpenSSL 3、PostgreSQL 工具、Python 3.12+ 和只读的 ../oit-go（可指定 OIT_SRC）。保留本机 18737 端口。TEST_LAN_IP 取宿主私网 IPv4，两个临时 TLS 测试端点使用随机端口，只接受来自该地址的连接。使用一次性证书、密钥和合成账套，勿在共享主机运行。
@@ -74,7 +72,7 @@ docker image rm za40:linked
 
 **真实控制链**。2026-12-17，macOS arm64、Docker 29.5.2 Linux arm64、Freehand 0.1.5，oit-go d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20。复用 #41 的隔离登录和绑定验证，独立 Agent 拒绝负责人会话，数据库回读两条 active 绑定。两类 Agent 各自通过管理 API 创建、唤醒，启动前复制桥程序。后续数字按单个 Agent 统计。
 
-- 同一原生会话首轮调用 receipt，宿主验签成功。撤销工具授权后主命令、pre_bash Hook、Skill 配套脚本、普通脚本、stdio MCP 和嵌套 CLI 路径共六次 403，工具历史回读一次成功和六次拒绝。扩展尝试改模型、冒用身份均被拒，子进程环境未见合成模型密钥。嵌套 CLI 另实测指定其他模型失败。
-- 逐请求核对 zagent-quota 的唯一模型和私有 FD 3。变更治理模型后旧快照请求被拒，调低请求上限后返回 quota exhausted，撤销密钥后返回 denied，两次均未交付密钥。沙箱直连与跨 Agent 网关 CONNECT 均失败。回读本 Agent 目标地址摘要对应 29 次建连成功（含应用层拒绝），改 offline 后新增一次 403，网关未收到请求。
-- **模拟推理**。每个测试网关固定服务一个 Agent，通过端口白名单隔离。两轮合计 4 个脚本回答、44 输入和 12 输出。此时治理回读 16 次预留，含 12 次选错模型且结算零 Token，合计 56 Token、测试费率下 112 微元，美元费用未知。无真实供应商推理或账单。
+- 首轮通过 /skill-test 选取 Skill，网关核对工具读取的 SKILL.md 正文后指示执行其配套脚本。原生会话首轮调用 receipt，宿主验签成功。撤销工具授权后主命令、pre_bash Hook、Skill 配套脚本、普通脚本、stdio MCP 和启动嵌套 CLI 的父脚本共六次 403，工具历史回读一次成功和六次拒绝。扩展尝试改模型、冒用身份均被拒，子进程环境未见合成模型密钥。嵌套 CLI 本身仅实测指定其他模型失败，退出后由父脚本发起工具请求。
+- 逐请求核对 zagent-quota 的唯一模型和私有 FD 3。变更治理模型后旧快照请求被拒，调低请求上限后返回 quota exhausted，撤销密钥后返回 denied，两次均未交付密钥。沙箱直连与跨 Agent 网关 CONNECT 均失败。回读本 Agent 目标地址摘要对应 32 次建连成功（含应用层拒绝），改 offline 后新增一次 403，网关未收到请求。
+- **模拟推理**。每个测试网关固定服务一个 Agent，通过端口白名单隔离。两轮合计 5 个脚本回答、55 输入和 15 输出。此时治理回读 18 次预留，含 13 次选错模型且结算零 Token，合计 70 Token、测试费率下 140 微元，美元费用未知。无真实供应商推理或账单。
 - **仍开放**。生产网关身份认证和供应商对账、原生插件与真正子代理、管理员统一框架配置及 #46 渠道尚未联验。嵌套 CLI 只证明同一沙箱的进程路径。此次 OIT 只验会话绑定，不涉及业务读写或长期授权。

@@ -52,7 +52,9 @@ def management(stack, **options):
 
 
 def setup(stack, model, provider):
-    govern, request, settle = controls(*management(stack), "lab")
+    root, env = management(stack)
+    govern = governance(root, env)
+    request, settle = controls(root, env, "lab")
 
     govern("create", kind="user", id="owner")
     govern("create", kind="dedicated", id="lab", owner="owner", department="test")
@@ -64,7 +66,7 @@ def setup(stack, model, provider):
     return govern, request, settle, secret
 
 
-def controls(root, env, agent):
+def governance(root, env):
     def govern(action, **params):
         output = subprocess.check_output(
             [root / "zagentctl", "govern", action],
@@ -74,6 +76,10 @@ def controls(root, env, agent):
         )
         return json.loads(output)["data"]
 
+    return govern
+
+
+def controls(root, env, agent):
     def request():
         read, write = os.pipe()
         with os.fdopen(read, "rb") as incoming:
@@ -97,7 +103,7 @@ def controls(root, env, agent):
             check=True,
         )
 
-    return govern, request, settle
+    return request, settle
 
 
 def reserve(stack, model):

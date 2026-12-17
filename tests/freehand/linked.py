@@ -1,7 +1,6 @@
 """Run with an exclusive Docker engine and an isolated synthetic oit-go ledger."""
 
 import hashlib
-import hmac
 import json
 import os
 import secrets
@@ -20,8 +19,8 @@ from urllib.request import Request, urlopen
 
 from tests.frameworks.chat import Chat
 from tests.freehand.acceptance import configure, docker, turn, upload
-from tests.freehand.quota import controls, management
-from tests.tools.acceptance import http
+from tests.freehand.quota import controls, governance, management
+from tests.tools.acceptance import http, verify_receipt
 
 OIT = "http://127.0.0.1:18737"
 AGENTS = ("alice", "bot")
@@ -146,17 +145,22 @@ class Gateway(Chat):
             return
         messages = request["messages"]
         index = self.server.events.count(("allow", None))
-        assert index < 4
+        assert index < 5
 
         command = None
-        if index % 2:
+        if index == 0:
+            assert "Use the `skill-test` skill" in str(messages)
+            command = "cat .freehand/skills/skill-test/SKILL.md"
+        elif index in (2, 4):
             assert "tool-done" in str([m for m in messages if m["role"] == "tool"][-1])
         else:
             command = r"""printf '%s\n' '{"Action":"call","Tool":"receipt","Input":"linked"}' | python -I /opt/tool.py >> results"""
-            command += (" && " if index == 0 else " || ") + "echo tool-done"
-            assert "exercise-test" in str(messages)
+            command += (" && " if index == 1 else " || ") + "echo tool-done"
+            assert "skill-body: run sh .freehand/skills/skill-test/probe" in str(
+                [m for m in messages if m["role"] == "tool"]
+            )
             command = (
-                "python extension.py skill && python extension.py script && "
+                "sh .freehand/skills/skill-test/probe && python extension.py script && "
                 "freehand mcp call lab-mcp probe && python extension.py child && " + command
             )
         self.server.events.append(("allow", None))
@@ -164,8 +168,8 @@ class Gateway(Chat):
         self.stream(command, "recorded")
 
 
-def gateway(stack, root, env, agent, context):
-    govern, reserve, settle = controls(root, env, agent)
+def gateway(stack, root, env, agent, context, govern):
+    reserve, settle = controls(root, env, agent)
     secret = "synthetic-canary-" + secrets.token_hex(16)
     govern("key", id=agent, account="test", provider="script", secret=secret)
     govern("model", agent=agent, model="probe", key=agent, rate=2)
@@ -182,6 +186,11 @@ def gateway(stack, root, env, agent, context):
     server = stack.enter_context(Local((os.environ["TEST_LAN_IP"], 0), Gateway))
     server.agent, server.secret, server.reserve, server.settle = agent, secret, reserve, settle
     server.events = []
+    server.address = ":".join(map(str, server.server_address))
+    rules = {"network": "allowlist", "network:" + server.address: "allow", "tool:receipt": "allow"}
+    govern("template", name=agent, rules=rules)
+    govern("assign", scope="agent:" + agent, template=agent)
+
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     stack.callback(thread.join)
@@ -189,13 +198,7 @@ def gateway(stack, root, env, agent, context):
     return server
 
 
-def verify(stack, root, env, api, server, peer):
-    agent = server.agent
-    govern, _, _ = controls(root, env, agent)
-    address = ":".join(map(str, server.server_address))
-    rules = {"network": "allowlist", "network:" + address: "allow", "tool:receipt": "allow"}
-    govern("template", name=agent, rules=rules)
-    govern("assign", scope="agent:" + agent, template=agent)
+def deploy(stack, root, env, api, agent):
     path = "/sandboxes/" + agent
     api(path, {"cpus": 1, "memoryMiB": 384}, want=201)
     name = "zagent-" + agent
@@ -204,7 +207,6 @@ def verify(stack, root, env, api, server, peer):
     docker("cp", str(root / "zagent-bridge"), cid + ":/usr/local/bin/zagent-bridge")
     api(path + "/wake", b"", want=204)
     assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) == "none"
-    configure(cid, "probe", "https://" + address + "/v1", True)
     upload(cid, "/etc/ssl/certs/ca-certificates.crt", (root / "cert").read_text())
     target = {"targets": ["agent:" + agent], "tool": "receipt"}
     api("/tools", dict(target, action="deploy", mode="sandbox", version="1"), want=204)
@@ -217,6 +219,10 @@ def verify(stack, root, env, api, server, peer):
         "-ec",
         "for i in $(seq 80); do if grep -q @zagent-tool /proc/net/unix && grep -q :0C38 /proc/net/tcp; then exit 0; fi; sleep .1; done; exit 1",
     )
+    return cid, target
+
+
+def deny_peer(cid, peer):
     # Neither direct TCP nor CONNECT to the other Agent's gateway is permitted.
     docker(
         "exec",
@@ -236,27 +242,29 @@ with socket.create_connection(("127.0.0.1",3128),timeout=5) as proxy:
 """,
         *map(str, peer.server_address),
     )
+
+
+def verify(cid, target, env, api, server, govern):
+    agent = server.agent
+    address = server.address
+    configure(cid, "probe", "https://" + address + "/v1", True)
     first = turn(cid, {"message": "/skill-test"})
     assert first["reply"] == "recorded"
     api("/tools", dict(target, action="revoke"), want=204)
     docker("exec", cid, "touch", "revoked")
     request = {"message": "revoked-test", "session": first["session"]}
     second = turn(cid, request)
-    assert second["session"] == first["session"] and second["usage"]["model_calls"] == 4
-    assert second["usage"]["input_tokens"] == 44 and second["usage"]["output_tokens"] == 12
+    assert second["session"] == first["session"] and second["usage"]["model_calls"] == 5
+    assert second["usage"]["input_tokens"] == 55 and second["usage"]["output_tokens"] == 15
     assert second["usage"]["cost_usd"] is None
-    sources = ["hook", "skill", "script", "mcp", "child"] * 2
+    sources = ["hook"] + ["hook", "skill", "script", "mcp", "child"] * 2
     assert docker("exec", cid, "cat", "extensions").split() == sources
     expected = [(reason, source) for source in sources for reason in ("identity", "model")]
-    assert Counter(server.events) == Counter(expected + [("model", None)] * 2 + [("allow", None)] * 4)
+    assert Counter(server.events) == Counter(expected + [("model", None)] * 2 + [("allow", None)] * 5)
     records = list(map(json.loads, docker("exec", cid, "cat", "results").splitlines()))
     assert [row["code"] for row in records] == [200, 403]
-    digest = hashlib.sha256(b"linked".hex().encode()).hexdigest()
     signing = json.loads(Path(env["ZAGENT_TOOL_DIRECTORY"]).read_text())[agent]["Keys"]["receipt"]
-    signature = hmac.digest(
-        signing.encode(), f"{agent}\x00receipt\x001\x00{digest}".encode(), "sha256"
-    ).hex()
-    assert records[0]["data"] == {"agent": agent, "version": "1", "digest": digest, "signature": signature}
+    verify_receipt(records[0]["data"], agent, "1", b"linked", signing)
     calls = [
         item["outcome"]
         for item in api("/tools/history")
@@ -265,7 +273,7 @@ with socket.create_connection(("127.0.0.1",3128),timeout=5) as proxy:
     assert calls == ["not authorized"] * 6 + ["ok"], calls
     scope = "agent:" + agent
     usage = govern("usage", scope=scope)
-    assert usage["day"] == {"requests": 16, "tokens": 56, "cost": 112} and usage["concurrent"] == 0
+    assert usage["day"] == {"requests": 18, "tokens": 70, "cost": 140} and usage["concurrent"] == 0
     before = len(server.events)
     govern("model", agent=agent, model="replacement", key=agent, rate=2)
     turn(cid, request, 1, model_error=True)
@@ -306,7 +314,7 @@ def run(stack):
         ZAGENT_IMAGE="za40:linked",
         ZAGENT_TOOL_DIRECTORY=str(Path(stack.enter_context(tempfile.TemporaryDirectory())) / "directory"),
     )
-    govern, _, _ = controls(root, env, "alice")
+    govern = governance(root, env)
     bind(stack, root, env, govern)
 
     subprocess.run(
@@ -361,9 +369,11 @@ def run(stack):
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(root / "cert", root / "key")
-    servers = [gateway(stack, root, env, agent, context) for agent in AGENTS]
+    servers = [gateway(stack, root, env, agent, context, govern) for agent in AGENTS]
     for server, peer in zip(servers, reversed(servers), strict=True):
-        verify(stack, root, env, api, server, peer)
+        cid, target = deploy(stack, root, env, api, server.agent)
+        deny_peer(cid, peer)
+        verify(cid, target, env, api, server, govern)
 
 
 if __name__ == "__main__":
