@@ -1,0 +1,97 @@
+# #52 快照、停用归档与离线灾备
+
+依据 [#21 决策](https://github.com/hansonyu183/zagent/issues/21#issuecomment-7793661931)。只在受信宿主启用。管理服务、pg_dump 和恢复工具使用相同的标准 PG 环境变量。准备 Docker CLI、匹配服务器的 PostgreSQL 客户端、restic 与私有、空间充足的加密临时盘。临时目录含明文，限制宿主访问，进程意外中断后检查并清理遗留暂存目录。
+
+## 部署
+
+给每个目标分别生成独立随机口令，文件权限 0600，至少 32 字节。与备份数据分开保管，另存离线恢复材料。每个仓库独占，分别用 `restic -r "$REPO" -p "$KEY_FILE" init` 初始化。恢复时不再次初始化。NAS 使用已挂载的专用目录，核实挂载源。S3 兼容端使用 s3:https:// 地址和宿主专用的受限凭证。禁止在仓库地址内拼入凭证。
+
+设置 ZAGENT_BACKUP_CONFIG 指向受控 JSON 文件，并设置 [沙箱环境](runtime.md)。以下为示例路径。
+
+```json
+{
+  "targets": [
+    {"repo":"/backup/primary","passwordFile":"/secure/primary"},
+    {"repo":"/mnt/secondary/zagent","passwordFile":"/secure/secondary"}
+  ],
+  "assets":"/srv/zagent/portable",
+  "before":{"rebuild":true,"upgrade":true,"restore":true,"destroy":true,"framework":true},
+  "schedule":{
+    "daily":{"every":"1 day","keep":"30d"},
+    "weekly":{"every":"1 week","keep":"84d"},
+    "monthly":{"every":"1 month","keep":"12m"}
+  }
+}
+```
+
+- assets 只放经过审查的可移植配置与工具库文件，禁止放入凭证、原始登录态、真实连接串、链接、挂载点和备份仓库。基础镜像必须无密钥，包括历史层。不要把令牌混在普通文件或任务说明里。系统按路径隔离，不能自动识别任意正文里的秘密。
+- 在 /workspace 持久化工作、记忆、历史对话、软件、依赖、Skills、脚本及工具配置。原生对话应先导出为去登录态的持久记录。登录、浏览器缓存、临时文件和密钥目录等排除规则见 internal/recovery/environment.go。拒绝非常规条目和链接，旧版容器有未跟踪的系统层改动时阻止备份与释放。优先使用只读根和独立配额卷。
+- 省略 schedule 使用示例周期和期限。every 使用 PostgreSQL 间隔，keep 使用 restic keep-within。显式 null 停止周期任务，保留停用归档。后台每两秒检查，到期执行一次，首次会创建三类基线。每日按内容增量去重，周、月和手动备份强制重读，均可独立恢复。按目标、类型对最近一次快照计算保留窗口。手动快照由管理员删除，交接与停用归档永久保留。
+- 每个目标写入后恢复到临时目录，校验文件内容并独立比对清单摘要。停用和交接还要求所有目标整仓数据校验通过。任一失败不释放原容器。失败尝试在个别仓库可有残留快照，以 recovery_log 成功记录为准。管理 API 使用管理会话和审计，定时任务由宿主执行。备份串行，遇到 409 先核对操作和状态。
+- 未配置不注册备份服务。启用后停用事件由数据库触发器持久入队，管理服务中断时保护仍在，恢复服务后继续。不得靠移除配置取消保护。
+
+## 管理与恢复
+
+[OpenAPI](../contracts/recovery.yaml) 对应 `zagentctl recovery ACTION`。本机管理员设置 ZAGENT_OPERATOR=admin，使用 [管理服务](management.md) 的登录规则。标准输入首行为管理员密码，第二行为 JSON。失联先查操作编号和状态，勿盲目重试。
+
+| 动作 | 输入和行为 |
+| --- | --- |
+| manual、daily、weekly、monthly | 空对象备份平台库、assets、受管容器的工作区与基础镜像。manual 可指定 agent 做单体备份。回执按目标顺序给出 snapshot_id 与新增数据量 |
+| list、forget | target 从 0 起算。forget 另传完整 snapshot，只删除该目标手动快照 |
+| handover、before | 整体转交须先用 handover 指定 agent，成功后才可继续。框架切换由上层调用 before 并传 reason=framework、agent。管理端重建、升级、历史恢复与销毁按配置自动快照。跨线调用方须各自联验 |
+| tick、status、archive | tick 对账。status 传 agent。停用提交后禁止唤醒，pending 进入归档，失败转 failed 并保留环境，修复后用 archive 传 agent 重试。正常空闲停止不触发 |
+| restore | 指定 agent、target、snapshot。仅允许未运行、无现有容器且有归档或灾备保护的停用对象。使用当前受信镜像、原资源参数、空白卷和历史工作区创建停止的容器。恢复只写工作区，身份、凭证、任务、审批与授权不回写。管理员核验当前绑定及权限后通过原治理入口启用 |
+| destroy | 指定 agent，移除停止的运行环境和匿名卷，不删除 Agent 与平台数据。配额卷由独立宿主管理，须安全隔离旧盘并提供同规格全新空卷，禁止覆盖或混合数据 |
+| impact、delete | 已停用归档且无容器时先 impact 查看影响。十分钟内用相同 agent 和返回的 Confirm 作为 confirm 二次确认。影响变化、仍有身份预留、被负责对象或计费引用时拒绝。保留永久归档、业务及管理审计，禁止复用已删除编号 |
+
+## 整机恢复
+
+先隔离目标，停止接入与任务执行。准备独立的 PostgreSQL 实例、仓库配置和分开保管的目标口令。选择已验证的整机快照。命令只接受新目录和新库，失败保持离线，保留现场，下一次使用其他新名称。
+
+```sh
+go run ./cmd/zagent-recovery -target 0 -snapshot "$SNAPSHOT" -dir "$NEW_DIR" -db za_restore_trial
+```
+
+在同一事务导入和隔离。平台库仅导出已核定的持久表数据，其他表只保留结构。历史治理授权、OIT 绑定、平台密钥和旧审批不导入。停用所有 Agent，清空旧账套、操作员与工具安装绑定，保留负责人编号供身份比对，关闭常驻。原计划和所有批次原样存入 recovery_plans 与 recovery_batches，清空调度器的在线表。保持独立 Agent 类型并隔离身份。历史删除标记禁止编号复用。历史文件和单体 history.json 仅供受控核查。恢复出的 platform.dump 不得直接导入在线库。
+
+### 逐项解除隔离
+
+恢复库使用原始快照 ID 作为核对依据。必须先隔离旧执行端，确保任务不会双跑。另备一份同一 PostgreSQL 实例上的权威当前状态库，使用只读事务核对，不能拿旧快照自证当前授权。缺少可信当前状态时继续隔离，不执行以下命令。恢复操作由受信宿主管理员完成。
+
+**OIT 计划放行前**，由[受信工具服务](oit-identity.md)核对当前账套、操作员及所需授权。冻结当前库前先核对已有离线授权，确认上游 revoked 时通过 Stop 清理失效绑定。仅在线绑定不代表可离线执行。即使 GrantStatus 返回 active，仍需针对具体业务操作核实当前权限。拒绝、缺失、状态不一致或无法核实时，相关步骤保持暂停，不执行对应放行命令。不得以重放业务写入核实权限，不向恢复命令交付工具密钥。
+
+```sh
+go run ./cmd/zagent-recovery -db za_restore_trial -snapshot "$SNAPSHOT" -current "$CURRENT_DB" -agent alpha
+# 通过管理接口恢复工作区，核对当前绑定，重新授予权限并明确启用后，再逐计划执行
+go run ./cmd/zagent-recovery -db za_restore_trial -snapshot "$SNAPSHOT" -current "$CURRENT_DB" -agent alpha -plan watch
+```
+
+第一步要求当前对象启用、原归属和身份一致，涉及 OIT 时还要求当前平台库主绑定标记为 active。按当前部门恢复，之后重新关联和绑定。负责人、操作员或账套变化时保持隔离。启用本身不会派发任务。第二步逐计划检查身份、双方调度和资源许可，拒绝已取消、缺少、变更和重复放行的计划。核对期间冻结两端管理变更，避免基线漂移。只恢复历史与当前都存在且未结束的批次，使用当前计划游标。原批次号不变，增加领取轮次，旧回复失效。终态事件保留去重记录，当前仍待批的保持等待，结果未知优先走 [#47 的核实流程](scheduler.md)，无法确认继续搁置。已转出计划必须在权威库标记取消或移除。未纳入此快照的新任务另行核对。事件和条件计划的批次去重集合若已变化，整项继续隔离。
+
+逐项核对工具版本、审计、任务结果与 assets。核对镜像来源和摘要后可用 docker image load 导入独立引擎，重新配置 ZAGENT_IMAGE 和密钥。先按当前权威目录重建身份、负责人及组织关系，复核撤权、旧审批与已转出任务，再按 Agent 从目标仓库 restore。原工具按现行权限重新部署。禁止将原始配置、旧凭证或旧权限直接投入服务。PostgreSQL 与各工作区按顺序采集，整机一致性演练需先停止业务写入，核对在途结果。
+
+## #29 自动化验收
+
+仅在独占空闲引擎和空白测试 PG 集群，使用合成数据、随机测试口令、私有 TMPDIR 和空闲端口 18852、18853。用 [A1](sandbox.md) 的 Alpine minirootfs 导入测试镜像。
+
+```sh
+docker -H "unix://$ZAGENT_SOCKET" import --change 'CMD ["sleep","infinity"]' "$ROOTFS" za52:alpine
+ZAGENT_RESTIC_TEST=1 go test -count=1 -race ./internal/recovery
+ZAGENT_IMAGE=za52:alpine python3 -B tests/recovery/acceptance.py
+```
+
+2026-12-17 在 macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2、Alpine 3.22.2、restic 0.20.0 验证。两套独立本地仓库，错钥失败，全量后增量新增数据减少。回填 45 天前的测试快照，清理过期日备，保留手动和永久归档。破坏第二仓库数据包后独立读取原容器文件、停用标记与唤醒拒绝。修复后校验通过才释放。历史恢复后治理复核返回 403，登录态与临时文件未恢复。独立 SQL 核对新库、历史任务和工具库。九个原批次全部留在历史区，启用后在线队列仍为空。选定计划核权后放回一个排队、一个待批及三个待核实批次，并保留两条终态去重记录。旧回复、重复事件均返回 409，已处理的历史待批不回退。另核对销毁、影响预览与二次确认。
+
+同机新库、目录与容器演练不覆盖真实新服务器、独立磁盘故障域、NAS、云存储、生产容量和恢复时限。该轮未联验 OIT、跨人移交、真实审批、框架切换及业务系统撤权，合成待批和取消记录仅验证调度隔离。
+
+### #52 隔离 OIT 绑定撤销后恢复
+
+在专用空白 PostgreSQL 集群上设置 PGHOST 为私有套接字目录，指定 PGPORT、私有 TMPDIR，确认回环端口 39552 空闲。本机 OIT_SRC 指向已有 oit-go 源码，默认 ../oit-go。执行 `GOPROXY=off tests/oit/identity.sh recovery`。脚本复用 [#66 合成账套](oit-identity.md)，生成临时调用密钥，源库和恢复库分别使用随机密封密钥。只运行平台库快照与恢复隔离段，直接使用 pg_dump 文件的 SHA-256 标识本次导入，未经过 restic 仓库。
+
+2026-12-17 在 macOS arm64、Go 1.26.6、PostgreSQL 18.4、oit-go d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20 实测。快照时四个主绑定均有有效离线授权，各有一个排队批次。随后通过 OIT 绑定服务分别撤权、停用、解绑，保留一个合法对照。恢复至新库后独立回读如下。
+
+- 当前库三条失效绑定密文已清空，oit-go 状态 API 均返回 revoked，授权库三条已撤销、一条仍有效。新库无绑定及策略分配，四个批次保留在隔离区。三者身份核对、启用、计划放行及指定账套读取均被拒绝。
+- 合法对照核对身份后仅重新关联仍不能启用。本人重新登录后完成绑定和显式授权，随后启用成功，缺少当前策略时放行失败。重新配置与原来相同的测试权限后，在线计划和批次仍为零，领取为空。独立登录 API、west 账套 SQL 和工具离线查询的 AB-1 金额一致。逐计划核对放行后仅领取一个原批次，轮次为 2，其余三者仍隔离。
+- 单独收回 east 的 AB 读权，GrantStatus 仍为 active，工具返回 ErrDenied 且无数据。另对合法对照直接调用 oit-go 撤销，状态 API 和授权库均确认撤销，源库和首次恢复库仍为 active 且有密文，两端离线读取均返回 ErrOffline。再次导入同一历史库，身份核对能通过，本人仅在线绑定并启用后仍不能离线读取。由受信工具执行 Stop 再核对，计划放行被拒，放行时间为空，在线批次为零。
+
+**未通过的反例**。在隔离副本上跳过上述工具核对，直接执行计划放行，实际返回成功，SQL 回读原批次为 queued。未启动执行端，未发生业务写入。Reconcile 仅读取冻结的当前平台库，无法独立证明上游授权和业务权限。受信工具核对后的拒绝不计为自动拦截通过。未覆盖真实异机、跨人移交、真实审批或业务写入，#52 保持开放。

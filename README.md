@@ -7,6 +7,7 @@ ZAgent 是企业内部的 Agent 集群管理与协作平台。规划中，每个
 ## 阅读入口
 
 - [Freehand 运行时](docs/freehand.md)说明沙箱配置、流式调用、取消、续接与模型验收。
+- [Codex 与 Pi 运行时](docs/rpc.md)说明单轮调用、隔离验收和待联验事项。
 
 - [用户、权限、模型与费用管理](docs/governance.md)包含配置入口、策略与网关验收。
 

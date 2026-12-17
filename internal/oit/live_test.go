@@ -3,78 +3,16 @@ package oit
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"net"
-	"net/http"
 	"os"
-	"os/exec"
 	"testing"
 	"time"
 
+	"github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Only the isolated harness supplies the temporary binary and four databases.
-var upstream *exec.Cmd
-var callerKey string
-var audit bytes.Buffer
-
-func startOIT() error {
-	addr, err := net.Listen("tcp", "127.0.0.1:39319")
-	if err != nil {
-		return err
-	}
-	addr.Close()
-	dir := os.Getenv("ZA39_BIN")
-	upstream = exec.Command(dir+"/oit", "-config", dir+"/config")
-	upstream.Env = append(os.Environ(), "OIT_AGENT_DSN=dbname="+os.Getenv("ZA39_DATABASE")+"_grants", "OIT_AGENT_KEY="+callerKey)
-	upstream.Stderr = &audit
-	if err := upstream.Start(); err != nil {
-		return err
-	}
-	for n := 0; n < 100; n++ {
-		resp, err := http.Get(server + "/healthz")
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == 200 {
-				return nil
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	stopOIT()
-	return errors.New("oit-go startup failed")
-}
-
-func stopOIT() {
-	if upstream != nil {
-		upstream.Process.Signal(os.Interrupt)
-		upstream.Wait()
-		upstream = nil
-	}
-}
-
-func TestMain(m *testing.M) {
-	if os.Getenv("ZA39_DATABASE") == "" {
-		os.Exit(m.Run())
-	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		panic(err)
-	}
-	callerKey = hex.EncodeToString(key)
-	if err := startOIT(); err != nil {
-		panic(err)
-	}
-	code := m.Run()
-	stopOIT()
-	if bytes.Contains(audit.Bytes(), []byte(callerKey)) {
-		panic("caller key in audit")
-	}
-	os.Exit(code)
-}
+func TestMain(m *testing.M) { oittest.Run(m) }
 
 func TestLiveGrant(t *testing.T) {
 	ctx := context.Background()
@@ -86,7 +24,7 @@ func TestLiveGrant(t *testing.T) {
 	t.Cleanup(db.Close)
 	key := randomKey(t)
 	restart := func() *Service {
-		s, err := NewToolService(ctx, db, server, key, callerKey)
+		s, err := NewToolService(ctx, db, oittest.Server, key, oittest.CallerKey)
 		must(t, err)
 		return s
 	}
@@ -96,17 +34,17 @@ func TestLiveGrant(t *testing.T) {
 	request := Request{Agent: east.Agent, Ledgers: []string{"east", "west"}}
 	enroll := func(b Binding) []byte {
 		t.Helper()
-		c := loginAs(t, b.Ledger, b.Operator)
+		c := oittest.LoginAs(t, b.Ledger, b.Operator)
 		must(t, s.Reserve(ctx, b, User, b == east))
-		must(t, s.Connect(ctx, b, c.token))
-		if s.Authorize(ctx, b, c.token, "wrong") == nil {
+		must(t, s.Connect(ctx, b, c.Token))
+		if s.Authorize(ctx, b, c.Token, "wrong") == nil {
 			t.Fatal("wrong csrf accepted")
 		}
-		must(t, s.Authorize(ctx, b, c.token, c.csrf))
-		if s.Authorize(ctx, b, c.token, "wrong") == nil {
+		must(t, s.Authorize(ctx, b, c.Token, c.CSRF))
+		if s.Authorize(ctx, b, c.Token, "wrong") == nil {
 			t.Fatal("reissue ignored csrf")
 		}
-		grant, err := s.grants.Issue(ctx, b, c.token, c.csrf)
+		grant, err := s.grants.Issue(ctx, b, c.Token, c.CSRF)
 		must(t, err)
 		var sealed []byte
 		must(t, db.QueryRow(ctx, "SELECT sealed FROM oit_bindings WHERE ledger=$1", b.Ledger).Scan(&sealed))
@@ -137,8 +75,8 @@ func TestLiveGrant(t *testing.T) {
 		}
 	}
 	old := exchange(east, eg)
-	stopOIT()
-	must(t, startOIT())
+	oittest.Stop()
+	must(t, oittest.Start())
 	if !errors.Is(s.verify(ctx, east.Identity, old.Token), ErrDenied) {
 		t.Fatal("restart retained prior token")
 	}
@@ -209,15 +147,15 @@ func TestLiveGrant(t *testing.T) {
 func TestLiveIssueRollback(t *testing.T) {
 	ctx := context.Background()
 	db := database(t, "")
-	s, err := NewToolService(ctx, db, server, make([]byte, 32), callerKey)
+	s, err := NewToolService(ctx, db, oittest.Server, make([]byte, 32), oittest.CallerKey)
 	must(t, err)
 	b := Binding{"audit", Identity{"east", "manager"}}
-	c := loginAs(t, b.Ledger, b.Operator)
+	c := oittest.LoginAs(t, b.Ledger, b.Operator)
 	must(t, s.Reserve(ctx, b, User, true))
-	must(t, s.Connect(ctx, b, c.token))
+	must(t, s.Connect(ctx, b, c.Token))
 	_, err = db.Exec(ctx, "ALTER TABLE oit_bindings ADD CHECK(sealed IS NULL)")
 	must(t, err)
-	if s.Authorize(ctx, b, c.token, c.csrf) == nil {
+	if s.Authorize(ctx, b, c.Token, c.CSRF) == nil {
 		t.Fatal("expected failed local write")
 	}
 	check := func(want string) {
@@ -230,7 +168,7 @@ func TestLiveIssueRollback(t *testing.T) {
 	check("active")
 	must(t, s.Stop(ctx, b, Revoked))
 	check("revoked")
-	if _, err = s.grants.Issue(ctx, b, c.token, c.csrf); err == nil {
+	if _, err = s.grants.Issue(ctx, b, c.Token, c.CSRF); err == nil {
 		t.Fatal("late issue after revoke")
 	}
 }

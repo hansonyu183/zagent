@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"time"
 
+	"github.com/hansonyu183/zagent/internal/recovery"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 )
 
@@ -24,7 +26,16 @@ func (s *service) sandboxes(socket, image string) endpoint {
 		id := w.Header().Get("X-Operation-ID")
 
 		res := httptest.NewRecorder()
-		handler.ServeHTTP(res, r)
+		var backupErr error
+		agent, verb, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/sandboxes/"), "/")
+		if s.backup != nil && s.backup.Before["rebuild"] && r.Method == "POST" && verb == "rebuild" && sandbox.ValidAgentID(agent) {
+			_, backupErr = s.backup.Run(r.Context(), "manual", recovery.Request{Agent: agent})
+		}
+		if backupErr != nil {
+			res.WriteHeader(503)
+		} else {
+			handler.ServeHTTP(res, r)
+		}
 		var state struct{ Status string }
 		if res.Code == 200 && r.Pattern == "GET /sandboxes/{agent}" {
 			json.Unmarshal(res.Body.Bytes(), &state)

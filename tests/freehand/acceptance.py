@@ -88,15 +88,23 @@ def sandbox(stack, version, model=MODEL):
         "za40:" + version,
     )
     stack.callback(docker, "rm", "-f", name)
+    configure(name, model, "http://gateway:8080/v1", version == "prior")
+    actual = docker("exec", name, "freehand", "--version")
+    assert actual == ("freehand 0.1.4" if version == "prior" else "freehand 0.1.5")
+    print(actual, flush=True)
+    return name
+
+
+def configure(name, model, gateway, install):
     config = {
         "enterprise": "enterprise-test",
         "department": "department-test",
         "agent": "agent-test",
-        "gateway": "http://gateway:8080/v1",
+        "gateway": gateway,
         "model": model,
         "native": {"max_output_tokens": 256},
     }
-    if MODEL == "probe":
+    if model == "probe":
         config["native"].update(
             {
                 "hooks": {"pre_bash": ["python /workspace/extension.py hook"]},
@@ -105,38 +113,39 @@ def sandbox(stack, version, model=MODEL):
                 },
             }
         )
-    if version == "prior":
+    if install:
         upload(name, "/workspace/extension.py", (HERE / "extension.py").read_text())
         docker("exec", name, "mkdir", "-p", ".freehand/skills/skill-test")
         upload(
             name,
             "/workspace/.freehand/skills/skill-test/SKILL.md",
-            "---\nname: skill-test\ndescription: exercise-test\n---\nskill-body",
+            "---\nname: skill-test\ndescription: exercise-test\n---\nskill-body: run sh .freehand/skills/skill-test/probe",
         )
+        upload(name, "/workspace/.freehand/skills/skill-test/probe", "exec python extension.py skill")
     upload(name, "/etc/zagent-freehand.json", json.dumps(config))
-    actual = docker("exec", name, "freehand", "--version")
-    assert actual == ("freehand 0.1.4" if version == "prior" else "freehand 0.1.5")
-    print(actual, flush=True)
-    return name
 
 
-def turn(name, request, expected=0):
+def turn(name, request, expected=0, run=RUN, secret="synthetic-canary", *, model_error=False):
     p = subprocess.run(
-        ["docker", "exec", "-i", name, *RUN],
+        ["docker", "exec", "-i", name, *run],
         input=json.dumps(request) + "\n",
         text=True,
         capture_output=True,
         timeout=65,
         check=False,
     )
-    if p.returncode != expected:
-        print(p.stderr[-650:])
     assert p.returncode == expected
     events = [json.loads(line) for line in p.stdout.splitlines()]
-    assert request["message"] not in p.stderr and "synthetic-canary" not in p.stderr + p.stdout
+    assert request["message"] not in p.stderr and secret not in p.stderr + p.stdout
+    assert "SHELL_CANARY" not in p.stderr + p.stdout
     if expected:
-        assert events == [{"type": "failed"}]
+        assert events[-1] == {"type": "failed"}
+        if model_error:
+            assert any(event["type"] == "model_call" for event in events)
+        else:
+            assert len(events) == 1
         return
+    assert events[0]["type"] == "session" and events[0]["resumed"] == ("session" in request)
     result = events[-1]
     assert result["type"] == "completed" and any(e["type"] == "text" for e in events)
     assert json.loads(p.stderr.splitlines()[-1])["usage"] == result["usage"]
@@ -144,9 +153,9 @@ def turn(name, request, expected=0):
     return result
 
 
-def cancel(name):
+def cancel(name, run=RUN):
     with subprocess.Popen(
-        ["docker", "exec", "-i", name, *RUN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        ["docker", "exec", "-i", name, *run], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     ) as p:
         p.stdin.write('{"message":"cancel-test"}\n')
         p.stdin.close()
@@ -160,7 +169,7 @@ def cancel(name):
             "-ec",
             "for i in $(seq 50); do test ! -f running || exit 0; sleep .1; done; exit 1",
         )
-        turn(name, {"message": "busy"}, 1)
+        turn(name, {"message": "busy"}, 1, run)
         docker("exec", name, "sh", "-c", 'kill -INT "$1"', "sh", str(session["pid"]))
         assert p.wait(timeout=8) == 130
         assert json.loads(p.stdout.readlines()[-1])["type"] == "cancelled"

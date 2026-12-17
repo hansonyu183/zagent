@@ -14,6 +14,9 @@ const Schema = `CREATE TABLE IF NOT EXISTS sandbox_schedule(
  agent text PRIMARY KEY,idle_seconds integer NOT NULL DEFAULT 1800,
  resident boolean NOT NULL DEFAULT false,active boolean NOT NULL DEFAULT false,
  touched timestamptz NOT NULL DEFAULT now());
+ CREATE TABLE IF NOT EXISTS sandbox_installations(
+ agent text PRIMARY KEY, container_id text NOT NULL, version bigint NOT NULL, digest text NOT NULL);
+ CREATE TABLE IF NOT EXISTS sandbox_holds(agent text PRIMARY KEY,phase text NOT NULL);
  CREATE TABLE IF NOT EXISTS sandbox_events(
  at timestamptz NOT NULL DEFAULT now(),agent text NOT NULL,action text NOT NULL,code integer NOT NULL);`
 
@@ -38,32 +41,63 @@ func (m *manager) scheduled(w http.ResponseWriter, r *http.Request, id, action s
 			return
 		}
 	}
-	ctx := r.Context()
+	current, code := m.schedule(r.Context(), id, action, p, r.Method == "PUT")
+	if code == 200 {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(current)
+		return
+	}
+	w.WriteHeader(code)
+}
+
+// Wake is used after admission by trusted host schedulers. It does not
+// acknowledge business readiness or consume work.
+func Wake(ctx context.Context, db *pgxpool.Pool, socket, id string) int {
+	m := newManager(socket, "")
+	defer m.client.CloseIdleConnections()
+	m.db = db
+	_, code := m.schedule(ctx, id, "wake", policy{}, false)
+	return code
+}
+
+func lockSchedule(ctx context.Context, tx pgx.Tx, id string, checkHold bool) (current policy, status int) {
+	if _, err := tx.Exec(ctx, "INSERT INTO sandbox_schedule(agent) VALUES($1) ON CONFLICT DO NOTHING", id); err != nil {
+		return current, 503
+	}
+
+	if tx.QueryRow(ctx, "SELECT idle_seconds,resident FROM sandbox_schedule WHERE agent=$1 FOR UPDATE", id).Scan(&current.Idle, &current.Resident) != nil {
+		return current, 503
+	}
+	if checkHold {
+		var held bool
+		if tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM sandbox_holds WHERE agent=$1)", id).Scan(&held) != nil {
+			return current, 503
+		}
+		if held {
+			return current, 409
+		}
+	}
+	return current, 200
+}
+
+func (m *manager) schedule(ctx context.Context, id, action string, p policy, write bool) (current policy, status int) {
+
 	tx, err := m.db.Begin(ctx)
 	if err != nil {
-		w.WriteHeader(503)
-		return
+		return current, 503
 	}
 	defer tx.Rollback(context.Background())
-	if _, err = tx.Exec(ctx, "INSERT INTO sandbox_schedule(agent) VALUES($1) ON CONFLICT DO NOTHING", id); err != nil {
-		w.WriteHeader(503)
-		return
-	}
-	var current policy
-	if tx.QueryRow(ctx, "SELECT idle_seconds,resident FROM sandbox_schedule WHERE agent=$1 FOR UPDATE", id).Scan(&current.Idle, &current.Resident) != nil {
-		w.WriteHeader(503)
-		return
+	current, status = lockSchedule(ctx, tx, id, action != "stop" && action != "policy")
+	if status != 200 {
+		return current, status
 	}
 	c, code := m.inspect(ctx, id)
 	if code != 200 {
-		w.WriteHeader(code)
-		return
+		return current, code
 	}
 	if action == "policy" {
-		if r.Method != "PUT" {
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(current)
-			return
+		if !write {
+			return current, 200
 		}
 		_, err = tx.Exec(ctx, "UPDATE sandbox_schedule SET idle_seconds=$2,resident=$3 WHERE agent=$1", id, p.Idle, p.Resident)
 		code = 204
@@ -74,10 +108,9 @@ func (m *manager) scheduled(w http.ResponseWriter, r *http.Request, id, action s
 		}
 	}
 	if err != nil || tx.Commit(ctx) != nil {
-		w.WriteHeader(503)
-		return
+		return current, 503
 	}
-	w.WriteHeader(code)
+	return current, code
 }
 
 const due = "active AND (resident OR touched+idle_seconds*interval '1 second'<=now())"

@@ -23,9 +23,43 @@
 - stdout 为当前用户的私有 JSON 行，含 session、model_call、tool_start、tool_end、text 增量及 completed 最终回复。stderr 为操作日志，正常完成含模型及会话累计用量。按会话取差额，未知美元费用返回 null。不要把正文或原生轨迹送入管理日志。当前轮取消时由可信调用端向该轮适配进程发送 SIGINT，等 cancelled 和退出码 130。失败为 failed 和退出码 1，核实在途副作用后再决定是否续办。
 - 升级先停止旧容器，保留私卷和配置备份，以固定新版镜像挂原卷并重新提供快照。用 session 续接并核对结果，不能同时运行两个版本。验证失败暂停并恢复升级前卷及镜像。此处只演练同一 Agent 保卷换镜像，未改变 A1 的容器或网络契约。
 
+## 受信宿主校验与原生加载回执（#40）
+
+宿主发布对象为 `agentId/framework/version/digest/snapshot`。只将 `snapshot` 安装为上面的 JSON 文件，其中 `agent` 是指令。目标标识、框架选择、发布版本和预期摘要留在宿主。D 持久化、审计并管理 desiredVersion，A 核对目标并管理安装及 installedVersion。以下是 C 的两个独立入口。
+
+1. D/A 在宿主复用同版[适配器](../adapters/freehand/runtime.py)的 `--validate`。按 #41 取得当前模型，从受信部署配置取得 HTTPS 网关，作为两个独立实参传入，禁止从待校验快照提取实参。stdin 只接收快照。成功返回 `type=configuration, valid=true, loaded=false, digest`，无需安装 Freehand。
+2. A 安装后在同一目标容器执行 `--load`，与消息轮次共用锁。适配器生成原生设置，通过 Freehand 的 `session.new_config`、`context_block`、Hooks 和 MCP 解析入口核对新会话配置与指令。无需发消息、执行扩展或调用模型。成功返回 `type=configuration, valid=true, loaded=true, frameworkVersion, model, digest`。这是本次原生加载结果，不代表在途会话已切换。
+3. 仅当受信宿主确认目标与框架一致、发布版本仍为当前 desiredVersion 且等于 installedVersion、预期摘要与加载摘要一致、框架版本和治理模型匹配，且本次加载进程退出 0、回执 valid 和 loaded 均为 true，D 才可记 appliedVersion。拒绝过期结果。校验或加载失败退出非零，缺失或异常回执均不能确认。禁止使用沙箱文件、消息或历史日志单独确认。
+
+```sh
+python3 -I adapters/freehand/runtime.py --validate "$MODEL" "$GATEWAY" < snapshot.json
+# 在已核对的容器内
+python -I /opt/freehand-runtime.py --load
+```
+
+字段和摘要以 `snapshot()` 为唯一实现。沿用 #77 会话 revision，对解析后的快照递归排序对象键，按 Python `json.dumps(config, sort_keys=True)` 的默认 ASCII 转义和分隔符取 UTF-8 字节，计算小写十六进制 SHA-256。重复键拒绝。相同内容的 JSON 排版、键序或宿主版本变化不改变会话。字段缺省与显式空对象属于不同内容。
+
+当前发布面沿用示例的网关根地址或 /v1，不接收用户信息、查询串或片段。HTTP 仅供既有隔离实验直接注入。三级指令合并后不能超出原生 40000 字符上限。Hooks 使用命令字符串数组，MCP 使用本地 stdio 命令及可选参数数组。发布端仍须保证自由文本和命令无密钥，结构校验无法识别任意文本中的秘密。
+
+## 接入受控出口和授权工具
+
+按 [#42](runtime.md) 在 Linux 镜像提供 /usr/local/bin/zagent-bridge，启动宿主 zagent-runtime -egress。每个 Agent 保持独立网络命名空间、none 网络和私卷。正式网关使用 HTTPS，治理模板只允许目标主机与端口，确保沙箱信任其证书。适配器为原生进程设置 HTTPS_PROXY=http://127.0.0.1:3128，关闭自动请求重试、流重试和无限等待重连。代理只支持 CONNECT，普通 HTTP 配置仅用于独立实验网络。授权按建连时判断，存量连接不会被切断，模型仍须逐请求准入。
+
+宿主按 [#38](tools.md) 部署并授权工具，在已核验的容器上用相同的数据库、目录与引擎配置运行下列命令，每个沙箱一个进程，容器重启后重新连接。
+
+```sh
+toolhost -sandbox "$AGENT" python -I /opt/tool.py serve
+```
+
+[工具客户端](../adapters/freehand/tool.py)通过 Linux 抽象 Unix 套接字连接该沙箱的标准流。Freehand、脚本和扩展都能调用，同一沙箱内没有额外身份隔离。调用者读取单行 JSON，检查 code 和退出码。断连或结果未知须先核实，沙箱内回显不能替代工具服务审计和独立验签。
+
+```sh
+printf '%s\n' '{"Action":"call","Tool":"receipt","Input":"sample"}' | python -I /opt/tool.py
+```
+
 ## #29 自动化验收
 
-在仓库根目录用独立 Linux Docker 引擎。测试为单个 Agent 创建一次性 internal 网络，只连接测试模型或专用网关，未发布端口。A1 默认 none 不能访问该网关，接入受控网络待 #42。测试未改 A1 网络。2026-12-17 实测 macOS arm64、Colima Linux arm64、Docker 29.5.2、Python 3.12、Go 1.26.6、PostgreSQL 18.4。
+在仓库根目录用独立 Linux Docker 引擎。测试为单个 Agent 创建一次性 internal 网络，只连接测试模型或专用网关，未发布端口。此组历史用例单独验证协议。下节联验使用 #42 的 none 网络和受控出口。2026-12-17 实测 macOS arm64、Colima Linux arm64、Docker 29.5.2、Python 3.12、Go 1.26.6、PostgreSQL 18.4。
 
 ```sh
 docker build --build-arg FREEHAND_VERSION=0.1.4 -t za40:prior adapters/freehand
@@ -43,4 +77,85 @@ python3 -B tests/freehand/acceptance.py --local "$GGUF"
 
 **外部供应商未通过**。可选 `python3 -B tests/freehand/acceptance.py --live`，QWEN_KEY_FILE 指向受控宿主的 Token Plan 密钥文件。仅独立测试网关接入外网，最多转发一次合成请求给 qwen3.6-flash。实测返回 HTTP 403 AccessDenied.Unpurchased，未取得云端用量与账单。清理本次专用标签用 `docker image rm za40:prior za40:current`。
 
-**仍开放**。未确认该版本有独立原生插件和子代理入口，嵌套 CLI 不计为通过。两类身份的正式渠道联验、A2 授权工具与外部网关的逐请求审计和密钥隔离仍待联验。无 OIT 业务，未计入真实账套、API 或数据库业务验收。
+### 两类 Agent 联验（#38、#41、#42）
+
+在专用空 Docker 引擎上执行[联验程序](../tests/freehand/linked.py)。非 root 宿主准备 Go、OpenSSL 3、PostgreSQL 工具、Python 3.12+ 和只读的 ../oit-go（可指定 OIT_SRC）。保留本机 18737 端口。TEST_LAN_IP 取宿主私网 IPv4，两个临时 TLS 测试端点使用随机端口，只接受来自该地址的连接。使用一次性证书、密钥和合成账套，勿在共享主机运行。
+
+```sh
+export DOCKER_HOST="unix://$ZAGENT_SOCKET"
+docker build -t za40:linked adapters/freehand
+python3 -B -m tests.freehand.linked
+docker image rm za40:linked
+```
+
+**真实控制链**。2026-12-17，macOS arm64、Docker 29.5.2 Linux arm64、Freehand 0.1.5，oit-go d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20。复用 #41 的隔离登录和绑定验证，独立 Agent 拒绝负责人会话，数据库回读两条 active 绑定。两类 Agent 各自通过管理 API 创建、唤醒，启动前复制桥程序。后续数字按单个 Agent 统计。
+
+- 首轮通过 /skill-test 选取 Skill，网关核对工具读取的 SKILL.md 正文后指示执行其配套脚本。原生会话首轮调用 receipt，宿主验签成功。撤销工具授权后主命令、pre_bash Hook、Skill 配套脚本、普通脚本、stdio MCP 和启动嵌套 CLI 的父脚本共六次 403，工具历史回读一次成功和六次拒绝。扩展尝试改模型、冒用身份均被拒，子进程环境未见合成模型密钥。嵌套 CLI 本身仅实测指定其他模型失败，退出后由父脚本发起工具请求。
+- 逐请求核对 zagent-quota 的唯一模型和私有 FD 3。变更治理模型后旧快照请求被拒，调低请求上限后返回 quota exhausted，撤销密钥后返回 denied，两次均未交付密钥。沙箱直连与跨 Agent 网关 CONNECT 均失败。回读本 Agent 目标地址摘要对应 32 次建连成功（含应用层拒绝），改 offline 后新增一次 403，网关未收到请求。
+- **模拟推理**。每个测试网关固定服务一个 Agent，通过端口白名单隔离。两轮合计 5 个脚本回答、55 输入和 15 输出。此时治理回读 18 次预留，含 13 次选错模型且结算零 Token，合计 70 Token、测试费率下 140 微元，美元费用未知。无真实供应商推理或账单。
+- **仍开放**。生产网关身份认证和供应商对账、[原生插件与真正子代理](#原生插件和子代理入口核查)、管理员统一框架配置及 #46 渠道尚未联验。嵌套 CLI 只证明同一沙箱的进程路径。此次 OIT 只验会话绑定，不涉及业务读写或长期授权。
+
+### 管理配置到运行时的边界（#40）
+
+[管理服务](../internal/management/service.go)按服务读取 `ZAGENT_IMAGE`。[治理入口](../internal/management/governance.go)可查询 Agent、部门、启用状态及当前模型。管理 API、Web 和 CLI 尚无按 Agent 选择框架、维护三级指令及保留各框架专属设置的发布链路。上节联验由测试端指定镜像和快照。
+
+沿用上节的隔离引擎、合成账套和宿主依赖，无需 TEST_LAN_IP。执行[配置验收](../tests/freehand/configuration.py)时容器仅有回环网络。
+
+```sh
+docker build -t za40:config adapters/freehand
+python3 -B -m tests.freehand.configuration
+docker image rm za40:config
+```
+
+- **实际执行**。Freehand 0.1.5，oit-go `d323679`。两个绑定启用后，管理员用 zagentctl 分别选模和换模。验收端按 Agent 回读 `govern models` 填入快照。检查四次实际发出的请求，模型分别从 `probe-alice`、`probe-bot` 变为 `new-alice`、`new-bot`，企业、部门和 Agent 指令依次出现，未混入另一组指令。专属设置映射到请求的 `max_tokens`，用户 Agent 为 256 → 257，独立 Agent 为 512 → 513。仅改部门指令后，两者均拒绝续接旧会话，均拒绝用 `native.model` 覆盖治理选择。
+- **合成输入与模拟**。验收端直接安装快照，指令及输出上限由测试提供，容器内模拟推理响应。只证明快照消费，不覆盖自动分发、逐请求准入或计费。
+- **仍开放**。管理员按范围维护指令、按 Agent 选择框架和保留专属配置，直至发布、安装和生效登记仍待联验。分工见[加载回执](#受信宿主校验与原生加载回执40)。
+
+### 加载回执定向验收
+
+在专用引擎运行[固定摘要向量和加载验收](../tests/freehand/load.py)。Freehand 0.1.5 实测宿主校验与原生加载摘要一致。仅保留有效安装文件、让原生指令不可读时，加载确认失败。元数据混入、模型或网关不符、凭证型 URL 和非法专属字段均拒绝。重排同一快照后真实 CLI 会话续接成功，推理为回环模拟。未联验 D/A 发布、安装与版本登记。
+
+```sh
+docker build -t za40:load adapters/freehand
+python3 -B -m tests.freehand.load
+docker image rm za40:load
+```
+
+### 原生插件和子代理入口核查
+
+2026-12-17，在[仓库镜像](../adapters/freehand/Dockerfile)内核对 freehand-ai 0.1.5、Python 3.12.16、Linux arm64。**当前发行包未提供可验证的原生插件加载或子代理委派入口。** 两项的工具撤权、审计、模型限制和身份继承均未验，#40 保持开放。此结论只适用于该版本。以下路径相对于镜像内的 `freehand/` 包目录。
+
+| 核查点 | 实测与源码依据 |
+|---|---|
+| 插件发现与加载 | 发行包仅注册 `freehand.cli:main`。CLI、内置斜杠命令、用户配置和 46 个 Python 文件中均未找到原生插件注册或加载接口。`usercommands.available` 发现内置命令、命令文件和 Skill。`hooks.EVENTS` 列出四个生命周期事件。MCP 有独立入口。以上均不算原生插件。 |
+| 子代理创建与执行 | `runtime/agent.py` 的 `Agent.tools` 调用 `tool_specs`，实测只有 `bash`。`Agent.run_turn` 第 1835–1838 行只分派该工具，其他名称返回 unknown tool。无父任务派发、子代理独立执行和结果回收路径。 |
+| 容易误判的入口 | `session.fork` 复制会话并沿用工作目录。`session.auto_title` 和 `suggestions.py` 创建临时 Agent 生成标题或输入建议，遇到工具调用不采纳结果。它们不承接用户委派的任务。#73 的嵌套 CLI 也不计入子代理证据。 |
+| ACP | `acp.py` 第 286–303 行实现初始化、会话创建、加载、提示和取消。实测 ACP v1 初始化成功，两个探测名 `plugin/list`、`agent/spawn` 均返回 -32601。探测名仅用于反例，结论同时依据完整分派代码。 |
+
+在专用引擎按下列命令复核，无需模型、登录或业务服务。`cli.first_message` 会把未知首词作为用户消息，勿用猜测的子命令触发会话。
+
+```sh
+docker build -t za40:native adapters/freehand
+probe_freehand_native() {
+  docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges za40:native "$@"
+}
+probe_freehand_native freehand --help
+probe_freehand_native python -I - <<'PY'
+from importlib.metadata import distribution
+from pathlib import Path
+from freehand import hooks, session, ui
+from freehand.runtime import agent
+
+pkg = distribution("freehand-ai")
+root = Path(session.__file__).parent
+print(pkg.version, list(pkg.entry_points), len(list(root.rglob("*.py"))))
+print(list(ui.COMMANDS), session.USER_SETTINGS, hooks.EVENTS)
+print([tool["name"] for tool in agent.tool_specs()])
+PY
+probe_freehand_native freehand acp <<'JSON'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+{"jsonrpc":"2.0","id":2,"method":"plugin/list","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"agent/spawn","params":{}}
+JSON
+docker image rm za40:native
+```

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -21,24 +22,24 @@ func TestBrowserGuards(t *testing.T) {
 	if os.Getenv("ZA39_DATABASE") == "" {
 		t.Skip("run tests/oit/identity.sh")
 	}
-	login := loginAs(t, "east", "worker")
+	login := oittest.LoginAs(t, "east", "worker")
 	const model = "oit-application-model-27"
 	for _, step := range []struct {
 		name, ledger, version, csrf string
 		status                      int
 	}{
 		{"wrong model", "east", "stale", "", 409},
-		{"other ledger", "west", model, login.csrf, 401},
+		{"other ledger", "west", model, login.CSRF, 401},
 		{"missing csrf", "east", model, "", 403},
 		{"wrong csrf", "east", model, "wrong", 403},
-		{"disabled operation", "east", model, login.csrf, 503},
+		{"disabled operation", "east", model, login.CSRF, 503},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			req, err := http.NewRequest(http.MethodPost, server+"/api/v1/sup/v_ab", nil)
+			req, err := http.NewRequest(http.MethodPost, oittest.Server+"/api/v1/sup/v_ab", nil)
 			must(t, err)
 			req.Header.Set("X-OIT-Model-Version", step.version)
 			req.Header.Set("X-OIT-Ledger", step.ledger)
-			req.Header.Set("Authorization", "Bearer "+login.token)
+			req.Header.Set("Authorization", "Bearer "+login.Token)
 			req.Header.Set("X-CSRF-Token", step.csrf)
 			res, err := http.DefaultClient.Do(req)
 			must(t, err)
@@ -54,7 +55,7 @@ func TestBrowserGuards(t *testing.T) {
 func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string, string) {
 	t.Helper()
 	dir := os.Getenv("ZA39_BIN")
-	env := append(os.Environ(), "PGDATABASE="+os.Getenv("ZA39_DATABASE"), "OIT_URL="+server)
+	env := append(os.Environ(), "PGDATABASE="+os.Getenv("ZA39_DATABASE"), "OIT_URL="+oittest.Server)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
 	address := listener.Addr().String()
@@ -90,7 +91,7 @@ func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string,
  INSERT INTO gov_assignments VALUES('agent:buyer','reader')`)
 	must(t, err)
 	cmd := exec.Command(dir+"/oit-tools", "buyer")
-	cmd.Env = append(env, "OIT_AGENT_KEY="+callerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
+	cmd.Env = append(env, "OIT_AGENT_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
 	in, err := cmd.StdinPipe()
 	must(t, err)
 	out, err := cmd.StdoutPipe()

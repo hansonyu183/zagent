@@ -77,7 +77,7 @@ class Gateway(Chat):
             elif "exercise-test" in body:
                 assert "Use the `skill-test` skill" in body and "lab-mcp" in body
                 command = (
-                    "grep -q skill-body .freehand/skills/skill-test/SKILL.md && python extension.py skill && "
+                    "grep -q skill-body .freehand/skills/skill-test/SKILL.md && sh .freehand/skills/skill-test/probe && "
                     "python extension.py script && freehand mcp call lab-mcp probe && "
                     "python extension.py child && echo ok >> receipt"
                 )

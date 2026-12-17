@@ -6,3 +6,4 @@ WORKDIR /workspace
 USER agent
 CMD ["sleep", "infinity"]
 COPY --chmod=0444 runtime.py /opt/freehand-runtime.py
+COPY --chmod=0444 tool.py /opt/tool.py

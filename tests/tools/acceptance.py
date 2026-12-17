@@ -36,6 +36,13 @@ def http(path, body=None, token="", want=200, port=18838):
         return json.loads(data) if data else None
 
 
+def verify_receipt(result, agent, version, payload, key):
+    digest = (hashlib.sha256 if version == "1" else hashlib.sha512)(payload.hex().encode()).hexdigest()
+    message = "\0".join([agent, "receipt", version, digest]).encode()
+    signature = hmac.digest(key.encode(), message, "sha256").hex()
+    assert result == dict(agent=agent, version=version, digest=digest, signature=signature)
+
+
 def run(tmp, processes, containers):
     prefix = "a" + secrets.token_hex(5)
     ids = [prefix + letter for letter in "abcde"]
@@ -90,10 +97,7 @@ def run(tmp, processes, containers):
         payload = f"synthetic-{id}-{seq}".encode()
         result = http("/call/receipt", payload, tokens[id], want, 18839)
         if want == 200:
-            digest = (hashlib.sha256 if version == "1" else hashlib.sha512)(payload.hex().encode()).hexdigest()
-            message = "\0".join([id, "receipt", version, digest]).encode()
-            signature = hmac.digest(keys[id].encode(), message, "sha256").hex()
-            assert result == dict(agent=id, version=version, digest=digest, signature=signature)
+            verify_receipt(result, id, version, payload, keys[id])
 
     http("/tools", {}, tokens[a], 401)
     for v in ("1", "2"):

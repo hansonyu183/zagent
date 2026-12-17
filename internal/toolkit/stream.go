@@ -1,10 +1,8 @@
 package toolkit
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"os/exec"
 
 	"github.com/hansonyu183/zagent/internal/sandbox"
 )
@@ -19,42 +17,12 @@ func (l Library) RunClient(ctx context.Context, agent string, argv []string) err
 	if code != 200 {
 		return denied
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", append([]string{"-H", "unix://" + l.Runtime.Socket, "exec", "-i", id}, argv...)...)
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err = cmd.Start(); err != nil {
-		return err
-	}
-	lines := bufio.NewScanner(out)
-	replies := json.NewEncoder(in)
-	for lines.Scan() {
+	return sandbox.ServeClient(ctx, l.Runtime.Socket, id, argv, func(line []byte) (any, error) {
 		var q struct{ Action, Tool, Input string }
-		if json.Unmarshal(lines.Bytes(), &q) != nil {
-			err = invalid
-			break
+		if json.Unmarshal(line, &q) != nil {
+			return nil, invalid
 		}
 		data, e := l.use(ctx, client{sandbox: agent}, q.Action, q.Tool, []byte(q.Input))
-		if err = replies.Encode(map[string]any{"code": Code(e), "data": data}); err != nil {
-			break
-		}
-	}
-	in.Close()
-	if err == nil {
-		err = lines.Err()
-	}
-	if err != nil {
-		cancel()
-	}
-	if cmd.Wait() != nil {
-		return unavailable
-	}
-	return err
+		return map[string]any{"code": Code(e), "data": data}, nil
+	})
 }
