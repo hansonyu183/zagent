@@ -1,4 +1,4 @@
-"""Pass real Prepare output into the private Inbox, with separate temporary databases."""
+"""Exercise signed OIT text messages using private platform, channel and Inbox databases."""
 
 import json
 import os
@@ -8,14 +8,19 @@ from pathlib import Path
 
 from tests.freehand.acceptance import docker
 from tests.freehand.inbox import fixture
+from tests.freehand.linked import OIT, bind
+from tests.freehand.quota import governance, management
 
 
 def verify(stack):
     src = Path(os.getenv("OIT_SRC", "../oit-go")).resolve()
-    rev = "8adcc11ce3e1c87d5d6eb41a3dc6489b567f4aec"
+    rev = "bbf57716a5b14a6e18f55b8410ec68643c238f9c"
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src, text=True).strip() == rev
     assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=src)
+    platform, settings = management(stack, OIT_URL=OIT)
+    bind(stack, platform, settings, governance(platform, settings))
     root, env, box = fixture(stack)
+    env.update(ZA40_KEY=str(root / "message.pub"), ZA40_PREPARED=str(root / "messages.json"))
     subprocess.run(["createdb", "channel"], env=env, check=True)
     channel = dict(env, PGDATABASE="channel")
     subprocess.run(
@@ -25,16 +30,33 @@ def verify(stack):
     )
     overlay = root / "overlay.json"
     fixture_go = Path(__file__).resolve().parent / "testdata/prepare.go"
-    overlay.write_text(json.dumps({"Replace": {str(src / "cmd/za40prepare/main.go"): str(fixture_go)}}))
-    messages = root / "messages.json"
-    messages.write_bytes(
-        subprocess.check_output(
-            ["go", "run", "-mod=readonly", f"-overlay={overlay}", "./cmd/za40prepare"], cwd=src, env=channel
-        )
+    overlay.write_text(
+        json.dumps({"Replace": {str(src / "cmd/oit/httpapi/za40prepare_test.go"): str(fixture_go)}})
     )
     subprocess.run(
-        ["go", "test", "-count=1", "-run", "^TestFirstSend$", "./adapters/freehand"],
-        env=dict(env, ZA40_PREPARED=str(messages), ZA40_INBOX_BOX=box),
+        [
+            "go",
+            "test",
+            "-count=1",
+            "-mod=readonly",
+            f"-overlay={overlay}",
+            "-run",
+            "^TestPrepareSigned$",
+            "./cmd/oit/httpapi",
+        ],
+        cwd=src,
+        env=channel,
+        check=True,
+    )
+    subprocess.run(
+        ["go", "test", "-v", "-count=1", "-race", "./adapters/freehand/firstsend"],
+        env=dict(
+            env,
+            ZA40_PLATFORM=str(platform),
+            OIT_URL=OIT,
+            ZA40_INBOX_BOX=box,
+            ZA40_VECTOR=str(src / "internal/firstsend/testdata/message-v1.json"),
+        ),
         check=True,
     )
     body = docker("exec", box, "cat", "/tmp/request")
