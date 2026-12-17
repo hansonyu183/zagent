@@ -19,9 +19,9 @@ cp tests/rpc/testdata/collaboration.go tests/rpc/collaboration_test.go
 # has a separate binary with a fixed login, never an operator from the proof.
 sed 's/^package collaboration_test$/package rpc_test/' internal/collaboration/signer_test.go > tests/rpc/signer_test.go
 cp tests/management/testdata/collab_overlay.py "$tmp/"
+python3 "$tmp/collab_overlay.py" "$tmp"
 for operator in worker manager; do
   sed "s/\"worker\"/\"$operator\"/" tests/management/testdata/collab_sign.go > "$tmp/collab_sign.go"
-  python3 "$tmp/collab_overlay.py" "$tmp"
   (cd "$OIT_SRC" && go build -mod=readonly -overlay="$tmp/overlay.json" -o "$tmp/$operator" ./cmd/oit)
 done
 go vet -tags collaboration ./tests/rpc

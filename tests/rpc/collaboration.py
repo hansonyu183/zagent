@@ -49,14 +49,13 @@ def verify(stack, scenario, signed):
         "listen": "127.0.0.1:" + port,
         "ledgers": [dict(id="trial", driver="postgres", schema="isolated", dsn="dbname=postgres_ledger sslmode=disable")],
     }))
-    for operator in ("worker", "manager"):
+    for agent, operator in (("alice", "worker"), ("bob", "manager")):
         home = root / operator
         home.mkdir()
         (home / "config").symlink_to(root / "config")
         (home / "signer").symlink_to(src.parent / operator)
-    driver = dict(host, ZA39_PORT=port, ZA39_DATABASE="postgres", ZA39_BIN=str(root))
-    for agent, operator in (("alice", "worker"), ("bob", "manager")):
         govern("create", id=agent, department=agent, kind="user", ledger="trial", operator=operator)
+    driver = dict(host, ZA39_PORT=port, ZA39_DATABASE="postgres", ZA39_BIN=str(root))
     subprocess.run([root / "driver", "-test.run=^TestBindings$"], env=driver, check=True)
     for agent, owner in OWNERS.items():
         govern("create", id=agent, department=agent, kind="dedicated", owner=owner)
