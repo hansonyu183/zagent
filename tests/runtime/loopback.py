@@ -28,7 +28,6 @@ class Gateway(Chat, Responses):
             body = json.loads(data)
             finance = self.path == "/v1/responses"
             history = body["input" if finance else "messages"]
-            # Count every request, including a malformed or unexpected turn.
             stage = "unexpected"
             if finance:
                 if all(s in str(history[-1]) for s in ("trial ds_012 S1", "2025-10-01", "2026-01-31")):
