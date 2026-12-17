@@ -12,7 +12,7 @@ from tests.freehand.configuration import offline_sandbox
 from tests.freehand.quota import postgres
 
 
-def verify(stack):
+def fixture(stack):
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
     env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
     env.update(PGHOST=str(root), PGUSER="postgres", PGDATABASE="postgres")
@@ -33,6 +33,11 @@ def verify(stack):
             }
         ),
     )
+    return root, env, box
+
+
+def verify(stack):
+    _, env, box = fixture(stack)
     for phase in ("first", "restart", "lost", "cancel"):
         if phase == "restart":
             docker("restart", "-t", "1", box)
