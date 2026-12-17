@@ -144,9 +144,6 @@ func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, instance, agent
 		return Conflict
 	}
 	for _, job := range jobs {
-		if job.TaskID == "" && resource != "tool:oit" {
-			continue
-		}
 		switch job.State {
 		case "done", "denied", "failed", "cancelled":
 			continue
