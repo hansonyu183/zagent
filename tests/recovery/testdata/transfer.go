@@ -105,7 +105,7 @@ func TestTransferHistory(t *testing.T) {
  AND EXISTS(SELECT FROM scheduler_batches s JOIN collaboration_current_tasks m ON m.id=s.collaboration_id
  WHERE m.id=$6 AND m.owner='alice' AND m.transfer_id=$2 AND s.state='queued' AND s.attempt=0)`,
 			task.TaskID, spec.ID, phase == "before", request, reply.Attempt, queued).Scan(nil))
-		t.Run(phase, func(t *testing.T) {
+		func() {
 			target := "za_restore_" + name + "_" + phase
 			check(recovery.RestorePlatform(ctx, snapshot, dir, target))
 			defer func() { _, e := db.Exec(ctx, "DROP DATABASE "+pgx.Identifier{target}.Sanitize()); check(e) }()
@@ -149,7 +149,7 @@ func TestTransferHistory(t *testing.T) {
  AND (SELECT count(*) FROM scheduler_batches)=1
  AND EXISTS(SELECT FROM scheduler_batches WHERE plan='keep' AND state='waiting' AND attempt=2)
  AND NOT EXISTS(SELECT FROM scheduler_plans WHERE plan IN ('move','review'))`, task.TaskID, queued).Scan(nil))
-			t.Log("source and restored queues refused original agent; only unselected control released")
-		})
+			t.Log(phase, "acceptance: source and restored queues refused original agent; only unselected control released")
+		}()
 	}
 }
