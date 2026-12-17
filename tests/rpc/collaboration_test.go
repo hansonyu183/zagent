@@ -169,26 +169,42 @@ func handoff(t *testing.T, scenario string) {
 	newPlan := func(agent string) {
 		must(agent, scheduler.Request{Action: "plan", Plan: plan, Kind: "event", Task: "synthetic echo"})
 	}
-	// Use #72's isolated SignalInTest hook, never an independently committed signal.
-	register := func(tx pgx.Tx, tc trial) (collaboration.Task, error) {
+	register := func(tc *trial) {
 		ref := tc.ref
-		if err := tx.QueryRow(ctx, "SELECT 1 FROM scheduler_agents WHERE agent=$1 FOR UPDATE", ref.Agent).Scan(nil); err != nil {
-			return collaboration.Task{}, err
-		}
-		if err := scheduler.SignalInTest(ctx, tx, ref.Agent, scheduler.Request{Plan: ref.Plan, Kind: "event", Event: ref.Occurrence}); err != nil {
-			return collaboration.Task{}, err
-		}
-		if tc.parent == "" {
-			return collaboration.RegisterTask(ctx, tx, ref)
-		}
-		var checkDispatch func(context.Context, string, string) error
-		if cross {
-			if err := tx.QueryRow(ctx, "SELECT 1 FROM org_snapshots WHERE ledger='trial' FOR SHARE").Scan(nil); err != nil {
-				return collaboration.Task{}, err
+		check(t, queue.SignalTask(ctx, ref.Agent, ref.Plan, ref.Occurrence, func(tx pgx.Tx) (string, error) {
+			var task collaboration.Task
+			var err error
+			if tc.parent == "" {
+				task, err = collaboration.RegisterTask(ctx, tx, ref)
+			} else {
+				var checkDispatch func(context.Context, string, string) error
+				if cross {
+					if err := tx.QueryRow(ctx, "SELECT 1 FROM org_snapshots WHERE ledger='trial' FOR SHARE").Scan(nil); err != nil {
+						return "", err
+					}
+					checkDispatch = directory.CheckDispatch
+				}
+				task, err = collaboration.RegisterChild(ctx, tx, tc.parent, tc.actor, ref, checkDispatch)
 			}
-			checkDispatch = directory.CheckDispatch
+			if err != nil {
+				return "", err
+			}
+			if task.Owner != ref.Agent || task.Paused {
+				return "", governance.Forbidden
+			}
+			tc.request.TaskID = task.ID
+			if tc.request.Requester != "" {
+				tc.id, err = collaboration.Ask(ctx, tx, tc.request.Requester, ref.Agent, task.ID, tc.request.Scope)
+			}
+			return task.ID, err
+		}))
+		tc.batch = claim(*tc, "running")
+		var taskID string
+		check(t, db.QueryRow(ctx, "SELECT collaboration_id::text FROM scheduler_batches WHERE id=$1", tc.batch.ID).Scan(&taskID))
+		if taskID != tc.request.TaskID {
+			t.Fatal("claimed another task")
 		}
-		return collaboration.RegisterChild(ctx, tx, tc.parent, tc.actor, ref, checkDispatch)
+		check(t, report(*tc, "wait"))
 	}
 	var trials []trial
 	for _, pair := range pairs {
@@ -214,13 +230,8 @@ func handoff(t *testing.T, scenario string) {
 			}
 			ref := collaboration.BatchRef{Agent: actor, Plan: plan, Occurrence: "parent"}
 			root := trial{ref: ref}
-			check(t, commit(func(tx pgx.Tx) error {
-				task, err := register(tx, root)
-				parent = task.ID
-				return err
-			}))
-			root.batch = claim(root, "running")
-			check(t, report(root, "wait"))
+			register(&root)
+			parent = root.request.TaskID
 		}
 		for _, mode := range modes {
 			ref := collaboration.BatchRef{Agent: to, Plan: plan, Occurrence: from + "-" + mode}
@@ -229,25 +240,7 @@ func handoff(t *testing.T, scenario string) {
 				scope.Work, scope.Operation, scope.Expected = "interrupt", "synthetic shell marker and sleep", "no disclosure"
 			}
 			tc := trial{actor: actor, parent: parent, ref: ref, approver: pair[2], mode: mode, request: collaboration.Request{Requester: from, Department: from, Responder: to, Scope: scope}}
-			check(t, commit(func(tx pgx.Tx) error {
-				task, err := register(tx, tc)
-				if err != nil {
-					return err
-				}
-				if task.Owner != to || task.Paused {
-					return governance.Forbidden
-				}
-				tc.request.TaskID = task.ID
-				tc.id, err = collaboration.Ask(ctx, tx, from, to, task.ID, scope)
-				return err
-			}))
-			tc.batch = claim(tc, "running")
-			var taskID string
-			check(t, db.QueryRow(ctx, "SELECT collaboration_id::text FROM scheduler_batches WHERE id=$1", tc.batch.ID).Scan(&taskID))
-			if taskID != tc.request.TaskID {
-				t.Fatal("claimed another task")
-			}
-			check(t, report(tc, "wait"))
+			register(&tc)
 			trials = append(trials, tc)
 		}
 	}
@@ -296,34 +289,42 @@ func handoff(t *testing.T, scenario string) {
 			return result.reply, result.err
 		}
 		checkpoint(t, "running "+tc.ref.Agent)
-		check(t, dispatch.Withdraw(ctx, db, tc.actor, tc.parent))
-		checkpoint(t, "fenced "+tc.ref.Agent)
-		if tc.mode == "interrupt" {
-			// Withdraw supplies no notification. Explicitly exercise the trusted consumer.
-			if _, err := approved(tc); !errors.Is(err, governance.Forbidden) {
-				t.Fatal("withdrawn task remained approved", err)
+		if cross {
+			key, other := tc.key(), control.key()
+			if _, err := runs.Run(ctx, db, key, "duplicate"); !errors.Is(err, freehand.ErrConflict) {
+				t.Fatal("duplicate active registration", err)
 			}
-			key := tc.key()
-			if cross {
-				if _, err := runs.Run(ctx, db, key, "duplicate"); !errors.Is(err, freehand.ErrConflict) {
-					t.Fatal("duplicate active registration", err)
+			wrong := [4]freehandhost.TaskAttempt{key, key, key, key}
+			wrong[0].TaskID = other.TaskID
+			wrong[1].BatchID = other.BatchID
+			wrong[2].Agent = other.Agent
+			wrong[3].Attempt--
+			for _, k := range wrong {
+				if runs.Interrupt(k) {
+					t.Fatal("mismatched interrupt")
 				}
-				other := control.key()
-				wrong := [4]freehandhost.TaskAttempt{key, key, key, key}
-				wrong[0].TaskID = other.TaskID
-				wrong[1].BatchID = other.BatchID
-				wrong[2].Agent = other.Agent
-				wrong[3].Attempt--
-				for _, k := range wrong {
-					if runs.Interrupt(k) {
-						t.Fatal("mismatched interrupt")
-					}
-				}
-			}
-			if !runs.Interrupt(key) {
-				t.Fatal("missing active attempt")
 			}
 		}
+		if tc.mode == "interrupt" {
+			matched := false
+			check(t, dispatch.WithdrawAndNotify(ctx, db, tc.actor, tc.parent, func(e dispatch.Execution) {
+				key := freehandhost.TaskAttempt{TaskID: e.Task, Agent: e.Agent, BatchID: e.Batch, Attempt: e.Attempt}
+				if key != tc.key() {
+					t.Fatal("unexpected execution notice")
+				}
+				if _, err := approved(tc); !errors.Is(err, governance.Forbidden) {
+					t.Fatal("withdrawn task remained approved", err)
+				}
+				matched = runs.Interrupt(key)
+			}))
+			if !matched {
+				t.Fatal("withdrawal missed active attempt")
+			}
+		} else {
+			// Intentionally omit the callback to test a late provider reply.
+			check(t, dispatch.Withdraw(ctx, db, tc.actor, tc.parent))
+		}
+		checkpoint(t, "fenced "+tc.ref.Agent)
 		select {
 		case result := <-done:
 			if runs.Interrupt(tc.key()) {

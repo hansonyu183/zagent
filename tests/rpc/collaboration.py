@@ -36,11 +36,9 @@ def verify(stack, scenario):
     src = Path(os.environ["OIT_SRC"]).resolve()
     subprocess.run(["go", "build", "-mod=readonly", "-o", root / "oit", "./cmd/oit"], cwd=src, check=True)
     subprocess.run(["go", "build", "-o", root / "first", "./cmd/zagent-first-install"], check=True)
-    # #120's task gate and #72's signal alias exist only in this test build.
-    gate = root / "task.go"
-    gate.write_text(Path("tests/recovery/testdata/task.go").read_text() + "\nvar SignalInTest = signal\n")
+    # Inject #120's test-only task gate without modifying the scheduler checkout.
     overlay = root / "driver.json"
-    overlay.write_text(json.dumps({"Replace": {"internal/scheduler/task.go": str(gate)}}))
+    overlay.write_text(json.dumps({"Replace": {"internal/scheduler/task.go": str(Path("tests/recovery/testdata/task.go").resolve())}}))
     subprocess.run(["go", "test", "-race", "-tags", "collaboration", f"-overlay={overlay}", "-c", "-o", root / "driver",
                     "./tests/rpc"], check=True)
     for db, schema in (("postgres_grants", src / "internal/agentgrant/schema.sql"),
@@ -158,9 +156,6 @@ def verify_withdrawal(root, driver, targets, scenario):
                         AND occurrence<>'parent'""") == ["cancelled"]
                     if agent == "buyer":
                         docker("exec", cid, "touch", "release")
-                    else:
-                        assert processes(agent) - baseline[agent] == running
-                        print(agent, "still running after queue cancellation", sorted(running), flush=True)
                 print("continue", file=proc.stdin, flush=True)
         if cross:
             line = proc.stdout.readline().strip()
