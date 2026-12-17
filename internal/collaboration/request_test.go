@@ -46,7 +46,7 @@ func TestCollaboration(t *testing.T) {
 	users := map[string]oit.Identity{}
 	for _, a := range []governance.Agent{
 		{ID: "alice", Kind: oit.User, Department: "buy", Ledger: "trial", Operator: "worker"},
-		{ID: "bob", Kind: oit.User, Department: "finance", Ledger: "trial", Operator: "manager"},
+		{ID: "bob", Kind: oit.User, Ledger: "trial", Operator: "manager"},
 		{ID: "buyer", Kind: oit.Dedicated, Owner: "alice", Department: "buy"},
 		{ID: "audit", Kind: oit.Dedicated, Owner: "bob", Department: "finance"},
 	} {
@@ -133,7 +133,7 @@ func TestCollaboration(t *testing.T) {
 
 	// Only the isolated governance fixture changes owner. No transfer or grant.
 	id = ask("buyer", "audit")
-	db.Reset()
+	db.Reset() // Resolve pending ownership on fresh connections.
 	_, err = db.Exec(ctx, "UPDATE gov_agents SET owner_id='alice' WHERE id='audit'")
 	check(err)
 	inspect(id, "bob", true, none)
@@ -149,10 +149,10 @@ func TestCollaboration(t *testing.T) {
 	inspect(id, "audit", false, none)
 	denied(decide(id, "alice", "approved"))
 
-	id = ask("alice", "bob")
-	inspect(id, "bob", true, collaboration.Request{Requester: "alice", Department: "buy", Responder: "bob", Scope: scope})
-	check(identities.Stop(ctx, oit.Binding{Agent: "bob", Identity: users["bob"]}, oit.Unbound))
-	denied(decide(id, "bob", "approved"))
-	inspect(id, "bob", true, none)
-	inspect(id, "bob", false, none)
+	id = ask("bob", "alice")
+	inspect(id, "alice", true, collaboration.Request{Requester: "bob", Responder: "alice", Scope: scope})
+	check(identities.Stop(ctx, oit.Binding{Agent: "alice", Identity: users["alice"]}, oit.Unbound))
+	denied(decide(id, "alice", "approved"))
+	inspect(id, "alice", true, none)
+	inspect(id, "alice", false, none)
 }
