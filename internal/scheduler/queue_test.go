@@ -112,6 +112,42 @@ func TestQueue(t *testing.T) {
 	for _, p := range []string{"interactive", "normal", "background"} {
 		report(take(p), "done")
 	}
+	// Only a newer run of the same container can interrupt a live lease.
+	run(Request{Action: "plan", Plan: "stop", Task: "stop"})
+	tick()
+	boot := time.Now()
+	old := execution{"box", boot}
+	fresh := execution{"box", boot.Add(time.Second)}
+	attach := func(source execution) any {
+		t.Helper()
+		reply := s.handle(ctx, "a", false, []byte(`{"action":"claim"}`), source)
+		if reply.Code != 200 {
+			t.Fatal(reply)
+		}
+		return reply.Data
+	}
+	original := attach(old).(Batch)
+	run(Request{Action: "submit", ID: original.ID, Attempt: original.Attempt, Reference: "pending"})
+	if s.Handle(ctx, "a", false, []byte(`{"action":"claim","source":{}}`)).Code != 400 {
+		t.Fatal("client supplied execution identity")
+	}
+	tick()
+	for _, source := range []execution{old, {"box", time.Time{}}, {"other", fresh.started}} {
+		if attach(source) != nil {
+			t.Fatal("unproven restart", source)
+		}
+	}
+	recovered := attach(fresh).(Batch)
+	if recovered.ID != original.ID || recovered.Attempt != original.Attempt+1 || recovered.State != "checking" || recovered.Reference != "pending" {
+		t.Fatal(recovered)
+	}
+	if attach(old) != nil || attach(fresh) != nil {
+		t.Fatal("stale or repeated claim interrupted checking")
+	}
+	report(recovered, "unresolved")
+	if attach(execution{"box", boot.Add(2 * time.Second)}) != nil {
+		t.Fatal("replayed unresolved operation")
+	}
 	when := time.Now().Add(time.Hour)
 	run(Request{Action: "plan", Plan: "later", Task: "later", At: &when})
 	tick()

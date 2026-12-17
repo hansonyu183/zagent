@@ -139,3 +139,50 @@ WHERE s.instance=:'instance'::uuid AND s.snapshot=:'snapshot'
 在一次性空白引擎上按[安装验收](freehand-install.md#定向验收)准备镜像和专用 PostgreSQL，卷改用 `tests/runtime/volume.sh a52cfg 256`，同样初始化卷根属主。另需 restic、本机只读 oit-go 源码和空闲的本机 39526 端口。执行 `ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' za40:install) tests/oit/identity.sh configuration`。用例创建临时密钥、仓库和合成账套，清空本次生成的源文件后复用专用卷。结束后丢弃测试卷。
 
 2026-12-17 本机隔离实测使用 PostgreSQL 18.4、restic 0.20.0、Docker 29.5.2、Freehand 0.1.5 和 oit-go d323679。整机快照后撤销旧模型密钥，导入新库并恢复工作区。重新绑定和启用仍无法沿用旧授权预留模型或加载旧配置。新旧期望版本均为 1，旧容器发布被拒绝，当前发布前未确认，成功后核对原生文件与两张回执表。未接入在线流量、付费模型或异机。
+
+### 可写根的 Docker init 挂载点（#52）
+
+托管沙箱启用 `--init`。可写根备份在排除工作区挂载点后，只接受空差异或完整的 Docker init 差异。传统布局为 `C /sbin` 和 `A /sbin/docker-init`。合并 /usr 的布局为 `C /usr`、`C /usr/sbin` 和 `A /usr/sbin/docker-init`。仅有父目录变化、替换文件或额外系统层改动均拒绝备份。
+
+在一次性空白引擎设置 ZAGENT_SOCKET 和 DOCKER_HOST，准备本地 Go 依赖、Python 3、PostgreSQL、restic 和私有 TMPDIR。直接构建原镜像，不预置挂载点。
+
+```sh
+docker build -t za52init:base adapters/freehand
+LC_ALL=C GOPROXY=off ZAGENT_IMAGE=za52init:base python3 -B -m tests.recovery.docker_init
+```
+
+2026-12-17，Docker 29.5.2、Freehand 0.1.5、PostgreSQL 18.4、restic 0.20.0。原镜像复现手动备份 409。修复后同镜像备份成功，独立恢复快照并从工作区归档读回合成文件。沙箱用户另写 /opt/zagent/untracked 后返回 409，原文件仍可读，仓库未新增快照。
+
+### 独立 Agent 历史归属核对（#52）
+
+使用空白专用 Docker 引擎，设置 ZAGENT_SOCKET 指向该引擎。准备本机缓存的 Go 依赖、PostgreSQL、Python 3、restic 和私有 TMPDIR。脚本创建仅监听临时 Unix 套接字的数据库、回环管理服务、随机密钥和本地仓库。只验证平台数据，不创建工作容器。
+
+```sh
+GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/recovery/owner.py
+```
+
+通过治理 API 创建同属一人的三个独立 Agent，分别通过调度入口生成一个未取消的排队批次。手动加密备份后停止源管理服务。当前没有负责人变更 API，仅在测试权威库通过 SQL 改变 owner_id，保持启用状态和调度策略不变。每次核对期间冻结源库，不启动执行端。用 zagent-recovery 恢复到新库，分开核对身份、启用、计划放行和实际领取。
+
+本项只验证 [#21](https://github.com/hansonyu183/zagent/issues/21) 的恢复端隔离。核对与调度控制命令由受信宿主执行，不代表原负责人登录。未覆盖 [#57](https://github.com/hansonyu183/zagent/issues/57) 的人员转交、旧用户会话授权、任务接收确认、审批权迁移、工作区移交或异机恢复。
+
+2026-12-17 本机 PostgreSQL 18.4、restic 0.20.0、Docker 29.5.2 实测。三批历史记录均为 queued。备份后换负责人，身份核对拒绝，启用返回 409，仍停用且隔离，领取返回 403。另一组先核实身份、启用并重新分配调度权限，再变更权威库负责人，计划放行拒绝，领取为空。两次拒绝后所有放行时间仍为空，在线计划和批次均为零。归属不变的对照经核权放行，只有原批次 3 进入第 2 轮 running。
+
+### #52 新虚拟服务器从唯一 S3 目标恢复
+
+沿用上面的 HTTPS S3 夹具。源端使用独占空引擎、原版 adapters/freehand 镜像、本机只读 OIT_SRC 和空闲的 127.0.0.1:18737。PATH 中的本地 Go 须满足两个项目的版本。另建名为 za52dr 的一次性 Colima Linux arm64 虚拟机，不挂载宿主目录、不自动转发端口。使用自己的空盘、内核和 Docker 引擎，只预装受信 PostgreSQL 18 Alpine 镜像并标记为 za52:pg。不要预装业务镜像。测试后销毁两套引擎和临时盘。
+
+在新机准备仅当前用户可访问的 /tmp/za52-target。按仓库相对路径复制 tests/recovery 下的 new_server.sh、new_server.py、isolated.py、acceptance.py 及 tests/tools/acceptance.py。bin/ 下放置 Linux arm64 restic、zagent 与 zagent-recovery。仅传程序与测试代码。源端在仓库根目录运行以下命令，ZA52_SSH_CONFIG 指向专用虚拟机生成的 SSH 配置，ZAGENT_SOCKET 和 ZAGENT_IMAGE 分别为源端专用引擎套接字和受信镜像完整 ID。
+
+```sh
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$KIT/" ./cmd/zagent ./cmd/zagent-recovery
+# 将上述二进制与 restic 放入新机 bin/ 后执行
+GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/recovery/s3_workspace.py
+```
+
+[源端](../tests/recovery/s3_workspace.py)通过真实 oit-go 登录及绑定合成用户，登记 receipt 工具和测试策略，核对调用策略允许。手动备份只配置 VersityGW 仓库。删除源容器及匿名卷，独立查询对象快照。SSH 仅在回环转发 HTTPS。合成恢复口令、临时证书、S3 访问材料及冻结当前身份数据通过 SSH 标准输入单独交付。身份数据仅含当前治理对象、OIT 对象和无密文绑定，从停写后的当前库导出，不从历史快照复制。
+
+[新机](../tests/recovery/new_server.sh)在无网络 PostgreSQL 容器内初始化独立库。原生客户端经 docker exec 运行，管理及恢复进程在新机上使用私有 Unix 套接字。[验收程序](../tests/recovery/new_server.py)先检查默认隔离，再导入当前身份到独立核对库。核对本人后删除第一次解出的 alice.tar，再由管理恢复接口从 S3 填充全新容器。配置指可移植的无密钥 settings.json；历史身份、模型与框架生效登记仍按上文隔离。
+
+2026-12-17 在同一物理 Mac 上的两个独立 Linux 虚拟机引擎实测。源平台 PostgreSQL 18.4，目标 Ubuntu 24.04、PostgreSQL 18.7，Docker 29.5.2、Freehand 0.1.5、VersityGW 1.12.0、restic 0.20.0、oit-go ea08acb。快照 c5569a1e6d64。新库来源一致，用户停用、未核权、调度非活动且非常驻，绑定和旧策略分配均为空。工具版本摘要、工具包文件、可移植配置及原镜像 ID 一致，断网独立运行 Freehand 版本检查通过。原策略检查由成功变为 403。核对后仍未启用，新容器保持 created，唤醒返回 409。独立复制 64 KiB 文件，SHA-256 为 ab3e339592009a231470c6986f1f619fd5daedebe934104c640b88201ad466e0，与源容器一致。
+
+此项覆盖新虚拟服务器，未验证异地物理机、NAS、真实云或生产恢复时间。现有调度验收核对旧轮次拒绝、已取消及已完成任务不再执行，归属验收核对负责人变更后拒绝放行。真实协作审批及人员转交仍需 [#51](https://github.com/hansonyu183/zagent/issues/51) 和 [#57](https://github.com/hansonyu183/zagent/issues/57) 提供当前记录与业务入口后联验。
