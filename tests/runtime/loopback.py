@@ -24,6 +24,17 @@ class Loopback(HTTPServer):
 class Gateway(Chat, Responses):
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
+        if Path("/workspace/check-disclosure").exists():
+            codex = self.path == "/v1/responses"
+            history = json.loads(data)["input" if codex else "messages"]
+            turns = [m["content"] for m in history if m.get("role") in ("user", "assistant")]
+            block = {"type": "input_text" if codex else "text", "text": "violet"}
+            clean = not any(mark in data for mark in (b"AB-1", b"followup", b"buyer", b"green"))
+            with open("/workspace/disclosure.calls", "a") as log:
+                print("color" if clean and turns == [[block]] else "unexpected", file=log)
+            if codex:
+                return self.respond(None, "received", 1)
+            return self.stream(None, "received")
         if Path("/workspace/check-balance").exists():
             body = json.loads(data)
             finance = self.path == "/v1/responses"

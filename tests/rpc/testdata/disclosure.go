@@ -3,6 +3,7 @@ package disclosure
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -38,11 +40,12 @@ func TestDisclosure(t *testing.T) {
 	owner := freehand.Scope{Ledger: "west", Operator: "manager", Agent: "requester"}
 	scope := collaboration.Scope{Origin: "本人核对", Purpose: "比对标记", Work: "只提取指定跟进回复的颜色", Data: "west AB-1 conv msg followup", Operation: "历史只读", Expected: "仅颜色，不含原文"}
 	phase := os.Getenv("ZA49_PHASE")
+	framework := os.Getenv("ZA49_INSTALLED")
 	if phase == "stage" {
 		_, err := oit.New(ctx, platform, "", nil, nil)
 		check(err)
 		_, err = platform.Exec(ctx, governance.Schema+scheduler.Schema+collaboration.Schema+scheduler.TaskSchema+`
- INSERT INTO gov_agents(id,department,enabled) VALUES ('requester','review',true),('buyer','sales',true);
+ INSERT INTO gov_agents(id,department,enabled,ledger,operator) VALUES ('requester','review',true,'west','manager'),('buyer','sales',true,'west','worker');
  INSERT INTO oit_agents VALUES ('requester','user'),('buyer','user');
  INSERT INTO oit_bindings(ledger,operator,agent,is_primary,state) VALUES ('west','worker','buyer',true,'active'),('west','manager','requester',true,'active');
  INSERT INTO gov_templates VALUES ('work','{"tool:scheduler":"allow"}');
@@ -52,6 +55,22 @@ func TestDisclosure(t *testing.T) {
  INSERT INTO freehand_messages(ledger,operator_id,message_id,agent,conversation,fingerprint,native_session,turn,reply,ab_number)
  VALUES ('west','worker','msg','buyer','conv','x','native',1,'violet-followup','AB-1')`)
 		check(err)
+		if framework != "" {
+			check(pgx.BeginFunc(ctx, platform, func(tx pgx.Tx) error {
+				_, e := tx.Exec(ctx, sandbox.Schema)
+				check(e)
+				_, e = governance.SaveTemplate(ctx, tx, governance.Template{Name: "runtime", Rules: map[string]string{"tool:shell": "allow"}})
+				check(e)
+				_, e = governance.Assign(ctx, tx, governance.Assignment{Scope: "agent:" + owner.Agent, Template: "runtime"})
+				check(e)
+				_, e = governance.SaveKey(ctx, tx, governance.Key{ID: "local", Provider: "script", Account: "test", Secret: "synthetic"})
+				check(e)
+				_, e = governance.Configure(ctx, tx, governance.Model{Agent: owner.Agent, Key: "local", Model: "probe", Rate: 2})
+				check(e)
+				_, e = governance.SaveFramework(ctx, tx, governance.FrameworkEdit{Agent: owner.Agent, Framework: framework, Native: json.RawMessage("{}"), Expected: new(int64)})
+				return e
+			}))
+		}
 		_, err = mail.Exec(ctx, Schema)
 		check(err)
 	}
@@ -82,13 +101,14 @@ func TestDisclosure(t *testing.T) {
 	d, err := New(platform, mail, release)
 	check(err)
 	id := os.Getenv("ZA49_ID")
-	// Simulate only the native protocol. The second case exits after consuming
-	// the field but before emitting any terminal receipt.
-	d.command = func(ctx context.Context, agent string) *exec.Cmd {
-		if agent != owner.Agent {
-			t.Fatal("wrong agent")
-		}
-		return exec.CommandContext(ctx, "python3", "-B", "-c", `
+	if framework == "" {
+		// Simulate only the native protocol. The second case exits after consuming
+		// the field but before emitting any terminal receipt.
+		d.command = func(ctx context.Context, agent string) *exec.Cmd {
+			if agent != owner.Agent {
+				t.Fatal("wrong agent")
+			}
+			return exec.CommandContext(ctx, "python3", "-B", "-c", `
 import json,os,sys
 assert json.loads(sys.stdin.readline()) == {"message":"violet"}
 with open(os.environ["ZA49_CALLS"], "a") as out:
@@ -98,6 +118,7 @@ if os.environ["ZA49_PHASE"]=="crash":
 print('{"type":"session","session":"pi"}')
 print('{"type":"completed","session":"pi","reply":"private","usage":{}}')
 `)
+		}
 	}
 	switch phase {
 	case "stage":
@@ -107,7 +128,11 @@ print('{"type":"completed","session":"pi","reply":"private","usage":{}}')
 		}
 		responder, e := freehandhost.ResolveSelf(ctx, platform, employee)
 		check(e)
-		for _, event := range []string{"ok", "crash", "revoked"} {
+		events := []string{"ok"}
+		if framework == "" {
+			events = append(events, "crash", "revoked")
+		}
+		for _, event := range events {
 			r := Route{Recipient: owner, Responder: responder, MessageID: "msg", Conversation: "conv"}
 			check(q.SignalTask(ctx, "buyer", "extract", event, func(tx pgx.Tx) (string, error) {
 				task, e := collaboration.RegisterTask(ctx, tx, collaboration.BatchRef{Agent: "buyer", Plan: "extract", Occurrence: event})
@@ -118,10 +143,29 @@ print('{"type":"completed","session":"pi","reply":"private","usage":{}}')
 				r.RequestID, e = collaboration.Ask(ctx, tx, owner.Agent, "buyer", task.ID, scope)
 				return task.ID, e
 			}))
-			check(pgx.BeginFunc(ctx, platform, func(tx pgx.Tx) error { return collaboration.Decide(ctx, tx, r.RequestID, employee, "approved") }))
-			check(d.Stage(ctx, r))
+			if framework == "" {
+				check(pgx.BeginFunc(ctx, platform, func(tx pgx.Tx) error { return collaboration.Decide(ctx, tx, r.RequestID, employee, "approved") }))
+				check(d.Stage(ctx, r))
+			} else {
+				i := collaboration.Intent{RequestID: r.RequestID, Employee: employee, Action: "approved"}
+				check(pgx.BeginFunc(ctx, platform, func(tx pgx.Tx) error {
+					var err error
+					i.Shown, err = collaboration.Review(ctx, tx, r.RequestID, employee)
+					return err
+				}))
+				key, sign := signer(t)
+				proof := sign(i)
+				check(pgx.BeginFunc(ctx, platform, func(tx pgx.Tx) error { return collaboration.ApplySignedIntent(ctx, tx, i, key, proof) }))
+			}
 			check(d.Stage(ctx, r))
 		}
+	case "installed":
+		ready, e := d.Ready(ctx)
+		check(e)
+		if len(ready) != 1 || ready[0] != id {
+			t.Fatal("unexpected queue")
+		}
+		check(d.Deliver(ctx, id))
 	case "discover":
 		ready, e := d.Ready(ctx)
 		check(e)
@@ -132,6 +176,8 @@ print('{"type":"completed","session":"pi","reply":"private","usage":{}}')
 		if e := d.Deliver(ctx, id); e != nil && !errors.Is(e, freehand.ErrUnknown) {
 			t.Fatal(e)
 		}
+	case "replay":
+		check(d.Deliver(ctx, id))
 	case "receipt":
 		check(d.Receipt(ctx, id))
 	case "crash", "retry":
