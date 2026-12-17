@@ -8,6 +8,7 @@ import (
 	"crypto/cipher"
 	"errors"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -142,16 +143,54 @@ func (s *Service) Stop(ctx context.Context, b Binding, reason StopReason) error 
 	default:
 		return ErrDenied
 	}
-	var pending bool
-	err := s.db.QueryRow(ctx, `UPDATE oit_bindings SET state=$4,sealed=NULL
- WHERE agent=$1 AND ledger=$2 AND operator=$3 RETURNING grant_requested`, b.Agent, b.Ledger, b.Operator, reason).Scan(&pending)
+	pending, err := markStopped(ctx, s.db, b, reason)
 	if err != nil || !pending {
 		return err
 	}
+	return s.revoke(ctx, b)
+}
+
+func markStopped(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, b Binding, reason StopReason) (bool, error) {
+	var pending bool
+	err := db.QueryRow(ctx, `UPDATE oit_bindings SET state=$4,sealed=NULL
+ WHERE agent=$1 AND ledger=$2 AND operator=$3 RETURNING grant_requested`, b.Agent, b.Ledger, b.Operator, reason).Scan(&pending)
+	return pending, err
+}
+
+// DisableIn commits local denial with the personnel snapshot. The caller
+// must drain disabled grants after commit, including after an interruption.
+func DisableIn(ctx context.Context, tx pgx.Tx, b Binding) error {
+	_, err := markStopped(ctx, tx, b, Disabled)
+	return err
+}
+
+func (s *Service) RevokeDisabled(ctx context.Context, ledger string) error {
+	rows, err := s.db.Query(ctx, `SELECT agent,operator FROM oit_bindings WHERE ledger=$1 AND state='disabled' AND grant_requested`, ledger)
+	if err != nil {
+		return err
+	}
+	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Binding, error) {
+		b := Binding{Identity: Identity{Ledger: ledger}}
+		err := row.Scan(&b.Agent, &b.Operator)
+		return b, err
+	})
+	if err != nil {
+		return err
+	}
+	var failures error
+	for _, b := range pending {
+		failures = errors.Join(failures, s.revoke(ctx, b))
+	}
+	return failures
+}
+
+func (s *Service) revoke(ctx context.Context, b Binding) error {
 	if s.grants == nil || s.grants.Revoke(ctx, b) != nil {
 		return ErrOffline
 	}
-	_, err = s.db.Exec(ctx, `UPDATE oit_bindings SET grant_requested=false
+	_, err := s.db.Exec(ctx, `UPDATE oit_bindings SET grant_requested=false
  WHERE agent=$1 AND ledger=$2 AND operator=$3`, b.Agent, b.Ledger, b.Operator)
 	return err
 }

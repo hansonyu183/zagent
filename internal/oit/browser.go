@@ -48,11 +48,15 @@ func (s *Service) browser(ctx context.Context, p BrowserSession, path string, bo
 }
 
 func (s *Service) CheckBrowser(ctx context.Context, p BrowserSession, csrf bool) error {
+	return s.checkBrowser(ctx, p, csrf, User)
+}
+
+func (s *Service) checkBrowser(ctx context.Context, p BrowserSession, csrf bool, kind Kind) error {
 	if p.Token == "" || (csrf && p.CSRF == "") || p.Model == "" || !p.Expires.After(time.Now()) {
 		return ErrDenied
 	}
 	owner, err := s.Lookup(ctx, p.Identity)
-	if err != nil || !owner.Bound || owner.Agent != p.Agent || owner.Kind != User {
+	if err != nil || !owner.Bound || owner.Agent != p.Agent || owner.Kind != kind {
 		return ErrDenied
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint+"/api/v1/_session", nil)
@@ -223,6 +227,10 @@ type openItem struct {
 
 // OpenPayables reads signed DX balances in native units. No date means current.
 func (s *Service) OpenPayables(ctx context.Context, p BrowserSession, view string, fields map[string]string) (any, error) {
+	return s.openPayables(ctx, p, view, fields, User)
+}
+
+func (s *Service) openPayables(ctx context.Context, p BrowserSession, view string, fields map[string]string, kind Kind) ([]openItem, error) {
 	if view != "parties" && view != "bills" || fields == nil {
 		return nil, ErrDenied
 	}
@@ -231,7 +239,7 @@ func (s *Service) OpenPayables(ctx context.Context, p BrowserSession, view strin
 			return nil, ErrDenied
 		}
 	}
-	if err := s.CheckBrowser(ctx, p, true); err != nil {
+	if err := s.checkBrowser(ctx, p, true, kind); err != nil {
 		return nil, err
 	}
 	body := map[string]any{"domain": "party-ledgers", "kind": "DX", "view": view, "limit": 20, "fields": fields}
