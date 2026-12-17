@@ -33,7 +33,19 @@ def exercise(src, root, env):
         ["go", "test", "-race", "-c", "-o", root / "receive", "tests/freehand/testdata/ab_test.go"],
         check=True,
     )
-    # Attach a separate Receiver process to B's existing allow/deny checkpoints.
+    reference(src, root, dict(env, **files))
+    inbox = dict(env, PGDATABASE="inbox")
+    cols = "ledger,operator_id,message_id,ab_number,ab_selection,fingerprint"
+    rows = sql(inbox, f"SELECT {cols} FROM freehand_messages ORDER BY message_id")
+    assert len(rows) == 2 and rows == sql(
+        channel, f"SELECT {cols} FROM oit_channel.first_send WHERE client_request_id IN ('one','two') ORDER BY message_id"
+    )
+    assert sql(inbox, "SELECT count(DISTINCT native_session),count(reply) FROM freehand_messages") == ["1|2"]
+    print("Ordered AB selection and follow-up matched upstream, two replies in one native session")
+
+
+def reference(src, root, env):
+    # Attach a separate host process to B's existing allow/deny checkpoints.
     # Keep the pinned test, its real grant setup and independent API/SQL probes intact.
     test = Path("internal/oit/reference_test.go").resolve()
     marker = "check := func(want bool) {"
@@ -60,21 +72,12 @@ def exercise(src, root, env):
     overlay = root / "probe.json"
     overlay.write_text(json.dumps({"Replace": {str(test): str(patched)}}))
     env.update(
-        files,
         OIT_SRC=str(src),
         ZA40_RECEIVE=str(root / "receive"),
         PWD=str(Path.cwd()),
         GOFLAGS=f"-overlay={overlay}",
     )
     subprocess.run(["bash", "tests/oit/identity.sh", "reference"], env=env, check=True)
-    inbox = dict(env, PGDATABASE="inbox")
-    cols = "ledger,operator_id,message_id,ab_number,ab_selection,fingerprint"
-    rows = sql(inbox, f"SELECT {cols} FROM freehand_messages ORDER BY message_id")
-    assert len(rows) == 2 and rows == sql(
-        channel, f"SELECT {cols} FROM oit_channel.first_send WHERE client_request_id IN ('one','two') ORDER BY message_id"
-    )
-    assert sql(inbox, "SELECT count(DISTINCT native_session),count(reply) FROM freehand_messages") == ["1|2"]
-    print("Ordered AB selection and follow-up matched upstream, two replies in one native session")
 
 
 if __name__ == "__main__":

@@ -218,8 +218,11 @@ ZA49_TEST_FRAMEWORK="$f" ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:
 
 1. 在独立的私有 PostgreSQL 库安装 `disclosure.Schema`。该库复用 Inbox，须与平台库和员工收件库物理分库。不要把协作回执接到员工会话、历史同步或个人记忆入口。
 2. 两端注入相同的 `HistoryRelease`。Source 使用被请求方受信历史读端，接入 #155 后统一使用 ForHistory()，即使未配置偏好也要排除控制回执。Approved 在传入的事务内调用 #122 的 collaboration.Approved，逐项比较原任务、双方、审批展示和指定轮次。Field 只提取本次获批字段，不得返回整段回复或模型归纳。审批锁不跨外部核权和推理。
+   对已认证的 OIT 本人用户，把 `disclosure.EmployeeSource(platform, history, who, checkSource)` 作为 `HistoryRelease.Source` 传入 `disclosure.New`。两个进程分别从被请求方受信宿主取得 who 和原员工消息私库 history，禁止使用请求方或 Route 自报身份。checkSource 沿用宿主逐消息读取策略。每次读重新 ResolveSelf，再由 Inbox 沿原会话检查各轮 AB 和应付筛选现权。复用 oit-tools 的私有核权套接字，缺少相应服务时拒绝相关来源。此入口只读，员工渠道回读仍走签名 Receiver.Read。
 3. 生产方用 `Stage(ctx, route)` 登记原审批 UUID、任务、双方、原消息与会话及字段摘要。提交后生产进程可以退出。相同请求不可改投。登记结果不明时用原请求核对，禁止改 ID。交接表不写原文，私有收件表保留本次独立会话的框架回执。
 4. 消费方用 `Ready(ctx)` 找未领取 ID，按宿主现有任务准入调用 `Deliver(ctx, id)`。Ready 仅作发现，撤批后未领取的记录仍可列出，不表示允许自动轮询重试。宿主重取原字段并比对摘要，Inbox 先持久去重，取得已安装命令后再核权才执行。每次审批独立会话。按原 ID 调 `Receipt(ctx, id)` 仅返回完成、取消或错误，不回传模型回复。断连或执行结果不明留原记录对账，不自动重投，不证明业务回滚。
 5. 三库之间没有分布式事务。最后一次核权与框架实际读取之间仍有时间窗口。此入口不承担已在执行的任务中断、撤销既成披露、跨机器恢复或调度器接线。
+
+来源单独复验用 `OIT_SRC=/path/to/oit-go python3 -B -m tests.rpc.source`，预留本机 39495。临时检出 oit-go c2c0a1d，沿用 #69 的合成账套、授权、API 和 SQL 对照。收窄 AB-1 可见范围后，依赖前一轮的跟进回复拒读，独立 AB-2 回复仍可读。合成历史和宿主逐消息策略，未连跑审批、模型或应付报表。
 
 用 `python3 -B -m tests.rpc.disclosure` 定向复验。脚本在临时树组合当前 HEAD 与 D #122 bbba4b1，三个临时数据库。真实调度登记、Ask、Decide、Approved、Revoke 和本人绑定查询，合成人员、原始记录、AB 权限及框架协议。生产进程退出后，两个独立消费者只产生一次限定颜色输入。另一次模拟执行读取后无终态，重启再查仍未知，无第二次输入。同请求字段变化和撤批均拒投，来源失权后不可回读。独立核对执行日志与收件 SQL。#140 的真实签发、Freehand 和 Pi 回环证据沿用此前分段结果，本轮没有连跑真实渠道和框架。未安装常驻服务。
