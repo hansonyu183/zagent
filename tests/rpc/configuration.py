@@ -1,6 +1,7 @@
 """Real RPC peers with isolated governance and text-only loopback responses."""
 
 import json
+import subprocess
 from contextlib import ExitStack
 
 from tests.freehand.acceptance import docker, turn, upload
@@ -16,7 +17,6 @@ from tests.rpc.acceptance import RUN, shell_fixture
 def verify(stack, govern, profile, framework):
     agent = profile["id"]
     name = offline_sandbox(stack, "za49:cfg-" + framework)
-    print(docker("exec", name, framework, "--version"), profile["kind"], flush=True)
     department = "department:" + profile["department"]
     snapshot = {
         "enterprise": govern("instruction", scope="enterprise")["content"],
@@ -67,6 +67,25 @@ def verify(stack, govern, profile, framework):
 
     revise_department("部门指令-" + profile["department"])
     select("gpt-5.4")
+    # The host validates a trusted HTTPS target. No inference during installation.
+    gateway = "https://gateway.invalid/v1"
+    validate = ["python3", "-I", "adapters/rpc/runtime.py", "--validate", snapshot["model"], gateway]
+    raw = json.dumps(dict(snapshot, gateway=gateway))
+    checked = json.loads(subprocess.check_output(validate, text=True, input=raw))
+    assert checked == dict(type="configuration", valid=True, loaded=False, digest=checked["digest"])
+    for invalid in (dict(snapshot, gateway=gateway, shell="deny"), snapshot):
+        refused = subprocess.run(validate, text=True, input=json.dumps(invalid), capture_output=True)
+        assert refused.returncode == 1 and json.loads(refused.stdout)["valid"] is False
+    upload(name, "/etc/zagent-runtime.json", raw)
+    loaded = json.loads(docker("exec", name, *RUN, "--load"))
+    assert loaded == dict(
+        checked, loaded=True, framework=framework, model=snapshot["model"],
+        frameworkVersion={"codex": "0.177.1", "pi": "1.10.0"}[framework],
+    )
+    assert docker("exec", name, *RUN, "--probe") == checked["digest"]
+    assert not docker("exec", name, "find", "/workspace", "-name", "*.jsonl")
+    print("native load verified", framework, loaded["frameworkVersion"], profile["kind"], agent, flush=True)
+
     initial = check()
     resumed = turn(name, {"message": "同配置续接", "session": initial}, run=run)
     assert resumed["session"] == initial
