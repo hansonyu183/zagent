@@ -2,6 +2,7 @@
 import json
 import os
 import secrets
+import shutil
 import subprocess
 from contextlib import ExitStack
 
@@ -16,6 +17,19 @@ def processes(cid):
     return set(docker("top", cid, "-eo", "pid,comm").splitlines()[1:])
 
 
+def build_driver(root):
+    # Only the driver needs the unmerged task package. Keep production binaries on HEAD.
+    src = root / "driver-src"
+    src.mkdir()
+    for revision in (["HEAD"], ["5f80bd3f1d96edd01e40ef306f7166a3096a70d6", "internal/collaboration"]):
+        archive = subprocess.check_output(["git", "archive", *revision])
+        subprocess.run(["tar", "-xf", "-"], input=archive, cwd=src, check=True)
+    shutil.copy(src / "tests/recovery/testdata/task.go", src / "internal/scheduler")
+    shutil.copy(src / "tests/oit/testdata/inflight.go", src / "internal/organization/inflight_test.go")
+    subprocess.run(["go", "test", "-race", "-tags", "collaboration", "-c", "-o", root / "driver",
+                    "./internal/organization"], cwd=src, check=True)
+
+
 def verify(stack):
     assert not docker("ps", "-aq")
     image = docker("image", "inspect", "-f", "{{.Id}}", "za49:host-codex")
@@ -25,8 +39,11 @@ def verify(stack):
     govern = governance(root, env)
     host = {**settings, **{k: env[k] for k in ("PATH", "PGUSER", "PGDATABASE", "PGHOST")}}
     subprocess.run(["go", "build", "-o", root / "first", "./cmd/zagent-first-install"], check=True)
-    subprocess.run(["go", "test", "-race", "-tags", "collaboration", "-c", "-o", root / "driver",
-                    "./internal/organization"], check=True)
+    build_driver(root)
+    oit = os.environ["OIT_SRC"]
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=oit, text=True).strip() == (
+        "7c31386c0200c1d895a436dac12e310b9c5b155e")
+    assert not subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain"], cwd=oit)
     bind(stack, root, env, govern)
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
     govern("template", name="events", rules={"tool:scheduler": "allow"})
