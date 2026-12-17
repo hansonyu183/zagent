@@ -1,7 +1,10 @@
 	// Two recent conversations, a mixed summary and a separable one.
 	clean, err := r.Inbox.SummarizeAB(ctx, b)
 	check(err)
-	recent := []freehand.HistoryCopy{a, b}
+	recent := make([]freehand.Message, len(batch))
+	for n, signed := range batch {
+		check(json.Unmarshal(signed.Message, &recent[n]))
+	}
 	initial := []freehand.HistoryCopy{mixed, clean}
 	_, err = r.Inbox.ProbeContext(ctx, recent, initial, "baseline")
 	check(err)

@@ -14,6 +14,7 @@ def overlay(root):
     original = Path("tests/freehand/testdata/history_ab_test.go").resolve()
     code = original.read_text().split("_, err = r.Inbox.SummarizeAB(ctx, mixed)")[0]
     code = code.replace("import (", '''import (
+        "encoding/json"
         "github.com/hansonyu183/zagent/adapters/rpc"
         "github.com/hansonyu183/zagent/internal/governance"''')
     probe = root / "context_test.go"
@@ -51,7 +52,7 @@ def verify(stack):
     original = inputs(box)
     assert len(original) == 7
     baseline = json.dumps(original[-2])
-    assert all(mark in baseline for mark in ("history-next", "violet-followup", "green-original", "mixed-purple", "green-note"))
+    assert all(mark in baseline for mark in ("AB-1", "AB-2", "history-next", "violet-original", "violet-followup", "green-original", "mixed-purple", "green-note"))
     (target,) = inputs(pi)
     for messages, summary in [(target, "green-note"), (original[-1], "pi-progress")]:
         raw = json.dumps(messages, ensure_ascii=False)
@@ -65,8 +66,10 @@ def verify(stack):
         payload = json.loads(text.split("仅归纳以下历史回复：", 1)[1])
         note, recent = payload
         assert note == "summary: " + summary
-        assert json.loads(recent) == {"assistant": "green-original",
-                                     "user": '请归纳此单\\ncontext.document: {"ledger":"west","type":"AB","number":"AB-2"}'}
+        assert json.loads(recent) == {
+            "assistant": "green-original", "user": "请归纳此单",
+            "document": {"ledger": "west", "type": "AB", "number": "AB-2"},
+        }
     print("Freehand -> Pi -> Freehand: AB-2 pair retained, mixed summary withheld, Pi progress received")
 
 

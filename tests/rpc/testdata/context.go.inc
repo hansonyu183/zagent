@@ -8,7 +8,7 @@ import (
 	"errors"
 )
 
-func (b Inbox) ProbeContext(ctx context.Context, recent, summaries []HistoryCopy, want string) (HistoryCopy, error) {
+func (b Inbox) ProbeContext(ctx context.Context, recent []Message, summaries []HistoryCopy, want string) (HistoryCopy, error) {
 	var selected []HistoryCopy
 	// Never split a derived item. One lost source excludes its entire text.
 items:
@@ -25,30 +25,27 @@ items:
 		c.text = "summary: " + c.text
 		selected = append(selected, c)
 	}
-	for _, c := range recent {
-		if len(c.sources) != 1 {
-			return HistoryCopy{}, ErrUnknown
-		}
-		ref := c.sources[0]
-		turn, err := b.CopyAB(ctx, ref.id, ref.conversation)
+	for _, m := range recent {
+		turn, err := b.CopyAB(ctx, m.MessageID, m.ConversationID)
 		if errors.Is(err, errSource) {
 			continue
 		}
-		if err != nil || turn.owner != c.owner {
-			return HistoryCopy{}, ErrUnknown
-		}
-		// Only the approved, collected user turn matching this Inbox receipt.
-		var user string
-		err = b.DB.QueryRow(ctx, `SELECT t.body->>'user'
- FROM turns t JOIN turn_sources x USING(agent,sid,n)
- JOIN freehand_messages m ON (m.ledger,m.operator_id,m.agent,m.message_id,m.conversation,m.native_session,m.turn)
-   =(x.ledger,x.operator_id,x.agent,x.message_id,x.conversation,x.sid,x.n)
- WHERE (x.ledger,x.operator_id,x.agent,x.message_id,x.conversation,t.body->>'assistant')=($1,$2,$3,$4,$5,$6)`,
-			turn.owner.Ledger, turn.owner.Operator, turn.owner.Agent, ref.id, ref.conversation, turn.text).Scan(&user)
 		if err != nil {
 			return HistoryCopy{}, err
 		}
-		pair, _ := json.Marshal(map[string]string{"user": user, "assistant": turn.text})
+		// Bind the signed question to the collected native turn. Do not
+		// trust arbitrary user text from the index or import a session ID.
+		digest := m.Fingerprint()
+		err = b.DB.QueryRow(ctx, `SELECT 1
+ FROM turns t JOIN turn_sources x USING(agent,sid,n)
+ JOIN freehand_messages m ON (m.ledger,m.operator_id,m.agent,m.message_id,m.conversation,m.native_session,m.turn)
+   =(x.ledger,x.operator_id,x.agent,x.message_id,x.conversation,x.sid,x.n)
+ WHERE (x.ledger,x.operator_id,x.agent,x.message_id,x.conversation,t.body->>'assistant',m.fingerprint)=($1,$2,$3,$4,$5,$6,$7)`,
+			turn.owner.Ledger, turn.owner.Operator, turn.owner.Agent, m.MessageID, m.ConversationID, turn.text, digest[:]).Scan(nil)
+		if err != nil {
+			return HistoryCopy{}, err
+		}
+		pair, _ := json.Marshal(map[string]any{"user": m.Text, "document": m.Context.Document, "assistant": turn.text})
 		turn.text = string(pair)
 		selected = append(selected, turn)
 	}
