@@ -113,6 +113,82 @@ func TestCollaboration(t *testing.T) {
 		}))
 		return id, want
 	}
+	if os.Getenv("ZA50_REPLIES") == "1" {
+		key, sign := signer(t)
+		// Independent OIT sessions exercise the host boundary, not a WeChat login.
+		host := func(agent, channel string) collaboration.ReplyHost {
+			user := users[agent]
+			login := oittest.LoginAs(t, user.Ledger, user.Operator)
+			return collaboration.ReplyHost{Key: key, Current: func(ctx context.Context) (oit.Identity, string, error) {
+				who, e := identities.Organization(ctx, oit.Request{Agent: agent, Sessions: map[string]string{user.Ledger: login.Token}})
+				return who, channel, e
+			}}
+		}
+		first, second := host("alice", "oit"), host("alice", "oit")
+		open := func(event string) collaboration.Intent {
+			id, want := ask("bob", batch("alice", event))
+			i := collaboration.Intent{Employee: users["alice"], RequestID: id}
+			check(commit(func(tx pgx.Tx) error {
+				var e error
+				i.Shown, e = collaboration.Review(ctx, tx, id, i.Employee)
+				return e
+			}))
+			if i.Shown != want {
+				t.Fatal("wrong display")
+			}
+			return i
+		}
+		a, b := open("button"), open("text")
+		prove := func(i collaboration.Intent, action string) string {
+			i.Action = action
+			return sign(i)
+		}
+		yes, no := prove(a, "approved"), prove(a, "rejected")
+		button := collaboration.Reply{RequestID: a.RequestID, Button: "approved"}
+		submit := func(h collaboration.ReplyHost, i collaboration.Intent, r collaboration.Reply, proof string, want collaboration.ReplyResult) error {
+			t.Helper()
+			return commit(func(tx pgx.Tx) error {
+				got, e := h.Respond(ctx, tx, i, r, proof)
+				if e == nil && got != want {
+					t.Fatalf("got %+v want %+v", got, want)
+				}
+				return e
+			})
+		}
+		none := collaboration.ReplyResult{}
+		denied(submit(collaboration.ReplyHost{Key: key}, a, button, yes, none))
+		denied(submit(host("alice", "wechat-group"), a, button, yes, none))
+		denied(submit(host("alice", "wecom-group"), a, button, yes, none))
+		wrong := host("bob", "oit")
+		denied(submit(wrong, a, button, yes, none))
+		// A real employee who is not the handler cannot even elicit clarification.
+		foreign := a
+		foreign.Employee = users["bob"]
+		denied(submit(wrong, foreign, collaboration.Reply{Text: "同意"}, "", none))
+		denied(submit(first, a, button, no, none))
+		denied(submit(first, a, button, "", none))
+		for _, r := range []collaboration.Reply{
+			{Text: "同意"}, {Text: "同意请求 " + b.RequestID}, {Text: "同意还是拒绝 " + a.RequestID},
+			{Text: "不同意请求 " + a.RequestID}, {Button: "approved"}, {RequestID: a.RequestID, Button: "approved", Text: "拒绝"},
+		} {
+			check(submit(first, a, r, yes, collaboration.ReplyResult{State: "pending", Clarify: true}))
+		}
+		check(submit(first, a, button, yes, collaboration.ReplyResult{State: "approved", Applied: true}))
+		db.Reset()
+		check(submit(second, a, collaboration.Reply{Text: "拒绝请求 " + a.RequestID}, no, collaboration.ReplyResult{State: "approved"}))
+		check(submit(first, a, button, yes, collaboration.ReplyResult{State: "approved"}))
+		check(submit(second, b, collaboration.Reply{Text: "我拒绝协作请求 " + b.RequestID + "。"}, prove(b, "rejected"), collaboration.ReplyResult{State: "rejected", Applied: true}))
+		check(submit(first, b, collaboration.Reply{RequestID: b.RequestID, Button: "approved"}, prove(b, "approved"), collaboration.ReplyResult{State: "rejected"}))
+		c := open("unbound")
+		check(identities.Stop(ctx, oit.Binding{Agent: "alice", Identity: c.Employee}, oit.Unbound))
+		denied(submit(second, c, collaboration.Reply{Text: "同意请求 " + c.RequestID}, prove(c, "approved"), none))
+		check(db.QueryRow(ctx, `SELECT 1 FROM collaboration_requests
+ HAVING count(*) FILTER (WHERE id=$1 AND state='approved' AND decided_by='alice')=1
+ AND count(*) FILTER (WHERE id=$2 AND state='rejected' AND decided_by='alice')=1
+ AND count(*) FILTER (WHERE id=$3 AND state='pending' AND decided_by IS NULL)=1`, a.RequestID, b.RequestID, c.RequestID).Scan(nil))
+		t.Log("signed button and text shared one decision per request, unbound request pending")
+		return
+	}
 	decide := func(id, user, decision string) error {
 		return commit(func(tx pgx.Tx) error { return collaboration.Decide(ctx, tx, id, users[user], decision) })
 	}

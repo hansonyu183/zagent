@@ -14,10 +14,14 @@ cleanup() {
 }
 trap cleanup EXIT
 src=${OIT_SRC:-../oit-go}
-if [[ ${1:-} == intent ]]; then
+if [[ ${1:-} == intent || ${1:-} == replies ]]; then
   pin=225a0a465a8a6fc81c84e1dda63d3ac1e238560a
   source tests/management/signer.bash
-  export ZA51_VECTOR="$src/tests/collabintent/testdata/intent-v1.json"
+  if [[ $1 == replies ]]; then
+    export ZA50_REPLIES=1
+  else
+    export ZA51_VECTOR="$src/tests/collabintent/testdata/intent-v1.json"
+  fi
 else
   git -C "$src" rev-parse HEAD
 fi

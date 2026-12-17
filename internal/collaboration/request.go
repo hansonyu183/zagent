@@ -62,8 +62,10 @@ const linked = ` FROM collaboration_requests r
  JOIN collaboration_current_tasks t ON t.id=r.task_id AND t.owner=r.responder
  JOIN collaboration_participants p ON p.id=r.responder`
 
-const pending = linked + employee + `
- WHERE r.id=$1 AND r.state='pending' AND p.responsible=b.agent`
+const handler = linked + employee + `
+ WHERE r.id=$1 AND p.responsible=b.agent`
+
+const pending = handler + ` AND r.state='pending'`
 
 func read(row pgx.Row) (Request, error) {
 	var r Request
