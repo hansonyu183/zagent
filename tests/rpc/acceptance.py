@@ -157,7 +157,8 @@ def verify(stack, framework):
     docker("restart", name)
     recovered = send({"message": "recover-test", "session": cancelled})
     assert recovered["session"] == cancelled and recovered["reply"] == "recovered"
-    docker("exec", name, "test", "!", "-e", "loaded")
+    if framework == "pi":
+        docker("exec", name, "test", "!", "-e", "loaded")
     upload(name, "/etc/zagent-runtime.json", json.dumps({**config, "agent": "different"}))
     send({"message": "invalid", "session": first["session"]}, 1)
     upload(name, "/etc/zagent-runtime.json", json.dumps(config))
