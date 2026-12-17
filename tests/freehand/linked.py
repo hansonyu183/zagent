@@ -40,7 +40,7 @@ def sql(env, query):
     ).splitlines()
 
 
-def bind(stack, root, env, govern, *, bot_owner="alice"):
+def start_ledger(stack, root, env, url):
     source = Path(os.getenv("OIT_SRC", "../oit-go")).resolve()
     print("oit-go", subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip())
     subprocess.run(
@@ -67,7 +67,7 @@ def bind(stack, root, env, govern, *, bot_owner="alice"):
     config.write_text(
         json.dumps(
             {
-                "listen": OIT.removeprefix("http://"),
+                "listen": url.removeprefix("http://"),
                 "ledgers": [
                     {
                         "id": "trial",
@@ -79,21 +79,26 @@ def bind(stack, root, env, govern, *, bot_owner="alice"):
             }
         )
     )
-    # TestConnect requires this fixed port. Never reuse a concurrent fixture.
-    with socket.socket() as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        probe.bind(OIT_ADDR)
-        probe.listen()
     proc = start(stack, env, root / "oit", "-config", config)
     for _ in range(100):
         assert proc.poll() is None
         try:
-            with urlopen(OIT + "/healthz", timeout=1):
+            with urlopen(url + "/healthz", timeout=1):
                 break
         except URLError:
             time.sleep(0.05)
     else:
         raise TimeoutError("oit-go unavailable")
+    return proc
+
+
+def bind(stack, root, env, govern, *, bot_owner="alice"):
+    # TestConnect requires this fixed port. Never reuse a concurrent fixture.
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(OIT_ADDR)
+        probe.listen()
+    proc = start_ledger(stack, root, env, OIT)
     proofs = {}
     for agent, operator in zip(AGENTS, ("worker", "manager"), strict=True):
         req = Request(

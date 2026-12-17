@@ -21,6 +21,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type signed struct {
+	Message       json.RawMessage
+	Deliver, Read string
+}
+
 func TestAB(t *testing.T) {
 	ctx := t.Context()
 	check := func(err error) {
@@ -45,21 +50,24 @@ func TestAB(t *testing.T) {
 		check(err)
 		cmd := exec.CommandContext(ctx, os.Getenv("PGHOST")+"/sign", "-test.run=^TestPrepareSigned$")
 		cmd.Env = []string{"PGHOST=" + os.Getenv("PGHOST"), "PGUSER=postgres", "PGDATABASE=channel", "ZA40_WEST=" + name + "_west", "ZA40_KEY=" + os.Getenv("ZA40_KEY"), "ZA40_PREPARED=" + path}
-		if target != "" {
+		if os.Getenv("ZA44_HISTORY") == "1" {
+			cmd.Env = append(cmd.Env, "ZA44_HISTORY=1")
+		} else if target != "" {
 			cmd.Env = append(cmd.Env, "ZA49_HOLD=1")
 		}
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		check(cmd.Run())
 	}
 	pub, err := os.ReadFile(os.Getenv("ZA40_KEY"))
 	check(err)
 	data, err := os.ReadFile(path)
 	check(err)
-	var batch []struct {
-		Message       json.RawMessage
-		Deliver, Read string
-	}
+	var batch []signed
 	check(json.Unmarshal(data, &batch))
+	if os.Getenv("ZA44_HISTORY") == "1" {
+		history(t, firstsend.Receiver{Platform: platform, MessageKey: pub, Inbox: freehand.Inbox{DB: private}, CheckABReference: oit.CheckABReference}, batch)
+		return
+	}
 	calls, checks := 0, 0
 	allow := os.Getenv("ZA40_ALLOW") == "true"
 	partial := os.Getenv("ZA40_PARTIAL") == "true"
