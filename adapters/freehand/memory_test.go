@@ -18,7 +18,7 @@ func TestPersonalMemory(t *testing.T) {
 	if box == "" {
 		t.Skip("run tests.freehand.memory")
 	}
-	ctx := t.Context()
+	ctx := context.Background()
 	db, err := pgxpool.New(ctx, "")
 	if err != nil {
 		t.Fatal(err)

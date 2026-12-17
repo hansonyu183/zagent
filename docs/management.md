@@ -78,11 +78,21 @@ if !ok {
 
 凭管理会话调用 [GET /memory/{agent}](../contracts/openapi.yaml)。请求不带查询参数或正文。成功只返回当前 version 与 preferences，禁止缓存。管理审计使用请求人摘要、路由、状态码，目标核对阶段起在 status 记录目标摘要。审计失败不返回内容。
 
-受信部署在同一管理服务的 `management.Register(mux, platform, password, read)` 注入 [ReadPreferences](../internal/management/memory.go) 客户端。标准命令暂传 nil，符合资格的查阅请求返回 503。不得把 Inbox.DB、私有库凭证、收件器或消息交给管理服务。该接口不提供写入、历史对话或历史版本。
+标准命令在 `management.Register(mux, platform, password, read)` 第四参注入 [ReadPreferences](../internal/management/memory.go) 的[私有客户端](../internal/freehandhost/preferences/socket.go)。未配置或读端不可达时，符合资格的查阅请求返回 503。不得把 Inbox.DB、私有库凭证、收件器或消息交给管理服务。该接口不提供写入、历史对话或历史版本。
 
 - 普通用户的 target 必须等于本次本人 Agent。仅传经核验的 self 账套和操作员、目标及 admin=false。宿主再次 ResolveSelf 复核目标，按账套、操作员、Agent 三项精确读取。
 - 系统管理员无需另行审批。管理端传 admin=true 和空 self，宿主按指定 Agent 读取，不冒用员工身份。不得猜测多归属分区或拼接不同分区。歧义返回 governance.Conflict（409），越权返回 governance.Forbidden（403）。
 - 宿主仅交付 #146 校验通过的当前封闭偏好及版本。没有偏好时返回空 map，初始版本 0，忘记后保留当前版本。来源或依赖异常返回错误（503）。管理端不转发错误详情、员工凭证或自报身份。
+
+#### 独立只读宿主
+
+构建 `go build -o ./bin/ ./cmd/zagent ./cmd/zagent-preferences`。管理端和[宿主读端](../cmd/zagent-preferences/main.go)使用相同的 `ZAGENT_PREFERENCES_SOCKET` 绝对路径。父目录由两进程专用的受信系统账号独占，权限 0700。套接字访问权代表信任管理端已核验的身份和管理员判定，不能与员工、渠道、沙箱或其他客户端共享。每次连接仅处理一个请求。没有额外的 HTTP 入口。
+
+- `zagent` 沿用管理端配置，只增加套接字路径。`zagent-preferences` 独立启动，使用自身的 PG 环境连接平台库，仅需读取 oit_bindings 的 agent、ledger、operator、state，oit_agents 的 agent、kind，gov_agents 的 id、owner_id、enabled。
+- 仅给读端配置 `ZAGENT_PREFERENCES_DSN`，明确指定[已升级私库](freehand-install.md#受信宿主的本地入口探测)的地址、库名和专用只读身份，仅需读取 freehand_messages 的 ledger、operator_id、agent、memory_version、preferences。无需消息、回执或写权限。读端不安装 Schema，不创建收件器，不启用偏好命令。
+- [宿主分区核验](../internal/freehandhost/preferences/read.go)对管理员要求目标为个人 Agent，平台保留的绑定须唯一，解绑后仍可查阅。若私库同一目标有其他归属则返回 409。本人请求独立按当前有效绑定的精确分区查询。最新快照无效时拒绝返回，不取旧版。仅返回 [C 的封闭选项](../adapters/freehand/memory.go)允许的键值。
+
+定向联验使用两个临时 PostgreSQL 集群、空闲回环端口 18737 和只读 OIT_SRC。运行 `python3 -B -m tests.runtime.preferences`。真实管理命令、独立只读宿主、oit-go 登录和绑定，合成写入端通过 Inbox 记住、修改和忘记。独立核对私库记录和管理审计，覆盖未启动、跨人、分区歧义、无效快照及解绑。未验员工写入渠道或模型。
 
 下述隔离环境另建空库 za44access，运行 `PGDATABASE=za44access go test -race -count=1 -run '^TestMemoryAccess$' ./internal/management`。该测试使用真实员工登录和绑定，宿主客户端只核对调用参数并返回合成偏好，未接入私有库。
 

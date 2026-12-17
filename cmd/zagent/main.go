@@ -13,6 +13,7 @@ import (
 
 	"github.com/hansonyu183/zagent/internal/abgate"
 	"github.com/hansonyu183/zagent/internal/endpoint"
+	"github.com/hansonyu183/zagent/internal/freehandhost/preferences"
 	"github.com/hansonyu183/zagent/internal/management"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -28,7 +29,7 @@ func main() {
 	}
 	defer db.Close()
 	mux := http.NewServeMux()
-	if management.Register(mux, db, password, nil) != nil {
+	if management.Register(mux, db, password, preferences.Read) != nil {
 		log.Fatal("management database unavailable")
 	}
 	for _, name := range []string{"openapi.yaml", "sandbox.yaml", "governance.yaml"} {
