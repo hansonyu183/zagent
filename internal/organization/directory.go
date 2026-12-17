@@ -226,5 +226,8 @@ func (d *Directory) Sync(ctx context.Context, ledger string, record func(pgx.Tx,
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
-	return d.ids.RevokeDisabled(ctx, ledger)
+	if err = d.ids.RevokeDisabled(ctx, ledger); err != nil {
+		return errors.Join(oit.ErrOffline, err)
+	}
+	return nil
 }

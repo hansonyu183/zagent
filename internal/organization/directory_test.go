@@ -43,7 +43,7 @@ func TestOrganization(t *testing.T) {
 	source := org.Snapshot{Ledger: "east", People: []org.Person{
 		{Operator: "top", State: org.Active, Top: true},
 		{Operator: "lead", State: org.Active, Superior: "top"},
-		{Operator: "worker", State: org.Active, Superior: "lead", Department: "a", EmployeeKnown: true},
+		{Operator: "worker", State: org.Active, Superior: "lead", Department: "a", Employee: "worker-emp", EmployeeKnown: true},
 		{Operator: "watch", State: org.Active, Superior: "top"},
 		{Operator: "secondary", State: org.Active, Superior: "lead"},
 		{Operator: "new", State: org.Active, Superior: "top"},
@@ -112,6 +112,11 @@ func TestOrganization(t *testing.T) {
 	check("lead", "user1", false)
 	check("boss", "robot", true)
 	lead.Superior = "top"
+	worker.EmployeeKnown, worker.Department = false, ""
+	refresh()
+	worker.EmployeeKnown = true
+	worker.Post = "buyer"
+	refresh()
 	worker.Superior = "top"
 	worker.Department = "b"
 	refresh()
@@ -178,7 +183,7 @@ func TestOrganization(t *testing.T) {
 	assert("SELECT count(*)=2 FROM gov_agents WHERE id IN ('robot','lead') AND NOT enabled")
 	assert("SELECT count(*)=1 FROM org_events WHERE agent='lead' AND action='handover'")
 	assert("SELECT count(*)=1 FROM org_events WHERE agent='robot' AND action='owner-left'")
-	assert("SELECT count(*)=2 FROM org_events WHERE agent='user1' AND action='transfer'")
+	assert("SELECT count(*)=3 FROM org_events WHERE agent='user1' AND action='transfer'")
 	assert("SELECT count(*)>0 FROM org_events WHERE agent='user1' AND action='missing'")
 	assert("SELECT count(*)>0 FROM org_events WHERE action='cycle'")
 	exec("UPDATE gov_agents SET enabled=true WHERE id='robot'")
