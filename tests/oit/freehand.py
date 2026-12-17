@@ -9,13 +9,15 @@ from tests.freehand.acceptance import configure, docker, turn, upload
 
 
 def main(cid, expected):
-    assert docker("exec", cid, "freehand", "--version") == "freehand 0.1.5"
-    docker(
-        "exec", cid, "sh", "-ec",
-        "for i in $(seq 80); do grep -q @zagent-tool /proc/net/unix && exit 0; sleep .1; done; exit 1",
-    )
-    upload(cid, "/tmp/chat.py", Path("tests/frameworks/chat.py").read_text())
-    upload(cid, "/tmp/model.py", Path("tests/oit/model.py").read_text())
+    # The denial turn follows a successful read in the same running container.
+    if expected != "denied":
+        assert docker("exec", cid, "freehand", "--version") == "freehand 0.1.5"
+        docker(
+            "exec", cid, "sh", "-ec",
+            "for i in $(seq 80); do grep -q @zagent-tool /proc/net/unix && exit 0; sleep .1; done; exit 1",
+        )
+        upload(cid, "/tmp/chat.py", Path("tests/frameworks/chat.py").read_text())
+        upload(cid, "/tmp/model.py", Path("tests/oit/model.py").read_text())
     with subprocess.Popen(
         ["docker", "exec", cid, "python", "-u", "/tmp/model.py"],
         stdout=subprocess.PIPE, text=True,
