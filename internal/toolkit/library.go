@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 )
 
@@ -25,19 +26,17 @@ var (
 	identifier      = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,62}$")
 )
 
-// Directory is a read-only projection supplied by the trusted host.
+// The file supplies credentials only. Governance supplies policy after authentication.
 // Secrets are never serialized into the catalog, database or container config.
 type Directory map[string]Principal
 type Principal struct {
-	Department  string
-	Templates   []string
+	policy      governance.Policy
 	TokenSHA256 string
 	Keys        map[string]string
-	Allowed     []string
 }
 
 func (p Principal) allows(tool string) bool {
-	return slices.Contains(p.Allowed, tool) && len(p.Keys[tool]) >= 32
+	return p.policy.AllowsCall(tool) && len(p.Keys[tool]) >= 32
 }
 
 func readDirectory(path string) (Directory, error) {
@@ -71,7 +70,7 @@ func (d Directory) resolve(targets []string) ([]string, error) {
 		}
 		matched := false
 		for id, p := range d {
-			if (kind == "agent" && id == value) || (kind == "department" && p.Department == value) || (kind == "template" && slices.Contains(p.Templates, value)) {
+			if (kind == "agent" && id == value) || (kind == "department" && p.policy.Department == value) || (kind == "template" && slices.Contains(p.policy.Templates, value)) {
 				selected[id] = true
 				matched = true
 			}

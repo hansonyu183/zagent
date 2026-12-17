@@ -1,0 +1,469 @@
+openapi: 3.0.3
+info: {title: ZAgent Governance, version: 0.1.0}
+security: [{session: []}]
+paths:
+  /governance/create:
+    post:
+      summary: 手建用户或独立 Agent，默认不启用
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Agent'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Agent'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/associate:
+    post:
+      summary: 关联尚未启用且未分配主账套的 Agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Association'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Association'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/agents:
+    post:
+      summary: 列出平台用户与独立 Agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Empty'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Agent'}}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/sync:
+    post:
+      summary: 从当前已获管理权的 OIT 会话同步全部操作员
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Empty'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Sync'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/department:
+    post:
+      summary: 设置归属部门
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Department'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Department'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/activate:
+    post:
+      summary: 选择启用或暂停
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Activation'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Activation'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/template:
+    post:
+      summary: 完整替换可复用模板
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Template'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Template'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/assign:
+    post:
+      summary: 将模板应用到企业、部门或 Agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Assignment'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Assignment'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/effective:
+    post:
+      summary: 查询逐级合并后的规则
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Target'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Rules'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/check:
+    post:
+      summary: 校验一次平台权限，拒绝返回 403
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Check'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Decision'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/key:
+    post:
+      summary: 新建密钥或在原供应商账号下轮换
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Key'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Version'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/revoke:
+    post:
+      summary: 撤销密钥
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KeyID'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Version'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/model:
+    post:
+      summary: 指定唯一模型及可选切换条件
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Model'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Model'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/models:
+    post:
+      summary: 列出密钥元数据与当前模型
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Empty'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Inventory'}}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/limits:
+    post:
+      summary: 完整替换该范围额度
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Limits'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Limits'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/usage:
+    post:
+      summary: 按上海时间查询本日、本月用量和在途预留
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Scope'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Usage'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/alerts:
+    post:
+      summary: 查看各范围最近的额度告警
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Empty'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Alert'}}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    session: {type: http, scheme: bearer}
+  responses:
+    Error:
+      description: Invalid input (400), invalid session (401), denied (403), missing record (404), conflict (409) or dependency unavailable (503). Operation ID only if recorded.
+      headers:
+        X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+  schemas:
+    Rules:
+      type: object
+      additionalProperties: {type: string}
+    Empty:
+      type: object
+      additionalProperties: false
+    Agent:
+      type: object
+      additionalProperties: false
+      required: [id, kind]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [user, dedicated]}
+        department: {type: string}
+        owner: {type: string}
+        ledger: {type: string}
+        operator: {type: string}
+        enabled: {type: boolean}
+    Association:
+      type: object
+      additionalProperties: false
+      required: [agent, ledger, operator]
+      properties:
+        agent: {type: string}
+        ledger: {type: string}
+        operator: {type: string}
+    Department:
+      type: object
+      additionalProperties: false
+      required: [agent, department]
+      properties:
+        agent: {type: string}
+        department: {type: string}
+    Activation:
+      type: object
+      additionalProperties: false
+      required: [agent, enabled]
+      properties:
+        agent: {type: string}
+        enabled: {type: boolean}
+    Sync:
+      type: object
+      additionalProperties: false
+      required: [created]
+      properties:
+        created: {type: integer, format: int64, minimum: 0}
+    Template:
+      type: object
+      additionalProperties: false
+      required: [name, rules]
+      properties:
+        name: {type: string}
+        rules: {$ref: '#/components/schemas/Rules'}
+    Assignment:
+      type: object
+      additionalProperties: false
+      required: [scope, template]
+      properties:
+        scope: {type: string}
+        template: {type: string}
+    Target:
+      type: object
+      additionalProperties: false
+      required: [agent]
+      properties:
+        agent: {type: string}
+    Check:
+      type: object
+      additionalProperties: false
+      required: [agent, resource]
+      properties:
+        agent: {type: string}
+        resource: {type: string}
+        ip: {type: string}
+        peer: {type: boolean}
+    Decision:
+      type: object
+      additionalProperties: false
+      required: [decision]
+      properties:
+        decision: {type: string, enum: [allow, confirm]}
+    Key:
+      type: object
+      additionalProperties: false
+      required: [id, provider, account, secret]
+      properties:
+        id: {type: string}
+        provider: {type: string}
+        account: {type: string}
+        secret: {type: string, writeOnly: true, format: password}
+    KeyID:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: {type: string}
+    Version:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {type: integer, format: int64, minimum: 0}
+    Model:
+      type: object
+      additionalProperties: false
+      required: [agent, key, model, rate]
+      properties:
+        agent: {type: string}
+        key: {type: string}
+        model: {type: string}
+        rate: {type: integer, format: int64, minimum: 1, maximum: 1000000000}
+        alternative: {type: string}
+        lowerRate: {type: integer, format: int64, minimum: 0}
+        switchAt: {type: integer, format: int64, minimum: 0}
+    Inventory:
+      type: object
+      additionalProperties: false
+      required: [id, provider, account, version, revoked, agent, model]
+      properties:
+        id: {type: string}
+        provider: {type: string}
+        account: {type: string}
+        version: {type: integer, format: int64, minimum: 0}
+        revoked: {type: boolean}
+        agent: {type: string, nullable: true}
+        model: {type: string, nullable: true}
+    Scope:
+      type: object
+      additionalProperties: false
+      required: [scope]
+      properties:
+        scope: {type: string}
+    Metrics:
+      type: object
+      additionalProperties: false
+      properties:
+        cost: {type: integer, format: int64, minimum: 0}
+        tokens: {type: integer, format: int64, minimum: 0}
+        requests: {type: integer, format: int64, minimum: 0}
+    Limits:
+      type: object
+      additionalProperties: false
+      required: [scope]
+      properties:
+        scope: {type: string}
+        day: {$ref: '#/components/schemas/Metrics'}
+        month: {$ref: '#/components/schemas/Metrics'}
+        concurrent: {type: integer, format: int64, minimum: 0}
+        warn: {type: integer, format: int64, minimum: 0, maximum: 100}
+    Usage:
+      type: object
+      additionalProperties: false
+      required: [day, month, concurrent, limits, alert]
+      properties:
+        day: {$ref: '#/components/schemas/Metrics'}
+        month: {$ref: '#/components/schemas/Metrics'}
+        concurrent: {type: integer, format: int64, minimum: 0}
+        limits: {$ref: '#/components/schemas/Limits'}
+        alert: {type: string}
+    Alert:
+      type: object
+      additionalProperties: false
+      required: [id, reason, updated]
+      properties:
+        id: {type: string}
+        reason: {type: string}
+        updated: {type: string, format: date-time}

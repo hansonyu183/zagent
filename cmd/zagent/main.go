@@ -26,8 +26,9 @@ func main() {
 	if management.Register(mux, db, password) != nil {
 		log.Fatal("management database unavailable")
 	}
-	mux.HandleFunc("GET /openapi.yaml", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "contracts/openapi.yaml") })
-	mux.HandleFunc("GET /sandbox.yaml", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "contracts/sandbox.yaml") })
+	for _, name := range []string{"openapi.yaml", "sandbox.yaml", "governance.yaml"} {
+		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "contracts/"+name) })
+	}
 	mux.Handle("GET /assets/", http.FileServer(http.Dir("web/dist")))
 	for _, path := range []string{"GET /{$}", "GET /app/"} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "web/dist/index.html") })
