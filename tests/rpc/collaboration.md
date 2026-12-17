@@ -74,3 +74,11 @@ tests/rpc/collaboration.sh --signed
 - 合成组织和 east 账套，worker 本人在线读取 AB-1。每个任务实际领取并提交 UUID。宿主对照来源校验模型返回金额，只交付指定字段。DeliverReport 回调只赋值，事务成功后接收方才经 Directory.RunTask 进入原生框架。每轮使用新会话。
 - 逐级派发时，worker 的 Freehand 输入含单号、11.25 和私有测试标记。lead 的 Pi 仅收单号和金额，单笔汇总后 manager 的 Codex 仅收金额。manager 跨级直派 worker 时，金额直接回到 Codex，lead 无新增调用。旁支 peer 的 Pi 全程零调用。
 - 在两阶段分别读取四个断网容器的回环请求记录，检查阶段、金额与已知明细标记，不保存完整输入或凭证。独立平台 SQL 核四条任务与原批次、派发方和父子关系。限定范围为上述六次真实框架输入和合成字段，回环推理不证明真实模型表现。未验真实员工、外部渠道、持久投递或重启去重。上级直查和撤回等权限对照沿用 D 的证据。
+
+## #57 选择性转交后的原生中断（独立准备）
+
+按上节业务 5 的四个角色使用全新空卷、同版镜像和隔离引擎。运行 [tests/rpc/transfer.sh](transfer.sh)。基于 4dee9d6，仅临时组合 D #125 9108f9c、A #133 662bcdf 的调度代码和只读 oit-go 7c31386。使用 D 的 report.sh resume 生成器、真实管理登录和接收确认，构建标签为 collaboration,transfer。合成人员关系、空业务等待点和 TLS 回环模拟推理，不转交凭证、历史或业务数据。
+
+- manager 派给 lead。原任务在第 1 轮干净等待，选择性转交 peer。ResumeTransfer 后由 peer 实际领取第 2 轮，保留原批次和 UUID。受信测试宿主按各自领取提交检查点后调用 #123 TaskRuns。原端 lead 另一个 Pi 任务和 worker 的 Freehand 任务同时处于推理中。
+- 接收方 Pi 已启动长命令后，原派发方调用 WithdrawAndNotify。回调复核已提交撤回，按任务 UUID、批次、实际执行方和轮次命中一次。原生取消回执与退出码 130 匹配，进程回到启动前清单。已写标记仍在，迟到标记未生成。独立 SQL 核对 lead → peer 的交接 ID、第 2 轮 cancelled、提交保留且无完成证据。迟到 done 被拒，汇报回调未放行。其余两轮分别完成，manager 无框架调用。
+- 只验同进程通知和中断。该组合的 DeliverReport 拒绝有转交记录的任务，无法把拒绝归因于撤回，也未验证转交后正常汇报。正式 Directory.CheckAttempt 仍按原批次 agent 匹配，后续需支持对照 executor 和 execution_transfer 复核新归属与现权。未接跨进程通知、持久重送、生产身份或业务副作用恢复。

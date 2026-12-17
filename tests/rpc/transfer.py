@@ -31,18 +31,18 @@ def verify(stack):
         phase("stopped")
         assert processes(peer) == before
         docker("exec", peer, "sh", "-ec", "test -s running && test ! -e late")
-        assert sql(driver, """SELECT t.agent,t.owner,b.executor,b.attempt,b.state FROM collaboration_tasks t
+        stopped = sql(driver, """SELECT t.agent,t.owner,b.executor,b.attempt,b.state FROM collaboration_tasks t
             JOIN scheduler_batches b ON b.id=t.batch_id AND b.collaboration_id=t.id
             WHERE t.occurrence='handoff' AND t.transfer_id=b.execution_transfer AND t.accepted_at IS NOT NULL
-            AND t.withdrawn_at IS NOT NULL AND b.operation_ref=t.id::text AND b.expires IS NULL AND b.evidence=''"""
-                   ) == ["lead|peer|peer|2|cancelled"]
+            AND t.withdrawn_at IS NOT NULL AND b.operation_ref=t.id::text AND b.expires IS NULL AND b.evidence=''""")
+        assert stopped == ["lead|peer|peer|2|cancelled"]
         for agent in ("lead", "worker"):
             docker("exec", targets[agent], "touch", "release")
         output, _ = proc.communicate("continue\n")
         assert proc.returncode == 0, output
-    assert sql(driver, """SELECT agent,occurrence FROM scheduler_batches WHERE state='done'
-        AND evidence='received' AND operation_ref=collaboration_id::text ORDER BY agent"""
-               ) == ["lead|source", "worker|other"]
+    completed = sql(driver, """SELECT agent,occurrence FROM scheduler_batches WHERE state='done'
+        AND evidence='received' AND operation_ref=collaboration_id::text ORDER BY agent""")
+    assert completed == ["lead|source", "worker|other"]
     assert {a: calls_log(cid) for a, cid in targets.items()} == {
         "lead": "source-late work ping", "worker": "other-late work ping",
         "peer": "handoff work interrupt", "manager": ""}
