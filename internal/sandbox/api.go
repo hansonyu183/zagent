@@ -70,10 +70,11 @@ func (m *manager) routes(isAdmin func(*http.Request) bool) http.Handler {
 	mux.HandleFunc("GET "+base+"/logs", m.operation("logs"))
 	mux.HandleFunc("POST "+base+"/clone/{target}", m.operation("clone"))
 	if m.db != nil {
+		mux.HandleFunc("POST "+base+"/wake", m.operation("wake"))
 		mux.HandleFunc("GET "+base+"/policy", m.operation("policy"))
 		mux.HandleFunc("PUT "+base+"/policy", m.operation("policy"))
 	}
-	for _, action := range []string{"start", "stop", "restart", "rebuild", "wake"} {
+	for _, action := range []string{"start", "stop", "restart", "rebuild"} {
 		mux.HandleFunc("POST "+base+"/"+action, m.operation(action))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -123,11 +124,7 @@ func (m *manager) operation(action string) http.HandlerFunc {
 				return
 			}
 			if action == "create" {
-				code := m.create(ctx, id, limits)
-				if code == 200 {
-					code = 201
-				}
-				w.WriteHeader(code)
+				m.createResponse(w, ctx, id, limits)
 				return
 			}
 			if limits.DiskMiB != 0 {
@@ -152,11 +149,7 @@ func (m *manager) operation(action string) http.HandlerFunc {
 				w.WriteHeader(400)
 				return
 			}
-			code = m.create(ctx, target, c.HostConfig)
-			if code == 200 {
-				code = 201
-			}
-			w.WriteHeader(code)
+			m.createResponse(w, ctx, target, c.HostConfig)
 			return
 		case "logs":
 			m.logs(w, ctx, c)
@@ -167,6 +160,14 @@ func (m *manager) operation(action string) http.HandlerFunc {
 		}
 		w.WriteHeader(m.change(ctx, id, c, action, limits))
 	}
+}
+
+func (m *manager) createResponse(w http.ResponseWriter, ctx context.Context, id string, limits resources) {
+	code := m.create(ctx, id, limits)
+	if code == 200 {
+		code = 201
+	}
+	w.WriteHeader(code)
 }
 
 func (m *manager) change(ctx context.Context, id string, c container, action string, limits resources) int {

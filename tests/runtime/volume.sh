@@ -12,5 +12,9 @@ disk=$base/$id/data
 truncate -s "${size}M" "$disk"
 mkfs.ext4 -q -m 0 "$disk"
 loop=$(losetup --find --show "$disk")
-docker volume create --driver local --opt type=ext4 --opt device="$loop" --opt o=nodev,nosuid \
+uuid=$(blkid -s UUID -o value "$loop")
+udevadm settle
+device=/dev/disk/by-uuid/$uuid
+test "$device" -ef "$loop"
+docker volume create --driver local --opt type=ext4 --opt device="$device" --opt o=nodev,nosuid \
  --label "com.zagent.agent=$id" --label "com.zagent.diskMiB=$size" "za-data-$id"
