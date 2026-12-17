@@ -15,10 +15,8 @@ db=(env -i PATH="$PATH" PGHOST="$tmp" PGDATABASE=postgres psql -XqAt -v ON_ERROR
 "${db[@]}" >"$tmp/actual" <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL search_path=isolated;
-SELECT v.voucher_no,i.item_id,v.state,h.eba_id,h.edt_id,i.res_id,i.inp_unit_type_id,
- i.std_num - COALESCE((SELECT sum(used.std_num) FROM ebs_vr_item used
-   WHERE used.ref_voucher_id=v.voucher_id AND used.ref_item_id=i.item_id),0),
- i.inp_amount,i.tax_amount,i.total_amount
+SELECT v.voucher_id,v.voucher_no,i.item_id,v.state,h.eba_id,h.edt_id,i.res_id,i.inp_unit_type_id,
+ i.std_num,i.inp_amount,i.tax_amount,i.total_amount
 FROM ebs_v v JOIN ebs_vr h USING(voucher_id) JOIN ebs_vr_item i USING(voucher_id)
 JOIN sup s ON s.sup_id=h.eba_id JOIN edt w USING(edt_id) JOIN res p USING(res_id)
 JOIN ebs_vr_ref_set r ON r.ref_voucher_type=v.voucher_type
@@ -37,9 +35,9 @@ WHERE c.tax_rate='13' AND c.is_tax_price='Y' AND c.item_res_edt_oper_flag='+'
  AND NOT EXISTS (SELECT FROM ebs_vr_ref_finish WHERE ref_voucher_id=v.voucher_id AND voucher_type=r.mix_id);
 SELECT edt_id,res_id,num,ass_num FROM edt_res
  WHERE (sub_attr_val_1,sub_attr_val_2,sub_attr_val_3,batch_no,edt_site_id)=('-','-','-','-','-');
-SELECT s.sup_id,s.should_out,s.pre_out,sum(b.amount-b.finish_amount)
- FROM sup s JOIN ebm_bill b ON b.eba_id=s.sup_id WHERE b.bill_type='C'
- GROUP BY s.sup_id;
+SELECT s.sup_id,s.should_out,s.pre_out,b.bill_type,b.voucher_id IS NULL,
+ b.amount,b.finish_amount,b.amount-b.finish_amount
+ FROM sup s JOIN ebm_bill b ON b.eba_id=s.sup_id;
 SELECT (SELECT count(*) FROM ebs_vr_item WHERE ref_voucher_id=91),
  (SELECT count(*) FROM ebs_v WHERE voucher_type='AB'),
  (SELECT count(*) FROM edt_io),(SELECT count(*) FROM edt_io_vir),(SELECT count(*) FROM sup_io),
@@ -47,9 +45,9 @@ SELECT (SELECT count(*) FROM ebs_vr_item WHERE ref_voucher_id=91),
 COMMIT;
 SQL
 diff -u - "$tmp/actual" <<'EXPECTED'
-AA-91|1|B|S1|W|P1|U|10.0000|1000.00|130.00|1130.00
+91|AA-91|1|B|S1|W|P1|U|10.0000|1000.00|130.00|1130.00
 W|P1|12.5000|0
-S1|40.00|0.00|40.00
+S1|40.00|0.00|C|t|50.00|10.00|40.00
 0|0|0|0|0|0|0|0
 EXPECTED
 cat "$tmp/actual"
