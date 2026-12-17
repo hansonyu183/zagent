@@ -40,14 +40,14 @@ tests/oit/identity.sh
 
 ### #53 真实 OIT 重启与排队撤权
 
-沿用上面的独立 PostgreSQL 和干净 OIT_SRC，预留本机回环端口 39553。分别执行以下命令，每次新建合成库。
+使用独立 PostgreSQL，设置 PGHOST=127.0.0.1 和专用 PGPORT，预留回环端口 39553。入口在临时目录组合已提交的 HEAD、#122 3c0ff5d 和任务适配器，从 OIT_SRC 临时检出 oit-go 7c31386。分别执行以下命令，每次新建合成库。
 
 ```sh
 tests/oit/identity.sh restart
 ZA53_REVOKE=west tests/oit/identity.sh restart
 ```
 
-[TestQueuedRestart](../internal/oit/restart_test.go) 通过 #47 Queue 创建两个单次批次，使用 #39 的真实登录、签发与密钥托管，保持同一 #43 工具进程。两账套先核实目录可用。撤权组在首次领取前，仅通过上游撤销 west，保留本地 active。两组均只停止 oit-go。首次调用断连后由调度器按 network 重新排队。故障控制端通过 SQL 观察两批均回队才启动 oit-go，不重新发计划或通知执行器。
+[TestQueuedRestart](../internal/oit/restart_test.go) 通过 [Queue.PlanTask](scheduler.md) 为本人固定两个账套各自的操作员、AB 单号和只读资源。RegisterTime 在生成原批次的事务中调用 RegisterTask。先独立读取登记的任务 UUID、批次 ID 和发生时间键，再在每轮领取时比对 TimeClaim 与固定目标。查询参数取自核对后的目标，任务正文不指定单号。测试，使用 #39 的真实登录、签发与密钥托管，保持同一 #43 工具进程。两账套先核实目录可用。撤权组在首次领取前，仅通过上游撤销 west，保留本地 active。两组均只停止 oit-go。首次调用断连后由调度器按 network 重新排队。故障控制端通过 SQL 观察两批均回队才启动 oit-go，不重新发计划或通知执行器。
 
 从重启后首次观测 healthz 200 到第二个原批次状态提交，必须在 60 秒内。验收端持续轮询，按原批次和当前领取次数上报。回环观察器逐账套核对换证、本人身份和唯一一次按号读取。旧短令牌在一分钟寿命内须失效。获权结果与独立登录 API 和 SQL 对照。若上游拒绝换证，工具只返回不可用，原批次暂停待核，不能尝试读取。复查上游撤销状态、本地绑定、批次与重复唤醒。
 
@@ -68,9 +68,6 @@ ZA53_REVOKE=west tests/oit/identity.sh restart
 
 ### #53 原批次与框架宿主的接入边界
 
-在 998f1e9 合入 #127 分支后的临时检出 780a56a 上，沿用上述 restart 夹具和 west 签发方撤权条件。仅在首次重领后、直调工具前插入诊断并终止。用原 Agent、批次 ID、轮次查运行中且租约有效的记录，从库中取 collaboration_id 构造 TaskAttempt，缺失时保持空值，交给 [Directory.RunTask](../internal/organization/task.go)。未把诊断加入正常验收路径。
+#131 已补齐原定时任务登记。重启夹具仅做提交前的只读调用，核对运行轮次无提交引用。仅在明确断连时报告 network。已有提交引用时，断连须转 verify，重领 checking 仅供对账，不能走本夹具的读取循环。详见[调度规则](scheduler.md)。
 
-隔离 oit-go 7c31386 重启后，旧短令牌返回 401。两条 time 批次均有一次网络退避，collaboration_id 均为空值，operation_ref 均为空串。east 原批次 1 第 2 次领取后宿主拒绝，距探活成功约 4.94 秒。按原计划和 occurrence 调用 SignalTask 返回冲突，登记回调零次。未进入推理，恢复后工具请求零次。该时间只记录拒绝点。不能据此认定框架已自动续办、按现权读取、撤权停止或只回送一次。
-
-- A 需要让 [调度](scheduler.md) 的 time 批次在可领取前关联稳定任务 UUID，受信宿主能按原批次及轮次取得该关联和固定业务目标。SignalTask 只适用事件，不能用新事件替代原批次。明确只读断连与提交检查点的顺序。已有提交引用时 network 会转 verify，不能直接重投。
-- C 需要从正式任务客户端接续原领取，经受信宿主使用已登记任务与提交检查点运行框架，按原账套和单号调用受信工具。回送前复核原轮次、现权与收件人，按原任务及批次核对唯一回执，未知则对账。沙箱不提供身份或执行键。回环推理只证明框架调用，业务结果另核工具请求、独立 API 和 SQL。
+正式任务客户端仍需在原领取上接通受信框架执行、回送前复核和唯一回执对账。工具请求次数、API 与 SQL 回读只能核实读取结果，不能证明框架已唤醒或只回送一次。
