@@ -17,17 +17,17 @@ type creation struct{ ID string }
 func (m *manager) create(ctx context.Context, id string, limits resources) int {
 	var created creation
 	code := m.createContainer(ctx, id, limits, &created)
-	if code != 200 || limits.DiskMiB == 0 {
+	if code != 200 {
 		return code
 	}
 	return m.publish(ctx, id, created.ID)
 }
 
-// Quota creators reserve the same private name until the workspace can
+// All creators reserve the same private name until the workspace can
 // be exposed. Ordinary creation publishes immediately, while first install
 // retains the reservation through the governance commit.
 func (m *manager) createContainer(ctx context.Context, id string, limits resources, created *creation) int {
-	name := "zagent-" + id
+	name := "za-stage-" + id
 	labels := map[string]string{owner: id}
 	host := struct {
 		resources
@@ -40,7 +40,6 @@ func (m *manager) createContainer(ctx context.Context, id string, limits resourc
 	}{resources: limits, NetworkMode: "none", CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"}, Init: true, PidsLimit: 256}
 	image := m.image
 	if limits.DiskMiB != 0 {
-		name = "za-stage-" + id
 		volume := "za-data-" + id
 		var v struct {
 			Driver          string

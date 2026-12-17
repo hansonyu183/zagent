@@ -41,7 +41,8 @@ def run(stack):
     assert proc.poll() is None
     assert docker("inspect", "-f", "{{.State.Running}}", "za-stage-bot") == "true"
     http("/sandboxes/bot", token=token, port=port, want=404)
-    http("/sandboxes/bot", {"cpus": 1, "memoryMiB": 512, "diskMiB": 256}, token, 409, port)
+    for disk in ({}, {"diskMiB": 256}):
+        http("/sandboxes/bot", {"cpus": 1, "memoryMiB": 512, **disk}, token, 409, port)
     assert not sql(env, "SELECT 1 FROM gov_loads")
     lock.communicate("COMMIT;", timeout=5)
     out, _ = proc.communicate(timeout=30)
