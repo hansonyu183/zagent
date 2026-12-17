@@ -80,6 +80,10 @@ def setup(stack, size, script, instance=None):
     root, env = instance or environment(stack)
     binary = root / "zagent-scheduler"
     command("go", "build", "-o", binary, "./cmd/zagent-scheduler")
+    return attach(stack, size, script, binary, env)
+
+
+def attach(stack, size, script, binary, env):
     # Keep management secrets out of scheduler, Docker and SQL subprocesses.
     os.environ.clear()
     os.environ.update({k: env[k] for k in ("PATH", "ZAGENT_SOCKET", "PGHOST", "PGUSER", "PGDATABASE")})
@@ -116,6 +120,11 @@ def replay(stack):
                             cpu_ns=sum(r["cpuUsageNS"] for r in stats),
                             memory_bytes=sum(r["memoryBytes"] for r in stats)))
 
+    exercise(boxes, control, sample)
+    print(json.dumps(report(boxes, samples)))
+
+
+def exercise(boxes, control, sample):
     def schedule(plans):
         # Give the control requests a common release time before any task is due.
         at = json.loads(sql("SELECT to_json(clock_timestamp()+interval '2 seconds')"))
@@ -168,10 +177,9 @@ def replay(stack):
     count(10, "state='running' AND progress='full'")
     release("release")
     count(43, "state='done'")
-    report(boxes, samples)
 
 
-def report(boxes, samples):
+def report(boxes, samples, periodic=False):
     origin = samples[0]["mid_ns"]
     rows = json.loads(sql(f"""
     SELECT json_agg(r ORDER BY claim_seq) FROM (
@@ -187,7 +195,7 @@ def report(boxes, samples):
       FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan) JOIN trace USING(id) GROUP BY b.id,p.priority
     ) r
     """))
-    assert len(rows) == 43
+    assert len(rows) == (46 if periodic else 43)
     for r in rows:
         assert r["phases"] == ["queued", "running", "done"] and r["attempt"] == 1, r
         assert r["evidence"] == f"ledger-{r['id']}", r
@@ -196,17 +204,21 @@ def report(boxes, samples):
         jobs = [r for r in rows if r["agent"] == agent]
         expected = ["rated"] + (["single", "second", "third"] if i == 0 else []) + ["busy"]
         expected += ["first", "next"] if i % 3 == 2 else ["next", "first"]
+        if periodic and i == 0:
+            expected += ["period"] * 3
         assert [r["plan"] for r in jobs] == expected, jobs
         ledger = docker("exec", box, "cat", "ledger").splitlines()
         assert ledger == [str(r["id"]) for r in sorted(jobs, key=lambda r: r["done_seq"])], jobs
 
-    def p95(plans, field):
-        values = sorted(r[field] for r in rows if r["plan"] in plans)
-        return values[math.ceil(.95 * len(values)) - 1]
-
     align(samples, rows, origin)
-    print(json.dumps(dict(scheduler_only=True, resources=samples, rated_total_p95_ms=p95(["rated"], "total_ms"),
-                          excess_queue_p95_ms=p95(["first", "next"], "queue_ms"), batches=rows)))
+    return dict(scheduler_only=True, resources=samples, batches=rows,
+                rated_total_p95_ms=p95(r["total_ms"] for r in rows if r["plan"] == "rated"),
+                excess_queue_p95_ms=p95(r["queue_ms"] for r in rows if r["plan"] in ("first", "next")))
+
+
+def p95(values):
+    ordered = sorted(values)
+    return ordered[math.ceil(.95 * len(ordered)) - 1]
 
 
 def align(samples, rows, origin):
