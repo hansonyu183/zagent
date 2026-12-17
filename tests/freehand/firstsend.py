@@ -11,19 +11,15 @@ from tests.runtime.host import cold_hot
 from tests.runtime.wake import install_personal
 
 
-def verify(stack):
+def source():
     src = Path(os.getenv("OIT_SRC", "../oit-go")).resolve()
-    rev = "bbf57716a5b14a6e18f55b8410ec68643c238f9c"
+    rev = "0c4a8fd16b4e9d2bca6f531a409200853393613a"
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src, text=True).strip() == rev
     assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=src)
-    host, _, cid, _ = install_personal(stack)
-    root = Path(host["PGHOST"])
-    probe = root / "signed"
-    subprocess.run(
-        ["go", "test", "-race", "-c", "-o", probe, "./adapters/freehand/firstsend"],
-        check=True,
-    )
-    subprocess.run(["createdb", "inbox"], env=host, check=True)
+    return src
+
+
+def signer(root, src, host):
     files = {
         "ZA40_KEY": str(root / "message.pub"),
         "ZA40_PREPARED": str(root / "messages.json"),
@@ -52,17 +48,33 @@ def verify(stack):
         [
             "go",
             "test",
-            "-count=1",
+            "-c",
+            "-o",
+            root / "sign",
             "-mod=readonly",
             f"-overlay={overlay}",
-            "-run",
-            "^TestPrepareSigned$",
             "./cmd/oit/httpapi",
         ],
         cwd=src,
         env=channel,
         check=True,
     )
+
+    return files, channel
+
+
+def verify(stack):
+    src = source()
+    host, _, cid, _ = install_personal(stack)
+    root = Path(host["PGHOST"])
+    probe = root / "signed"
+    subprocess.run(
+        ["go", "test", "-race", "-c", "-o", probe, "./adapters/freehand/firstsend"],
+        check=True,
+    )
+    subprocess.run(["createdb", "inbox"], env=host, check=True)
+    files, channel = signer(root, src, host)
+    subprocess.run([root / "sign", "-test.run=^TestPrepareSigned$"], env=channel, check=True)
 
     def deliver(phase):
         tests = "^Test(FirstSend|MessageVector)$" if phase == "cold" else "^TestFirstSend$"
@@ -88,7 +100,7 @@ def verify(stack):
     )
     assert len(upstream) == 2 and upstream == received
     assert sql(inbox, "SELECT count(*), count(DISTINCT native_session) FROM freehand_messages") == ["2|1"]
-    print("oit-go", rev, "cold + hot, two matching deliveries, one native session")
+    print("oit-go", src, "cold + hot, two matching deliveries, one native session")
 
 
 if __name__ == "__main__":
