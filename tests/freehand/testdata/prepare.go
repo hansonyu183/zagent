@@ -58,4 +58,9 @@ func TestPrepareSigned(t *testing.T) {
 	})
 	check(err)
 	check(os.WriteFile(os.Getenv("ZA40_PREPARED"), data, 0600))
+	if path := os.Getenv("ZA40_FRESH"); path != "" {
+		data, err := json.Marshal(prepare("three", "chat", "fresh-marker", ""))
+		check(err)
+		check(os.WriteFile(path, data, 0600))
+	}
 }
