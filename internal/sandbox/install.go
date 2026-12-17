@@ -165,21 +165,31 @@ func (f FreehandInstaller) Install(ctx context.Context, tx pgx.Tx, p Publication
 // InstalledCommand pins the runtime to the installation under the same
 // schedule lock as rebuild, recovery and wake. Start only after commit.
 func (f FreehandInstaller) InstalledCommand(ctx context.Context, tx pgx.Tx, agent string, version int64, digest string) (*exec.Cmd, error) {
+	c, err := f.installed(ctx, tx, agent, version, digest, true)
+	if err != nil {
+		return nil, err
+	}
+	return f.docker(ctx, "exec", "-i", c.ID, "python", "-I", "/opt/freehand-runtime.py"), nil
+}
+
+func (f FreehandInstaller) installed(ctx context.Context, tx pgx.Tx, agent string, version int64, digest string, wake bool) (container, error) {
 	if _, code := lockSchedule(ctx, tx, agent, true); code != 200 {
-		return nil, errors.New("sandbox held or unavailable")
+		return container{}, errors.New("sandbox held or unavailable")
 	}
 	m := newManager(f.Socket, f.Image)
 	defer m.client.CloseIdleConnections()
 	c, code := m.inspect(ctx, agent)
 	if code != 200 || c.Image != f.Image {
-		return nil, errors.New("unexpected installation target")
+		return container{}, errors.New("unexpected installation target")
 	}
 	tag, err := tx.Exec(ctx, "SELECT 1 FROM sandbox_installations WHERE agent=$1 AND container_id=$2 AND version=$3 AND digest=$4", agent, c.ID, version, digest)
 	if err != nil || tag.RowsAffected() != 1 {
-		return nil, errors.New("installation unavailable")
+		return container{}, errors.New("installation unavailable")
 	}
-	if code, err := m.changeScheduled(ctx, tx, agent, c, "wake"); err != nil || code != 204 {
-		return nil, errors.New("wake failed")
+	if wake {
+		if code, err := m.changeScheduled(ctx, tx, agent, c, "wake"); err != nil || code != 204 {
+			return container{}, errors.New("wake failed")
+		}
 	}
-	return f.docker(ctx, "exec", "-i", c.ID, "python", "-I", "/opt/freehand-runtime.py"), nil
+	return c, nil
 }
