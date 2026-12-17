@@ -23,9 +23,25 @@
 - stdout 为当前用户的私有 JSON 行，含 session、model_call、tool_start、tool_end、text 增量及 completed 最终回复。stderr 为操作日志，正常完成含模型及会话累计用量。按会话取差额，未知美元费用返回 null。不要把正文或原生轨迹送入管理日志。当前轮取消时由可信调用端向该轮适配进程发送 SIGINT，等 cancelled 和退出码 130。失败为 failed 和退出码 1，核实在途副作用后再决定是否续办。
 - 升级先停止旧容器，保留私卷和配置备份，以固定新版镜像挂原卷并重新提供快照。用 session 续接并核对结果，不能同时运行两个版本。验证失败暂停并恢复升级前卷及镜像。此处只演练同一 Agent 保卷换镜像，未改变 A1 的容器或网络契约。
 
+## 接入受控出口和授权工具
+
+按 [#42](runtime.md) 在 Linux 镜像提供 /usr/local/bin/zagent-bridge，启动宿主 zagent-runtime -egress。每个 Agent 保持独立网络命名空间、none 网络和私卷。正式网关使用 HTTPS，治理模板只允许目标主机与端口，确保沙箱信任其证书。适配器为原生进程设置 HTTPS_PROXY=http://127.0.0.1:3128，关闭自动请求重试、流重试和无限等待重连。代理只支持 CONNECT，普通 HTTP 配置仅用于独立实验网络。授权按建连时判断，存量连接不会被切断，模型仍须逐请求准入。
+
+宿主按 [#38](tools.md) 部署并授权工具，在已核验的容器上用相同的数据库、目录与引擎配置运行下列命令，每个沙箱一个进程，容器重启后重新连接。
+
+```sh
+toolhost -sandbox "$AGENT" python -I /opt/tool.py serve
+```
+
+[工具客户端](../adapters/freehand/tool.py)通过 Linux 抽象 Unix 套接字连接该沙箱的标准流。Freehand、脚本和扩展都能调用，同一沙箱内没有额外身份隔离。调用者读取单行 JSON，检查 code 和退出码。断连或结果未知须先核实，沙箱内回显不能替代工具服务审计和独立验签。
+
+```sh
+printf '%s\n' '{"Action":"call","Tool":"receipt","Input":"sample"}' | python -I /opt/tool.py
+```
+
 ## #29 自动化验收
 
-在仓库根目录用独立 Linux Docker 引擎。测试为单个 Agent 创建一次性 internal 网络，只连接测试模型或专用网关，未发布端口。A1 默认 none 不能访问该网关，接入受控网络待 #42。测试未改 A1 网络。2026-12-17 实测 macOS arm64、Colima Linux arm64、Docker 29.5.2、Python 3.12、Go 1.26.6、PostgreSQL 18.4。
+在仓库根目录用独立 Linux Docker 引擎。测试为单个 Agent 创建一次性 internal 网络，只连接测试模型或专用网关，未发布端口。此组历史用例单独验证协议。下节联验使用 #42 的 none 网络和受控出口。2026-12-17 实测 macOS arm64、Colima Linux arm64、Docker 29.5.2、Python 3.12、Go 1.26.6、PostgreSQL 18.4。
 
 ```sh
 docker build --build-arg FREEHAND_VERSION=0.1.4 -t za40:prior adapters/freehand
@@ -43,4 +59,20 @@ python3 -B tests/freehand/acceptance.py --local "$GGUF"
 
 **外部供应商未通过**。可选 `python3 -B tests/freehand/acceptance.py --live`，QWEN_KEY_FILE 指向受控宿主的 Token Plan 密钥文件。仅独立测试网关接入外网，最多转发一次合成请求给 qwen3.6-flash。实测返回 HTTP 403 AccessDenied.Unpurchased，未取得云端用量与账单。清理本次专用标签用 `docker image rm za40:prior za40:current`。
 
-**仍开放**。未确认该版本有独立原生插件和子代理入口，嵌套 CLI 不计为通过。两类身份的正式渠道联验、A2 授权工具与外部网关的逐请求审计和密钥隔离仍待联验。无 OIT 业务，未计入真实账套、API 或数据库业务验收。
+### 两类 Agent 联验（#38、#41、#42）
+
+在专用空 Docker 引擎上执行[联验程序](../tests/freehand/linked.py)。非 root 宿主准备 Go、OpenSSL 3、PostgreSQL 工具、Python 3.12+ 和只读的 ../oit-go（可指定 OIT_SRC）。保留本机 18737 端口。TEST_LAN_IP 取宿主私网 IPv4，两个临时 TLS 测试端点使用随机端口，只接受来自该地址的连接。使用一次性证书、密钥和合成账套，勿在共享主机运行。
+
+```sh
+export DOCKER_HOST="unix://$ZAGENT_SOCKET"
+docker build -t za40:linked adapters/freehand
+python3 -B -m tests.freehand.linked
+docker image rm za40:linked
+```
+
+**真实控制链**。2026-12-17，macOS arm64、Docker 29.5.2 Linux arm64、Freehand 0.1.5，oit-go d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20。复用 #41 的隔离登录和绑定验证，独立 Agent 拒绝负责人会话，数据库回读两条 active 绑定。两类 Agent 各自通过管理 API 创建、唤醒，启动前复制桥程序。后续数字按单个 Agent 统计。
+
+- 首轮通过 /skill-test 选取 Skill，网关核对工具读取的 SKILL.md 正文后指示执行其配套脚本。原生会话首轮调用 receipt，宿主验签成功。撤销工具授权后主命令、pre_bash Hook、Skill 配套脚本、普通脚本、stdio MCP 和启动嵌套 CLI 的父脚本共六次 403，工具历史回读一次成功和六次拒绝。扩展尝试改模型、冒用身份均被拒，子进程环境未见合成模型密钥。嵌套 CLI 本身仅实测指定其他模型失败，退出后由父脚本发起工具请求。
+- 逐请求核对 zagent-quota 的唯一模型和私有 FD 3。变更治理模型后旧快照请求被拒，调低请求上限后返回 quota exhausted，撤销密钥后返回 denied，两次均未交付密钥。沙箱直连与跨 Agent 网关 CONNECT 均失败。回读本 Agent 目标地址摘要对应 32 次建连成功（含应用层拒绝），改 offline 后新增一次 403，网关未收到请求。
+- **模拟推理**。每个测试网关固定服务一个 Agent，通过端口白名单隔离。两轮合计 5 个脚本回答、55 输入和 15 输出。此时治理回读 18 次预留，含 13 次选错模型且结算零 Token，合计 70 Token、测试费率下 140 微元，美元费用未知。无真实供应商推理或账单。
+- **仍开放**。生产网关身份认证和供应商对账、原生插件与真正子代理、管理员统一框架配置及 #46 渠道尚未联验。嵌套 CLI 只证明同一沙箱的进程路径。此次 OIT 只验会话绑定，不涉及业务读写或长期授权。

@@ -31,6 +31,9 @@ def configure():
         raise ValueError
     settings = {
         **native,
+        "request_max_retries": 0,
+        "stream_max_retries": 0,
+        "unbounded_connection_retries": False,
         "provider": "openai-chat",
         "model": config["model"],
         "api_base": config["gateway"],
@@ -60,6 +63,7 @@ def run():
             raise ValueError
         args.extend(["--resume", sid])
     env = {"HOME": str(ROOT), "PATH": "/usr/local/bin:/usr/bin:/bin", "GATEWAY_PLACEHOLDER": "unused"}
+    env["HTTPS_PROXY"] = "http://127.0.0.1:3128"
     with subprocess.Popen(
         args,
         cwd=ROOT,
