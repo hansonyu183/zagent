@@ -24,6 +24,13 @@ class Loopback(HTTPServer):
 class Gateway(Chat, Responses):
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
+        if b"sup.v_ab.by-number" in data or b"nativeAmount" in data:
+            returning = b"nativeAmount" in data
+            if returning:
+                assert all(token in data for token in (b"east", b"AB-1", b"11.25"))
+            with open("/workspace/receipt.calls", "a") as log:
+                print("return" if returning else "work", file=log)
+            return self.stream(None, "received" if returning else "sup.v_ab.by-number")
         if b"collab:" in data:
             # Synthetic trace only. Do not persist the prompt or headers.
             (task, phase, value), = re.findall(rb"collab:([a-z0-9-]+):(work|return):([a-z0-9-]+)", data)
