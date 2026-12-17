@@ -304,9 +304,10 @@ def purchase_reads(entries, operations, schemas):
 
 
 def purchase_actions(entries, operations):
-    # Bind only the read-only verifier. The action routes are never dispatched here.
+    # The six writes stay private to the confirmation host.
     prefix = "service.sup.v_ab."
     root = "/api/v1/sup/v_ab"
+    require(operations[prefix + "posting"][:3] == ("service", "get", root + "/{id}/posting"))
     check = operations[prefix + "aa-check"][3]
     request = check["requestBody"]["content"]["application/json"]["schema"]
     response = check["responses"]["200"]["content"]["application/json"]["schema"]

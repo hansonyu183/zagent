@@ -25,6 +25,9 @@ type sourceLine struct {
 	RemainingStandard  string  `json:"remainingStandard"`
 	RemainingAuxiliary string  `json:"remainingAuxiliary"`
 }
+type numberPreview struct {
+	Number string `json:"number"`
+}
 type receiptDefinition struct {
 	Type      string  `json:"type"`
 	Name      *string `json:"name"`
@@ -61,9 +64,7 @@ func (s *Service) PurchaseRead(ctx context.Context, p BrowserSession, tool strin
 		if len(args) != 1 || !validDay(args["date"]) {
 			return nil, ErrDenied
 		}
-		var preview struct {
-			Number string `json:"number"`
-		}
+		var preview numberPreview
 		if err := read("numbering/"+args["date"], &preview); err != nil {
 			return nil, err
 		}
@@ -130,5 +131,18 @@ func (s *Service) AASource(ctx context.Context, p BrowserSession, q AACheck) (an
 	if err != nil || !ok || row.VoucherID != int64(q.SourceID) {
 		return nil, ErrDenied
 	}
-	return row, nil
+	if q.Action != "create-from-aa" {
+		return row, nil
+	}
+	def, err := s.PurchaseRead(ctx, p, "sup.v_ab.definition", nil)
+	d, ok := def.(receiptDefinition)
+	if err != nil || !ok || !d.Material || !d.Enabled {
+		return nil, ErrDenied
+	}
+	preview, err := s.PurchaseRead(ctx, p, "sup.v_ab.numbering", map[string]string{"date": q.Date})
+	n, ok := preview.(numberPreview)
+	if err != nil || !ok || n.Number != q.Number {
+		return nil, ErrDenied
+	}
+	return []any{row, d, n}, nil
 }

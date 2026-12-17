@@ -47,6 +47,10 @@ func TestCurrentHost(t *testing.T) {
 			io.WriteString(w, `{"ledger":"east","operator":"buyer","csrfVerified":true}`)
 		case "POST /api/v1/sup/v_ab/aa-check":
 			io.WriteString(w, `{"verified":"permission"}`)
+		case "GET /api/v1/sup/v_ab/definition":
+			io.WriteString(w, `{"type":"AB","enabled":true,"material":true}`)
+		case "GET /api/v1/sup/v_ab/numbering/20260101":
+			io.WriteString(w, `{"number":"AB-1"}`)
 		case "GET /api/v1/sup/v_ab/sources/AA-1/1":
 			if changed.Load() {
 				io.WriteString(w, `{"number":"AA-1","itemId":1,"voucherId":1,"remainingInput":"2"}`)

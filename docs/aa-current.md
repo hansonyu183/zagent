@@ -5,7 +5,19 @@
 AA 来源的六种 AB 操作由受信宿主独占标准输入输出，每次一条 JSON。
 
 1. Mode 为 begin，Original 包含 Agent、Ledger、Operator、原在线 Login 和 Check（#266 aa-check 的 permission 请求）。收到 execution 的 result 后由宿主持久保存独立键，再回写该键的 JSON 字符串确认保存。此后登记 Wait，返回状态及确认 ID。操作名只按正式清单生成。工具或模型不能选择身份、原键、目标或批准。
-2. 未知或重启仅用 Mode 为 resume、原 Key 与原 Original 调 Reconcile。不能补建、重投或改用重登后的令牌。现权、会话、原请求、版本、AB 基线及 AA 行任一不符均不能继续。
-3. 会话仅在进程内持有，Mode 为 forget 加 Key 移除，退出或过期后不可用。决定时再次核对，证据不带单号、数量或令牌。确认状态不授权写入。当前未接采购提交，不消费 AA 批准。aa-check 不代表办理。
+2. 登记结果未知或提交前重启仅用 Mode 为 resume、原 Key 与原 Original 调 Reconcile。不能补建、重投或改用重登后的令牌。现权、会话、原请求、版本、AB 基线及 AA 行任一不符均不能继续。
+3. 会话仅在进程内持有，Mode 为 forget 加 Key 移除，退出或过期后不可用。决定时再次核对，证据不带单号、数量或令牌。确认状态不授权写入。aa-check 不代表办理。
+4. 取得本人批准后，宿主发送 `{"Mode":"apply","Key":"原执行键"}`。此命令不接收新参数。只有同一管理连接有效、原动作 Consume 提交成功并确认存下核对材料时，才会提交一次。办理前必须具备 sup.v_ab.by-number、sup.v_ab.posting 的 allow 读取策略。建单须有定义与编号预览读取权，确认时同时固定当前定义和下一编号。既有单每次从原 ID 的 posting 取同 revision 的完整 receipt。上游仅在已明确启用的环境按本人现权办理，不扩展离线授权。
+5. 提交后或丢回执时先用 aa-check result，按号回读再对照 ID 的 posting、状态、来源及 revision。仅回 snapshot-matched 或 unresolved。上游没有请求 UUID，匹配仅说明当前快照符合原操作，不能作为唯一执行或库存、应付、日志独立验收证明。未决禁止重投。仅以 Mode 为 verify 加原 Key 和 Original 再核。oit_aa_results 用托管密钥加密提交前 receipt 和 revision，仅修改的 result 带 before，建单只存密封标记，均绑定原会话、身份、参数和键。消费与提交之间中断也可能保持未决。
 
 定向验证使用全新隔离 PostgreSQL，PGHOST 与 ZA45_CURRENT_TEST 同为私有绝对目录，放入本次构建的 oit-tools，空库名 za45current，OIT_RELEASE_REPO 指向 oit-go ccb71c3。运行 `go test -race -tags oit_wait -count=1 -run '^TestCurrentHost$' ./cmd/oit-tools`。使用回环 OIT 合成响应，不产生员工决定。
+
+## 办理和丢回执联验
+
+在 #157 和 #148 组合树，使用全新私有 PostgreSQL 空库 za45action，PGHOST 与 ZA45_ACTION_TEST 同为独占绝对目录，OIT_RELEASE_REPO 指向 81dfb7e。Go overlay 只为测试复用管理包内合成签名函数。业务端是回环夹具，未接真实员工或业务库。
+
+```sh
+go build -race -tags oit_wait -o "$PGHOST/oit-tools" ./cmd/oit-tools
+printf '{"Replace":{"%s/internal/management/aa_action_test.go":"%s/tests/oit/aa_action_test.go.txt"}}' "$PWD" "$PWD" > "$PGHOST/overlay.json"
+go test -overlay "$PGHOST/overlay.json" -race -count=1 -tags oit_wait -run '^TestPurchaseConsumption$' ./internal/management
+```
