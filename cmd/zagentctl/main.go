@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/hansonyu183/zagent/internal/endpoint"
@@ -28,10 +29,12 @@ func main() {
 		path = "/status"
 	case len(args) == 2 && args[0] == "status":
 		path = "/sandboxes/" + url.PathEscape(args[1])
+	case len(args) == 2 && args[0] == "govern":
+		path = "/governance/" + url.PathEscape(args[1])
 	case len(args) == 2 && args[0] == "audit":
 		path = "/operations/" + url.PathEscape(args[1])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: zagentctl status [agent] | audit ID (password on stdin)")
+		fmt.Fprintln(os.Stderr, "usage: zagentctl status [agent] | audit ID | govern ACTION (password on stdin, then JSON for govern)")
 		os.Exit(2)
 	}
 	res := run(path)
@@ -51,7 +54,8 @@ func run(path string) result {
 		}
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
-		} else {
+		}
+		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		res, err := client.Do(req)
@@ -80,5 +84,11 @@ func run(path string) result {
 	}
 	token = session.Token
 	defer call("DELETE", "/sessions", nil)
+	if strings.HasPrefix(path, "/governance/") {
+		if !in.Scan() {
+			return result{}
+		}
+		return call("POST", path, bytes.NewReader(in.Bytes()))
+	}
 	return call("GET", path, nil)
 }

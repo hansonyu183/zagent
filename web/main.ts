@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { governance } from "./governance";
 import { createApp, reactive } from "vue";
 import { App } from "@zerp/ui";
 import "@zerp/ui/style.css";
@@ -69,9 +70,15 @@ const instances: ListCollection = reactive(
   }),
 );
 let token = "";
-function notify(text: string) {
+const platform = governance(() => token, notify, signOut);
+function notify(text: string, success = false) {
   model.messages = [
-    { id: crypto.randomUUID(), text, level: "error", target: null },
+    {
+      id: crypto.randomUUID(),
+      text,
+      level: success ? "success" : "error",
+      target: null,
+    },
   ];
 }
 function clearResults() {
@@ -85,6 +92,7 @@ async function signOut() {
   model.session = { state: "anonymous", owner: null };
   model.messages = [];
   clearResults();
+  platform.clear();
   agent.value = audit.value = password.value = "";
   if (previous)
     await fetch("/sessions", {
@@ -191,6 +199,7 @@ const model: BusinessModel = reactive(
           label: "实例管理",
           members: [instances],
         }),
+        platform.domain,
       ],
       account: {
         label: "管理账号",
