@@ -19,7 +19,7 @@ func (l Library) RunClient(ctx context.Context, agent string, argv []string) err
 	}
 	return sandbox.ServeClient(ctx, l.Runtime.Socket, id, argv, func(line []byte) (any, error) {
 		var q struct{ Action, Tool, Input string }
-		if json.Unmarshal(line, &q) != nil {
+		if json.Unmarshal(line, &q) != nil || len(q.Input) > maxInput || q.Action == "inspect" {
 			return nil, invalid
 		}
 		c := client{sandbox: agent}
