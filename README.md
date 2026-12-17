@@ -1,3 +1,11 @@
-# zagent
+# ZAgent
 
-用于自主开发员工 Agent，或基于第三方 Agent 配置适合不同岗位的员工 Agent。
+ZAgent 是企业内部的 Agent 集群管理与协作平台。规划中，每个用户 Agent 只服务一名用户，独立 Agent 承担指定职责。每个 Agent 独占一个沙箱。ZAgent 管理配置、调度和审批，业务消息由 Agent 直接处理。
+
+当前仓库处于规划阶段，尚无可运行的服务。本期接入第三方运行框架，优先验证 Freehand。MVP 通过 OIT 交互，微信和企业微信消息渠道安排在 P2。[微信和企业微信数据工具](https://github.com/hansonyu183/zagent/issues/26)独立交付，不影响 MVP 验收。
+
+## 阅读入口
+
+- [领域术语](CONTEXT.md)定义两类 Agent、身份绑定、任务派发和协作审批。
+- [规划图](https://github.com/hansonyu183/zagent/issues/2)索引产品规则和架构决策。
+- [交付路线](https://github.com/hansonyu183/zagent/issues/17#issuecomment-7794436926)划分各阶段范围，[业务与性能验收](https://github.com/hansonyu183/zagent/issues/18#issuecomment-7793299283)列出测试样本和通过条件。
