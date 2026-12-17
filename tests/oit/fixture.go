@@ -3,6 +3,7 @@ package oittest
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -140,7 +141,7 @@ func ReceiptAmount(t *testing.T, ledger string, db *pgxpool.Pool) string {
 	var receipt struct{ NativeAmount string }
 	c.call("sup/v_ab/by-number/AB-1", &bytes.Buffer{}, &receipt)
 	var stored string
-	must(t, db.QueryRow(t.Context(), "SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id=1").Scan(&stored))
+	must(t, db.QueryRow(context.Background(), "SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id=1").Scan(&stored))
 	if receipt.NativeAmount != stored {
 		t.Fatal("API and ledger disagree")
 	}

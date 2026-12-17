@@ -53,7 +53,7 @@ func TestSimulatedIssuer(t *testing.T) {
 	token := oittest.LoginAs(t, "east", "worker").Token
 	issuer := &trialIssuer{token: token, allowed: true}
 	start := func() *Service {
-		s, err := New(ctx, db, server, key, issuer)
+		s, err := New(ctx, db, oittest.Server, key, issuer)
 		must(t, err)
 		return s
 	}

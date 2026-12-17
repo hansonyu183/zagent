@@ -20,7 +20,7 @@ func TestLiveGrant(t *testing.T) {
 	_, err := rand.Read(key)
 	must(t, err)
 	restart := func() *Service {
-		s, err := NewToolService(ctx, db, server, key, oittest.CallerKey)
+		s, err := NewToolService(ctx, db, oittest.Server, key, oittest.CallerKey)
 		must(t, err)
 		return s
 	}
@@ -130,7 +130,7 @@ func TestLiveGrant(t *testing.T) {
 func TestLiveIssueRollback(t *testing.T) {
 	ctx := context.Background()
 	db := database(t, "")
-	s, err := NewToolService(ctx, db, server, make([]byte, 32), oittest.CallerKey)
+	s, err := NewToolService(ctx, db, oittest.Server, make([]byte, 32), oittest.CallerKey)
 	must(t, err)
 	b := Binding{"audit", Identity{"east", "manager"}}
 	c := oittest.LoginAs(t, b.Ledger, b.Operator)

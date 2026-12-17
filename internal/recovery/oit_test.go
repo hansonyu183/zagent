@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -26,7 +27,7 @@ func TestOITRecovery(t *testing.T) {
 	if name == "" {
 		t.Skip("run tests/oit/identity.sh recovery")
 	}
-	ctx := t.Context()
+	ctx := context.Background()
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
