@@ -54,20 +54,48 @@ const columns = [
   { key: "time", label: "启动或审计时间" },
   { key: "actor", label: "操作者摘要" },
 ];
-const instances: ListCollection = reactive(
-  new ListCollection({
-    key: "instances",
-    label: "实例状态与审计",
-    columns,
-    conditions: form("filters", "查询条件", [agent, audit]),
-    items: [],
-    selected: null,
-    draft: null,
-    page: 1,
-    pageSize: 20,
-    total: 0,
-    operations: { query: { disabled: false, run: query } },
-  }),
+function lookup(
+  key: string,
+  label: string,
+  columns: ListCollection["columns"],
+  filters: ObjectNode["members"],
+  run: () => Promise<void>,
+): ListCollection {
+  return reactive(
+    new ListCollection({
+      key,
+      label,
+      columns,
+      conditions: form("filters", "查询条件", filters),
+      items: [],
+      selected: null,
+      draft: null,
+      page: 1,
+      pageSize: 20,
+      total: 0,
+      operations: { query: { disabled: false, run } },
+    }),
+  );
+}
+const instances = lookup(
+  "instances",
+  "实例状态与审计",
+  columns,
+  [agent, audit],
+  query,
+);
+const memoryAgent = input("target", "偏好所属 Agent 编号", true);
+const memory = lookup(
+  "preferences",
+  "当前回复偏好",
+  [
+    { key: "agent", label: "Agent" },
+    { key: "preferences", label: "回复偏好" },
+    { key: "version", label: "版本" },
+    { key: "operation", label: "操作编号" },
+  ],
+  [memoryAgent],
+  queryMemory,
 );
 let token = "";
 const platform = governance(() => token, notify, signOut);
@@ -81,17 +109,39 @@ function notify(text: string, success = false) {
     },
   ];
 }
-function clearResults() {
-  instances.items = [];
-  instances.selected = null;
-  instances.total = 0;
+function clearResults(list: ListCollection) {
+  list.items = [];
+  list.selected = null;
+  list.total = 0;
+}
+function showResult(
+  list: ListCollection,
+  key: string,
+  id: string,
+  values: string[],
+) {
+  list.selected = null;
+  list.items = [
+    form(
+      key,
+      "查询结果",
+      list.columns.map(
+        ({ key, label }, i) => new LabelField({ key, label, value: values[i] }),
+      ),
+      id,
+    ),
+  ];
+  list.total = 1;
 }
 async function signOut() {
   const previous = token;
   token = "";
   model.session = { state: "anonymous", owner: null };
   model.messages = [];
-  clearResults();
+  clearResults(instances);
+  clearResults(memory);
+  memoryAgent.value = "";
+  memory.conditions.members = [memoryAgent];
   platform.clear();
   agent.value = audit.value = password.value = "";
   if (previous)
@@ -144,6 +194,22 @@ async function query() {
   });
   const data = res.ok ? await res.json() : null;
   if (current !== token) return;
+  if (model.session.state === "anonymous") {
+    // The status grant controls the management views, not employee login.
+    for (const view of [instances, ...platform.domain.members])
+      view.readable = res.ok;
+    if (res.status === 403) {
+      memory.conditions.members = [
+        memoryAgent,
+        new LabelField({
+          key: "scope",
+          label: "查阅范围",
+          value: "仅限本人，无管理权限 · " + res.headers.get("X-Operation-ID"),
+        }),
+      ];
+      return;
+    }
+  }
   if (!res.ok) {
     const message =
       res.status === 403
@@ -157,10 +223,9 @@ async function query() {
       res.status === 403
     )
       await signOut();
-    else clearResults();
+    else clearResults(instances);
     return notify(message + " " + (res.headers.get("X-Operation-ID") || ""));
   }
-  instances.selected = null;
   const operation = id ? data.id : res.headers.get("X-Operation-ID");
   const state = data.status === "running" ? "运行中" : data.status;
   const values = [
@@ -170,17 +235,44 @@ async function query() {
     data.startedAt || data.at || "—",
     data.actor || "—",
   ];
-  instances.items = [
-    form(
-      "instance",
-      "查询结果",
-      columns.map(
-        (column, i) => new LabelField({ ...column, value: values[i] }),
-      ),
-      operation,
-    ),
-  ];
-  instances.total = 1;
+  showResult(instances, "instance", operation, values);
+}
+
+async function queryMemory() {
+  clearResults(memory);
+  model.messages = [];
+  const target = memoryAgent.value.trim();
+  if (!target || target === "." || target === "..")
+    return notify("请填写有效的 Agent 编号");
+  const current = token;
+  const res = await fetch("/memory/" + encodeURIComponent(target), {
+    headers: { Authorization: "Bearer " + current },
+  });
+  const data = res.ok ? await res.json() : null;
+  if (current !== token) return;
+  const id = res.headers.get("X-Operation-ID") || "";
+  if (!res.ok) {
+    const message = (
+      {
+        400: "请核对 Agent 编号",
+        401: "请重新登录",
+        403: "无权查阅该 Agent 的偏好",
+        409: "无法确定偏好归属",
+        503: "偏好读取服务未接通或暂不可用",
+      } as Record<number, string>
+    )[res.status];
+    if (res.status === 401) await signOut();
+    return notify((message || "偏好查询失败") + " · " + id);
+  }
+  const summary = Object.entries(data.preferences)
+    .map(([name, value]) => name + "：" + value)
+    .join("，");
+  showResult(memory, "preference", id, [
+    target,
+    summary || "暂无偏好",
+    String(data.version),
+    id,
+  ]);
 }
 const model: BusinessModel = reactive(
   new BusinessModel({
@@ -200,6 +292,11 @@ const model: BusinessModel = reactive(
           members: [instances],
         }),
         platform.domain,
+        new DomainGroup({
+          key: "memory",
+          label: "个人偏好",
+          members: [memory],
+        }),
       ],
       account: {
         label: "管理账号",
