@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"time"
+
+	"github.com/hansonyu183/zagent/internal/endpoint"
 )
 
 type result struct {
@@ -38,15 +40,12 @@ func main() {
 		os.Exit(1)
 	}
 }
+
 func run(path string) result {
-	port := os.Getenv("ZAGENT_PORT")
-	if port == "" {
-		port = "8737"
-	}
 	client := http.Client{Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	token := ""
 	call := func(method, path string, body io.Reader) result {
-		req, err := http.NewRequest(method, "http://127.0.0.1:"+port+path, body)
+		req, err := http.NewRequest(method, "http://"+endpoint.Address()+path, body)
 		if err != nil {
 			return result{}
 		}

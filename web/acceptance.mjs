@@ -10,6 +10,11 @@ const password = randomBytes(24).toString("hex");
 const local = { operator: "admin", password };
 const worker = { ledger: "trial", operator: "worker", password: "abc123" };
 const manager = { ...worker, operator: "manager" };
+const cases = [
+  [local, 200],
+  [worker, 403],
+  [manager, 200],
+];
 let server;
 async function start() {
   server = spawn(process.env.BIN + "/zagent", [], {
@@ -39,6 +44,7 @@ async function login(credentials) {
     body: JSON.stringify(credentials),
   });
   assert.equal(res.status, 200);
+  assert.ok(res.headers.has("x-operation-id"));
   return { Authorization: "Bearer " + (await res.json()).token };
 }
 const sql = (query, db = process.env.PGDATABASE) =>
@@ -96,6 +102,15 @@ try {
     assert.equal(res.status, 403);
     assert.equal(await res.text(), "");
   }
+  const logout = await fetch(base + "/sessions", {
+    method: "DELETE",
+    headers: ordinary,
+  });
+  assert.equal(logout.status, 204);
+  assert.ok(logout.headers.has("x-operation-id"));
+  const expired = await fetch(base + "/status", { headers: ordinary });
+  assert.equal(expired.status, 401);
+  assert.ok(expired.headers.has("x-operation-id"));
   const malformed = await fetch(base + "/sessions", {
     method: "POST",
     body: JSON.stringify({ ...local, message: "synthetic-message" }),
@@ -110,15 +125,12 @@ try {
     ).status,
     401,
   );
-  const results = [status, denied, allowed].map((r) => [
+  const results = [status, denied, allowed].map((r, i) => [
     r.headers.get("x-operation-id"),
     r.status,
+    cases[i][0],
   ]);
-  for (const [identity, code] of [
-    [local, 200],
-    [worker, 403],
-    [manager, 200],
-  ]) {
+  for (const [identity, code] of cases) {
     const cli = spawnSync(process.env.BIN + "/zagentctl", ["status"], {
       input: identity.password,
       env: {
@@ -131,7 +143,7 @@ try {
     const result = JSON.parse(cli.stdout);
     assert.equal(result.code, code);
     assert.equal(result.data?.status, code === 200 ? "running" : undefined);
-    results.push([result.id, code]);
+    results.push([result.id, code, identity]);
   }
   const agent = "d1-" + randomBytes(6).toString("hex");
   const sandboxURL = base + "/sandboxes/" + agent;
@@ -186,11 +198,7 @@ try {
   }
   const browser = await chromium.launch();
   try {
-    for (const [identity, code] of [
-      [local, 200],
-      [worker, 403],
-      [manager, 200],
-    ]) {
+    for (const [identity, code] of cases) {
       const page = await browser.newPage();
       page.setDefaultTimeout(4000);
       page.on("pageerror", (e) => console.error(e.message));
@@ -222,7 +230,7 @@ try {
         await page.getByRole("button", { name: "查询", exact: true }).click();
         await page.getByText("GET /status", { exact: true }).waitFor();
       }
-      results.push([id, code]);
+      results.push([id, code, identity]);
       await page.close();
     }
   } finally {
@@ -244,8 +252,8 @@ try {
   ]) {
     assert.ok(!dump.includes(secret), "unredacted audit");
   }
-  const actors = [];
-  for (const [id, code] of results) {
+  const actors = new Map();
+  for (const [id, code, identity] of results) {
     assert.match(id, /^[a-f0-9-]{36}$/);
     const record = await (
       await fetch(base + "/operations/" + id, { headers: admin })
@@ -253,8 +261,11 @@ try {
     assert.equal(record.code, code);
     assert.equal(record.id, id);
     assert.equal(record.status, code === 200 ? "running" : "");
-    if (record.action === "GET /status") {
-      actors.push(record.actor);
+    if (identity) {
+      assert.equal(record.action, "GET /status");
+      if (actors.has(identity))
+        assert.equal(actors.get(identity), record.actor);
+      else actors.set(identity, record.actor);
     }
     const event = await (
       await fetch(base + "/events/" + id, { headers: admin })
@@ -274,9 +285,7 @@ try {
       "restart/API/SSE/database OK",
     );
   }
-  assert.equal(new Set(actors).size, 3);
-  assert.deepEqual(actors.slice(0, 3), actors.slice(3, 6));
-  assert.deepEqual(actors.slice(0, 3), actors.slice(6));
+  assert.equal(new Set(actors.values()).size, cases.length);
 } finally {
   await stop();
 }

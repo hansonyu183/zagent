@@ -74,14 +74,17 @@ function notify(text: string) {
     { id: crypto.randomUUID(), text, level: "error", target: null },
   ];
 }
+function clearResults() {
+  instances.items = [];
+  instances.selected = null;
+  instances.total = 0;
+}
 async function signOut() {
   const previous = token;
   token = "";
   model.session = { state: "anonymous", owner: null };
   model.messages = [];
-  instances.items = [];
-  instances.selected = null;
-  instances.total = 0;
+  clearResults();
   agent.value = audit.value = password.value = "";
   if (previous)
     await fetch("/sessions", {
@@ -133,9 +136,6 @@ async function query() {
   });
   const data = res.ok ? await res.json() : null;
   if (current !== token) return;
-  instances.items = [];
-  instances.total = 0;
-  instances.selected = null;
   if (!res.ok) {
     const message =
       res.status === 403
@@ -149,8 +149,10 @@ async function query() {
       res.status === 403
     )
       await signOut();
+    else clearResults();
     return notify(message + " " + (res.headers.get("X-Operation-ID") || ""));
   }
+  instances.selected = null;
   const operation = id ? data.id : res.headers.get("X-Operation-ID");
   const state = data.status === "running" ? "运行中" : data.status;
   const values = [

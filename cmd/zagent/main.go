@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/hansonyu183/zagent/internal/endpoint"
 	"github.com/hansonyu183/zagent/internal/management"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -31,10 +32,7 @@ func main() {
 	for _, path := range []string{"GET /{$}", "GET /app/"} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "web/dist/index.html") })
 	}
-	port := os.Getenv("ZAGENT_PORT")
-	if port == "" {
-		port = "8737"
-	}
-	server := http.Server{Addr: "127.0.0.1:" + port, Handler: mux, ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
+
+	server := http.Server{Addr: endpoint.Address(), Handler: mux, ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	log.Fatal(server.ListenAndServe())
 }
