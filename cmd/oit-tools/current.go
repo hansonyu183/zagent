@@ -34,21 +34,18 @@ type aaOriginal struct {
 type liveAA struct {
 	original aaOriginal
 	evidence management.OperationEvidence
+	timer    *time.Timer
 }
 
 func (h host) aaEvidence(ctx context.Context, a aaOriginal) (management.OperationEvidence, error) {
 	var empty management.OperationEvidence
 	q := a.Check
 	h.agent = a.Agent
-	if q.Phase != "permission" || h.verifyAA(ctx, a.Ledger, a.Operator, a.Login, q).State != "confirmation-required" {
+	var source any
+	if q.Phase != "permission" || h.verifyAA(ctx, a.Ledger, a.Operator, a.Login, q, &source).State != "confirmation-required" {
 		return empty, oit.ErrDenied
 	}
 	p := h.browserSession(a.Login)
-	version := h.Version
-	source, err := h.service.AASource(ctx, p, q)
-	if err != nil || h.sync(ctx) != nil || version != h.Version || h.onlinePolicy(ctx, "sup.v_ab.source") != "allow" || h.onlinePolicy(ctx, "sup.v_ab."+q.Action) != "confirm" {
-		return empty, oit.ErrDenied
-	}
 	return h.aaDigest(p, q, source), nil
 }
 
@@ -71,6 +68,12 @@ type currentHost struct {
 	live sync.Map // only pending AA requests, bounded by online session expiry
 }
 
+func (s *currentHost) forget(key string) {
+	if v, ok := s.live.LoadAndDelete(key); ok {
+		v.(*liveAA).timer.Stop()
+	}
+}
+
 func (s *currentHost) current(ctx context.Context, key string) (management.OperationEvidence, error) {
 	var op management.OperationEvidence
 	if strings.HasPrefix(key, "aa:") {
@@ -78,21 +81,18 @@ func (s *currentHost) current(ctx context.Context, key string) (management.Opera
 		if !ok {
 			return op, oit.ErrDenied
 		}
-		a := v.(liveAA)
+		a := v.(*liveAA)
 		fresh, err := s.aaEvidence(ctx, a.original)
 		if err != nil || fresh != a.evidence {
 			return op, oit.ErrDenied
 		}
-		if _, ok := s.live.Load(key); !ok {
+		if latest, _ := s.live.Load(key); latest != a {
 			return op, oit.ErrDenied
 		}
 		return fresh, nil
 	}
 	h := s.host
-	if err := h.db.QueryRow(ctx, "SELECT agent FROM oit_ab_requests WHERE request_key=$1", key).Scan(&h.agent); err != nil {
-		return op, oit.ErrDenied
-	}
-	r, err := h.restore(ctx, key)
+	r, err := h.restoreRequest(ctx, key, true)
 	if err != nil {
 		return op, err
 	}
@@ -152,7 +152,7 @@ func serveCurrent(h *host, ctx context.Context) error {
 			return err
 		}
 		if cmd.Mode == "forget" {
-			s.live.Delete(cmd.Key)
+			s.forget(cmd.Key)
 			if err = out.Encode(reply{State: "forgotten"}); err != nil {
 				return err
 			}
@@ -190,16 +190,15 @@ func serveCurrent(h *host, ctx context.Context) error {
 		if initial {
 			receipt, err = store.Wait(ctx, key)
 		} else {
-			s.live.Delete(key)
+			s.forget(key)
 			receipt, err = store.Reconcile(ctx, key)
 		}
 		response := reply{State: "unavailable"}
 		if err == nil {
 			if receipt.State == "waiting" {
-				s.live.Store(key, liveAA{cmd.Original, fresh})
-				time.AfterFunc(time.Until(cmd.Original.Login.Data.AbsoluteExpiresAt), func() { s.live.Delete(key) })
-			} else {
-				s.live.Delete(key)
+				a := &liveAA{original: cmd.Original, evidence: fresh}
+				s.live.Store(key, a)
+				a.timer = time.AfterFunc(time.Until(cmd.Original.Login.Data.AbsoluteExpiresAt), func() { s.live.CompareAndDelete(key, a) })
 			}
 			response = reply{State: receipt.State, Result: receipt.ID}
 		}
