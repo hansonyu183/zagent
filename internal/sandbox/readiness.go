@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,21 +26,22 @@ func (f FreehandInstaller) CheckInstalled(ctx context.Context, tx pgx.Tx, agent 
 	if err != nil {
 		return FreehandState{}, err
 	}
-	if !wake {
-		switch c.State.Status {
-		case "created", "exited":
-			return FreehandState{}, nil
-		case "running":
-		default:
-			return FreehandState{}, errors.New("sandbox unavailable")
-		}
+	if !wake && c.State.Status != "running" {
+		return FreehandState{}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := f.docker(ctx, "exec", c.ID, "sh", "-ec", probeFreehand, "probe", model, f.Gateway)
-	_, err = verifyConfiguration(cmd, digest, false)
+	var ready bool
+	if f.RPC != "" {
+		got, err := f.docker(ctx, "exec", c.ID, "python", "-I", f.runtime(), "--probe").Output()
+		ready = err == nil && strings.TrimSpace(string(got)) == digest
+	} else {
+		cmd := f.docker(ctx, "exec", c.ID, "sh", "-ec", probeFreehand, "probe", model, f.Gateway)
+		_, err = verifyConfiguration(cmd, digest, false)
+		ready = err == nil
+	}
 	if StartedAt(ctx, f.Socket, agent, c.ID).IsZero() {
 		return FreehandState{}, errors.New("sandbox not running")
 	}
-	return FreehandState{Running: true, AdapterReady: err == nil}, nil
+	return FreehandState{Running: true, AdapterReady: ready}, nil
 }
