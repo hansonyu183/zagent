@@ -11,7 +11,7 @@ from tests.scheduler.acceptance import wait
 from tests.tools.acceptance import docker, http
 
 
-def run(stack):
+def prepare(stack, agent):
     assert not docker("ps", "-aq")
     settings = {k: os.environ[k] for k in ("ZAGENT_SOCKET", "ZAGENT_IMAGE")}
     settings["ZAGENT_FREEHAND_GATEWAY"] = "https://gateway.test/v1"
@@ -19,15 +19,23 @@ def run(stack):
     govern = governance(root, env)
     bind(stack, root, env, govern)
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
-    govern("model", agent="bot", key="local", model="probe", rate=2)
-    govern("framework", agent="bot", framework="freehand", native={}, expectedVersion=0)
-    desired = govern("configuration", agent="bot")
+    govern("model", agent=agent, key="local", model="probe", rate=2)
+    govern("framework", agent=agent, framework="freehand", native={}, expectedVersion=0)
+    desired = govern("configuration", agent=agent)
     assert desired["desiredVersion"] == 1 and not desired.get("appliedVersion")
-    port = env["ZAGENT_PORT"]
-    token = http("/sessions", {"operator": "admin", "password": env["ZAGENT_PASSWORD"]}, port=port)["token"]
     subprocess.run(["go", "build", "-o", root / "first", "./cmd/zagent-first-install"], check=True)
     host = {**settings, **{k: env[k] for k in ("PATH", "PGUSER", "PGDATABASE", "PGHOST")}}
-    cmd = [root / "first", "-agent", "bot", "-disk", "256", "-version", "1"]
+    cmd = [root / "first", "-agent", agent, "-disk", "256", "-version", "1"]
+
+    assert not sql(env, "SELECT 1 FROM sandbox_schedule")
+    return host, env, govern, cmd
+
+
+def run(stack, agent="bot"):
+    host, env, govern, cmd = prepare(stack, agent)
+    port = env["ZAGENT_PORT"]
+    token = http("/sessions", {"operator": "admin", "password": env["ZAGENT_PASSWORD"]}, port=port)["token"]
+    path = "/sandboxes/" + agent
 
     # Block the actual governance registration after native loading.
     lock = stack.enter_context(subprocess.Popen(
@@ -39,10 +47,10 @@ def run(stack):
     wait(lambda: proc.poll() is not None or sql(env,
          "SELECT 1 FROM pg_locks WHERE relation='gov_loads'::regclass AND NOT granted"), 30)
     assert proc.poll() is None
-    assert docker("inspect", "-f", "{{.State.Running}}", "za-stage-bot") == "true"
-    http("/sandboxes/bot", token=token, port=port, want=404)
+    assert docker("inspect", "-f", "{{.State.Running}}", "za-stage-" + agent) == "true"
+    http(path, token=token, port=port, want=404)
     for disk in ({}, {"diskMiB": 256}):
-        http("/sandboxes/bot", {"cpus": 1, "memoryMiB": 512, **disk}, token, 409, port)
+        http(path, {"cpus": 1, "memoryMiB": 512, **disk}, token, 409, port)
     assert not sql(env, "SELECT 1 FROM gov_loads")
     lock.communicate("COMMIT;", timeout=5)
     out, _ = proc.communicate(timeout=30)
@@ -50,15 +58,17 @@ def run(stack):
     receipt = json.loads(out)
     cid = receipt["containerId"]
     stack.callback(docker, "rm", "-fv", cid)
-    assert http("/sandboxes/bot", token=token, port=port)["id"] == cid
-    current = govern("configuration", agent="bot")
+    assert http(path, token=token, port=port)["id"] == cid
+    assert receipt["agentId"] == agent
+    assert sql(env, "SELECT agent FROM sandbox_schedule WHERE active") == [agent]
+    current = govern("configuration", agent=agent)
     assert current["appliedVersion"] == receipt["appliedVersion"] == receipt["installedVersion"] == 1
     assert receipt["loaded"] and receipt["valid"] and receipt["digest"] == current["digest"]
-    state = ("inspect", "-f", "{{.Id}} {{.State.StartedAt}}", "zagent-bot")
+    state = ("inspect", "-f", "{{.Id}} {{.State.StartedAt}}", "zagent-" + agent)
     before = docker(*state)
     assert subprocess.run(cmd, env=host, capture_output=True).returncode != 0
     assert docker(*state) == before
-    print("hidden through registration, appliedVersion=1, existing target unchanged")
+    print(agent, "hidden through registration, appliedVersion=1, existing target unchanged")
     return host, govern, cid
 
 
