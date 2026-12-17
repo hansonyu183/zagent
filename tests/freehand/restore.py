@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path
 
 from tests.freehand import configuration, history
-from tests.freehand.acceptance import docker, turn
+from tests.freehand.acceptance import docker, upload
 from tests.freehand.quota import postgres
 from tests.recovery.s3 import command, port, request, service, sql, wait
 
@@ -38,30 +38,6 @@ def management(root, socket, db, image):
         yield partial(http, token=token)
 
 
-def fixture(root):
-    context = root / "fixture"
-    context.mkdir()
-    # Debian merged /usr. Provide the Docker init mountpoint in the test image.
-    (context / "Dockerfile").write_text("""FROM za44:restore
-ENV PYTHONDONTWRITEBYTECODE=1
-COPY empty /usr/sbin/docker-init
-COPY config /etc/zagent-freehand.json
-COPY *.py /tmp/
-""")
-    (context / "empty").touch()
-    (context / "config").write_text(json.dumps(history.SNAPSHOT))
-    (context / "capture.py").write_text(configuration.CAPTURE)
-    for script in [
-        "adapters/freehand/history.py",
-        "tests/frameworks/chat.py",
-        "tests/frameworks/codex_probe.py",
-    ]:
-        (context / Path(script).name).write_bytes(Path(script).read_bytes())
-    for f in context.iterdir():
-        f.chmod(0o444)
-    return docker("build", "-q", "--network=none", "--label", "za44=" + root.name, context)
-
-
 def source(http, stack):
     http("/governance/create", {"kind": "user", "id": "owner"})
     http("/governance/create", {"kind": "dedicated", "id": AGENT, "owner": "owner", "department": "test"})
@@ -71,16 +47,34 @@ def source(http, stack):
     stack.callback(docker, "rm", "-fv", cid)
     http(BOX + "/wake", b"", want=204)
 
+    # Native CLI in the stock image. Keep test inputs off the system layer.
+    docker("exec", cid, "mkdir", "-p", "tmp", ".freehand")
+    configuration.upload_capture(cid, "/workspace/tmp")
+    reader = "/workspace/tmp/history.py"
+    upload(cid, reader, Path("adapters/freehand/history.py").read_text())
+    upload(cid, "/workspace/.freehand/AGENTS.md", history.SNAPSHOT["enterprise"])
+    settings = {
+        "provider": "openai-chat",
+        "model": history.SNAPSHOT["model"],
+        "api_base": history.SNAPSHOT["gateway"],
+        "api_key_env": "GATEWAY_PLACEHOLDER",
+    }
+    upload(cid, "/workspace/.freehand/config.json", json.dumps(settings))
+    delta = partial(history.delta, cid, reader=reader)
+
     def ask(index, sid=None):
-        msg = {"message": history.MESSAGES[index]}
+        args = ["freehand", "--json", "-p", history.MESSAGES[index]]
         if sid:
-            msg["session"] = sid
-        return turn(cid, msg, run=history.CAPTURE)["session"]
+            args.extend(["--resume", sid])
+        out = docker("exec", "-e", "GATEWAY_PLACEHOLDER=unused", cid, "python", "tmp/capture.py", *args)
+        events = [json.loads(line) for line in out.splitlines()]
+        assert events[-1]["status"] in ("done", "replied") and events[-1]["summary"] == "recorded"
+        return events[0]["id"]
 
     sid = ask(0)
-    rows, cursor = history.delta(cid, sid)
+    rows, cursor = delta(sid)
     assert ask(1, sid) == sid
-    extra, saved = history.delta(cid, sid, cursor)
+    extra, saved = delta(sid, cursor)
     assert [r["user"] for r in rows + extra] == history.MESSAGES[:2] and len(extra) == 1
     record = {"agent": AGENT, "session": sid, "rows": rows + extra, "cursor": saved}
     docker(
@@ -102,7 +96,11 @@ def source(http, stack):
         json.dumps(record),
         RECORD,
     )
-    assert history.delta(cid, sid) == [rows + extra, saved]
+    assert delta(sid) == [rows + extra, saved]
+    assert (
+        docker("inspect", "-f", "{{.HostConfig.Init}} {{.HostConfig.ReadonlyRootfs}}", cid) == "true false"
+    )
+    print("source diff", docker("diff", cid), flush=True)
     snap = http("/recovery/manual", {})[0]["snapshot_id"]
     assert (
         snap == json.loads(sql("SELECT receipts FROM recovery_log WHERE kind='manual'"))[0]["snapshot_id"]
@@ -110,7 +108,7 @@ def source(http, stack):
     assert ask(2, sid) == sid
     docker("exec", cid, "sh", "-ec", "echo completed > work")
     http("/recovery/restore", {"agent": AGENT, "snapshot": snap}, want=409)
-    later, latest = history.delta(cid, sid, saved)
+    later, latest = delta(sid, saved)
     assert [r["user"] for r in later] == history.MESSAGES[2:] and latest != saved
     http(BOX + "/stop", b"", want=204)
     print("protected source", snap[:12], flush=True)
@@ -141,8 +139,7 @@ def verify(root, stack, target):
         )
     )
     os.environ["ZAGENT_BACKUP_CONFIG"] = str(config)
-    image = fixture(root)
-    stack.callback(docker, "image", "rm", image)
+    image = docker("image", "inspect", "-f", "{{.Id}}", "za44:restore")
     with management(root, os.environ["ZAGENT_SOCKET"], "postgres", image) as http:
         snap, record, old = source(http, stack)
 
@@ -163,7 +160,7 @@ def verify(root, stack, target):
     with tarfile.open(workspace) as archive:
         names = set(archive.getnames())
         assert {".freehand/config.json", ".freehand/AGENTS.md"} <= names
-        assert not any("sessions" in Path(n).parts or n.endswith("auth.json") for n in names)
+        assert not any({"sessions", "tmp", "auth.json"}.intersection(Path(n).parts) for n in names)
         assert json.load(archive.extractfile(RECORD)) == record
         assert history.CANARY.encode() not in workspace.read_bytes()
     command(*recover, "-current", "postgres", "-agent", AGENT)
@@ -175,6 +172,7 @@ def verify(root, stack, target):
         new = http(BOX)["id"]
         stack.callback(remote, "rm", "-fv", new)
         http("/recovery/restore", {"agent": AGENT, "snapshot": snap}, want=409)
+        assert remote("inspect", "-f", "{{.Image}}", new) == image
         box = http(BOX)
         assert new != old and box["id"] == new and box["status"] == "created"
         http(BOX + "/wake", b"", want=409)
@@ -186,7 +184,7 @@ def verify(root, stack, target):
         assert (check / "work").read_text().strip() == "pending"
         for file in ("auth.json", "sessions", "config.json", "AGENTS.md"):
             assert not (check / ".freehand" / file).exists()
-        print("restored history", old[:12], new[:12], len(record["rows"]), flush=True)
+        print("restored history", image, old[:12], new[:12], len(record["rows"]), flush=True)
 
 
 if __name__ == "__main__":

@@ -39,14 +39,18 @@ with HTTPServer(("127.0.0.1", 8080), Capture) as server:
 """
 
 
+def upload_capture(name, directory):
+    for script in ("chat.py", "codex_probe.py"):
+        upload(name, directory + "/" + script, (Path("tests/frameworks") / script).read_text())
+    upload(name, directory + "/capture.py", CAPTURE)
+
+
 def offline_sandbox(stack, image):
     name = docker(
         "run", "-d", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", image
     )
     stack.callback(docker, "rm", "-f", name)
-    for script in ("chat.py", "codex_probe.py"):
-        upload(name, "/tmp/" + script, (Path("tests/frameworks") / script).read_text())
-    upload(name, "/tmp/capture.py", CAPTURE)
+    upload_capture(name, "/tmp")
     return name
 
 

@@ -21,7 +21,7 @@ SNAPSHOT = {
 
 READ = """
 import json, runpy, sys
-read = runpy.run_path("/tmp/history.py")["read_delta"]
+read = runpy.run_path(sys.argv[2])["read_delta"]
 sid, cursor, approved = json.loads(sys.argv[1])
 try:
     print(json.dumps(read(sid, cursor, allow_text=approved.__contains__)))
@@ -30,9 +30,9 @@ except ValueError:
 """
 
 
-def delta(cid, sid, cursor=None, approved=MESSAGES):
+def delta(cid, sid, cursor=None, approved=MESSAGES, *, reader="/tmp/history.py"):
     request = json.dumps([sid, cursor, [*approved, "recorded"]])
-    raw = docker("exec", cid, "python", "-I", "-c", READ, request)
+    raw = docker("exec", cid, "python", "-I", "-c", READ, request, reader)
     assert CANARY not in raw
     return json.loads(raw)
 

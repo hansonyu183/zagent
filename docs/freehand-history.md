@@ -52,7 +52,7 @@ docker image rm za44:native
 - 追加 B 的第三轮并重新同步，实际新增一轮。重复检索和旧引用核对，只有 B 的两轮可见。验收端独立比对原生历史和数据库底表，三轮一致，撤权前两轮保留。
 - 权限、来源归属、推理和用量均为合成样本。视图只验证这两个读取路径，未接平台鉴权，未验证数据库直连隔离、混合来源摘要、已发出的副本或模型上下文。结束时销毁临时集群和沙箱，未执行原生删除或忘记。
 
-## 同机双引擎恢复（#87、#88、#89）
+## 同机双引擎恢复（#87、#88、#89、#92）
 
 [恢复验收](../tests/freehand/restore.py)复用[工作区恢复](recovery.md)和上述只读函数。准备两个专用 Linux Docker 引擎，源端无容器，目标无容器、镜像及卷。使用两个不同的本地 Unix socket。宿主需有 Go 及已缓存依赖、PostgreSQL 工具和 restic。验收自建临时 PostgreSQL 集群，仅监听私有 Unix socket。管理服务使用动态回环端口。
 
@@ -68,10 +68,10 @@ docker -H "unix://$ZAGENT_SOCKET" image rm za44:restore
 
 - 源端合成用户 owner 的专属 Agent alice 完成两轮。验收将核准历史、Agent、原生会话 ID 和第二轮游标写入工作区 conversations/thread.json。该文件只是测试样本，不定义共享格式。通过 /recovery/manual 取得整机快照，核对恢复日志、新库来源、清单内源容器和镜像 ID。
 - 备份后源端完成第三轮和工作文件更新。向已有容器恢复返回 409，用归档时的游标只读到第三轮。停源容器及管理进程，使用 zagent-recovery 恢复至空目录和同一临时实例的新库。确认 owner 归属、停用和隔离状态，以源库复核当前身份并核对 checked_at。
-- 目标引擎载入快照内的测试镜像，调用 /recovery/restore 创建新容器。重复恢复和唤醒均返回 409。宿主从未启动的目标容器回读，两轮历史、来源标识、用量和游标与样本一致，工作仍为 pending，源端为 completed。归属核对依赖管理库及清单，工作区自述不能证明身份或防篡改。
-- 工作区归档不含 sessions、auth.json 或植入两处的合成凭证标记。归档内的派生 config.json 和 AGENTS.md 未写入目标工作区。测试镜像内仅有合成配置和验收脚本，未验证正式配置安装、配额卷或授权重发。
+- 目标引擎载入快照内的 Freehand 原镜像，调用 /recovery/restore 创建新容器。重复恢复和唤醒均返回 409。宿主从未启动的目标容器回读，两轮历史、来源标识、用量和游标与样本一致，工作仍为 pending，源端为 completed。归属核对依赖管理库及清单，工作区自述不能证明身份或防篡改。
+- 工作区归档不含 tmp、sessions、auth.json 或植入两处的合成凭证标记。归档内的派生 config.json 和 AGENTS.md 未写入目标工作区。源端使用原镜像的 Freehand CLI 和 --resume，合成配置写入工作区 .freehand，回环服务和只读脚本放在工作区 tmp。未验证适配器配置安装、配额卷或授权重发。
 
-**普通可写根的限制**。原基础镜像仅用 Docker --init 启动后，docker diff 已出现 C /usr、C /usr/sbin、A /usr/sbin/docker-init，停止后仍存在。A 的系统层检查只接受 /sbin 下的对应变化，手动备份实测返回 409。上述通过路径在验收派生镜像预置空挂载点 /usr/sbin/docker-init，保留原检查。基础镜像兼容性待 A 处理。
+**#92 原镜像复验通过**。基线 63ae713，直接构建 adapters/freehand，未派生镜像或预置 docker-init 挂载点。源容器启用 --init，根可写，备份前 docker diff 仅见 C /usr、C /usr/sbin、A /usr/sbin/docker-init。手动备份返回 200。快照 dd7310c18cac，源容器 5d76bd96b41f，目标容器 ad2671adc7a3。原镜像、快照清单与目标容器的镜像 ID 一致，前缀 4d6d4b689020。
 
 ## 保持开放
 
