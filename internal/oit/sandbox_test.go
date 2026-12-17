@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -28,11 +29,7 @@ func TestSandboxAB(t *testing.T) {
 	key := randomKey(t)
 	s, err := NewToolService(ctx, db, oittest.Server, key, oittest.CallerKey)
 	must(t, err)
-	b := Binding{"buyer", Identity{"west", "worker"}}
-	c := oittest.LoginAs(t, b.Ledger, b.Operator)
-	must(t, s.Reserve(ctx, b, User, true))
-	must(t, s.Connect(ctx, b, c.Token))
-	must(t, s.Authorize(ctx, b, c.Token, c.CSRF))
+	b := bindBuyer(t, ctx, s)
 	request, stop := toolProcesses(t, db, key)
 	ledger := database(t, "_west")
 	step := 0
@@ -73,4 +70,48 @@ func TestSandboxAB(t *testing.T) {
 	if step != 6 {
 		t.Fatal("incomplete sandbox dialogue")
 	}
+}
+
+func bindBuyer(t *testing.T, ctx context.Context, s *Service) Binding {
+	b := Binding{"buyer", Identity{"west", "worker"}}
+	c := oittest.LoginAs(t, b.Ledger, b.Operator)
+	must(t, s.Reserve(ctx, b, User, true))
+	must(t, s.Connect(ctx, b, c.Token))
+	must(t, s.Authorize(ctx, b, c.Token, c.CSRF))
+	return b
+}
+
+func TestFreehandAB(t *testing.T) {
+	id := os.Getenv("ZA43_FREEHAND")
+	if id == "" {
+		t.Skip("run tests/oit/identity.sh freehand")
+	}
+	ctx := context.Background()
+	db := toolDB(t)
+	key := randomKey(t)
+	s, err := NewToolService(ctx, db, oittest.Server, key, oittest.CallerKey)
+	must(t, err)
+	b := bindBuyer(t, ctx, s)
+	cmd, _ := toolCommand(t, db, key, "-freehand", b.Agent)
+	cmd.Env = append(cmd.Env, "ZAGENT_SOCKET="+os.Getenv("ZA43_SOCKET"))
+	must(t, cmd.Start())
+	t.Cleanup(func() {
+		if err := exec.Command("docker", "stop", "-t", "1", id).Run(); err != nil {
+			cmd.Process.Kill()
+			t.Error(err)
+		}
+		cmd.Wait()
+	})
+	ledger := database(t, "_"+b.Ledger)
+	turn := func(want string) {
+		t.Helper()
+		run := exec.Command("python3", "-B", "-m", "tests.oit.freehand", id, want)
+		run.Dir = "../.."
+		run.Stdout, run.Stderr = os.Stdout, os.Stderr
+		must(t, run.Run())
+	}
+	turn(oittest.ReceiptAmount(t, b.Ledger, ledger))
+	_, err = ledger.Exec(ctx, "UPDATE isolated.mup_role_priv SET actions='' WHERE priv_obj_id='v_ab'")
+	must(t, err)
+	turn("denied")
 }
