@@ -14,7 +14,10 @@ class Model(Chat):
         assert self.path == "/v1/chat/completions" and body["model"] == "ab-probe"
         tools = [m for m in body["messages"] if m["role"] == "tool"]
         if not tools:
-            command = "printf '%s\\n' " + shlex.quote(sys.argv[1]) + " | python -I /opt/tool.py"
+            if len(sys.argv) == 1:
+                command = """echo '{"action":"call","module":"sup","ledger":"west","tool":"sup.v_ab.by-number","number":"AB-1"}' | python -I /opt/tool.py"""
+            else:
+                command = "printf '%s\\n' " + shlex.quote(sys.argv[1]) + " | python -I /opt/tool.py"
             self.stream(command, None)
         else:
             assert len(tools) == 1
