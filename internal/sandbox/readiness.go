@@ -31,17 +31,31 @@ func (f FreehandInstaller) CheckInstalled(ctx context.Context, tx pgx.Tx, agent 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	var ready bool
 	if f.RPC != "" {
-		got, err := f.docker(ctx, "exec", c.ID, "python", "-I", f.runtime(), "--probe").Output()
-		ready = err == nil && strings.TrimSpace(string(got)) == digest
-	} else {
-		cmd := f.docker(ctx, "exec", c.ID, "sh", "-ec", probeFreehand, "probe", model, f.Gateway)
-		_, err = verifyConfiguration(cmd, digest, false)
-		ready = err == nil
+		started, _ := time.Parse(time.RFC3339Nano, c.State.StartedAt)
+		if c.State.Status != "running" {
+			started = StartedAt(ctx, f.Socket, agent, c.ID)
+		}
+		return ProbeRunningRPC(ctx, f.Socket, agent, c.ID, digest, started)
 	}
+	cmd := f.docker(ctx, "exec", c.ID, "sh", "-ec", probeFreehand, "probe", model, f.Gateway)
+	_, err = verifyConfiguration(cmd, digest, false)
 	if StartedAt(ctx, f.Socket, agent, c.ID).IsZero() {
 		return FreehandState{}, errors.New("sandbox not running")
 	}
-	return FreehandState{Running: true, AdapterReady: ready}, nil
+	return FreehandState{Running: true, AdapterReady: err == nil}, nil
+}
+
+// ProbeRunningRPC checks the same boot before and after the read-only probe.
+// The caller must already have resolved the approved running container.
+func ProbeRunningRPC(ctx context.Context, socket, agent, id, digest string, started time.Time) (FreehandState, error) {
+	if started.IsZero() {
+		return FreehandState{}, errors.New("unknown RPC boot")
+	}
+	host := FreehandInstaller{Socket: socket}
+	got, err := host.docker(ctx, "exec", id, "python", "-I", rpcRuntime, "--probe").Output()
+	if !StartedAt(ctx, socket, agent, id).Equal(started) {
+		return FreehandState{}, errors.New("RPC sandbox changed")
+	}
+	return FreehandState{Running: true, AdapterReady: err == nil && strings.TrimSpace(string(got)) == digest}, nil
 }
