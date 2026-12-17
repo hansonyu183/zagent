@@ -16,6 +16,14 @@
 
 定向回放沿用首次安装的隔离条件。仅在一次性引擎内，以 za40:install 为基础，用仓库根目录下的 tests/runtime/host.Dockerfile 构建测试镜像，将 ZAGENT_IMAGE 设为其 ID 后运行 `python3 -B -m tests.runtime.host`。测试镜像内临时自签证书只用于断网回环模拟推理，结束销毁。Current 使用合成范围，不覆盖渠道鉴权或真实推理。
 
+## 本人沙箱状态与唤醒
+
+D 每次核实在线员工证明、受众及对应动作后，以已认证的 `oit.Identity` 调用 `freehandhost.Status(ctx, platform, id)` 或 `freehandhost.Wake(ctx, platform, id)`。两者复用本人解析和已生效安装核验，不接收目标、正文或消息 ID。Status 不启动或续期，Wake 按调度策略启动或续期。错误时不使用返回状态。
+
+`Running` 只表示当前容器运行。另有 `AdapterReady` 表示本次在容器内找到 Freehand 命令，适配器只读校验挂载快照的模型、网关、摘要成功且运行锁可用。未获得就绪时等待。探测不预留轮次，不证明渠道可达、来源有权或推理成功。渠道仍须单独核验入口并直接交付。
+
+在首次安装的隔离条件下改用空白 256 MiB 的 za-data-alice 卷，执行 `python3 -B -m tests.runtime.wake`。仅验收夹具独占新建用户沙箱并调用 InstallPaused，独立 Agent 的首次安装命令范围不变。
+
 ## 给 D 的调用顺序
 
 1. 先完成唤醒，暂停该目标的新消息并等在途轮次退出。发布事务锁定目标、当前 desiredVersion 和授权，核实本人或负责人、启用状态、框架、#41 有效模型和未撤销的密钥。独立取得部署配置中的 HTTPS 网关、同版受信适配器路径、允许的框架版本和不可变本地镜像 ID。不得从发布对象反推这些值。发布方须审查指令、命令与参数中的秘密，结构校验无法识别自由文本中的密钥。
