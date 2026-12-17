@@ -10,6 +10,12 @@
 
 隔离回放使用独占空引擎、256 MiB 的 za-data-bot 新卷、上述镜像设置及 OIT_SRC 指向本地 oit-go，预留 127.0.0.1:18737 后运行 `python3 -B -m tests.runtime.first_install`。用户路径改用空白 256 MiB 的 za-data-alice 卷，执行 `python3 -B -m tests.runtime.user_install`。先核实解绑后的用户无法安装，再在新隔离库用同一命令安装用户 Agent（`-agent alice`），回读生效版本。
 
+## 已停机的专用沙箱更新
+
+沿用首次安装环境。先由管理端正常停止目标，确认独占且没有其他业务入口，使用当前 desiredVersion 运行 `go run ./cmd/zagent-first-install -update-stopped -agent bot -version 2`。不传资源参数。命令要求原安装和治理登记一致、版本递增、调度非活动且未隔离、原容器已退出且镜像不变。不会停止运行中的业务，也不处理在线排空。
+
+调度锁内将原容器改为暂存名后启动。停机前已取得的消息命令会核对内核启动标识与容器 init 启动时刻，拒绝跨次执行。InstallPaused 重新核权、加载并登记，提交后按原 ID 回读 appliedVersion，再恢复正式名称。工作区和容器 ID 保留。加载失败时仅停止本次暂存启动，确认退出后恢复名称，旧登记保留。若启动、停机、提交、回读或改名结果不明，暂停接入并按首次安装的核查要求处理。
+
 ## 首次安装后的私有消息
 
 受信宿主在仓库根目录沿用首次安装的环境，设置 `inbox.Command = freehandhost.Command(platform)`（[实现](../internal/freehandhost/command.go)）。platform 是平台连接池，Inbox.DB 另用私有库。[Current](freehand.md) 每次负责身份、启用、绑定和来源授权。宿主在治理事务核实 appliedVersion，在调度锁内核对归属、镜像、容器 ID、安装版本及摘要，再唤醒并按 ID 执行。正文直接走子进程标准输入。唤醒不代表业务完成，只有 Inbox 提交回复后才有 completed。登记后未就绪或执行失败保留未决，按原消息核实。
