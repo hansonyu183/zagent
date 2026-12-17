@@ -1,41 +1,61 @@
-// Compiled only through a read-only overlay in the pinned oit-go module.
-package main
+// Compiled only through a read-only test overlay in the pinned oit-go module.
+package httpapi
 
 import (
-	"context"
-	"database/sql"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"net/http"
 	"os"
+	"testing"
 
 	"github.com/hansonyu183/oit-go/internal/firstsend"
 	"github.com/hansonyu183/oit-go/internal/identity"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/hansonyu183/oit-go/internal/infra/postgres"
 )
 
-func main() {
-	db, err := sql.Open("pgx", "")
-	if err != nil {
-		panic(err)
-	}
-	defer db.Close()
-	actor := identity.Actor{Ledger: "trial", Operator: "worker"}
-	prepare := func(key, entry, text, conversation string) firstsend.Message {
-		m, err := firstsend.Prepare(context.Background(), db, actor, firstsend.Request{
-			ClientRequestID: key, Entry: entry, Text: text, ConversationID: conversation,
-		})
+func TestPrepareSigned(t *testing.T) {
+	check := func(err error) {
+		t.Helper()
 		if err != nil {
-			panic(err)
+			t.Fatal(err)
 		}
-		return m
+	}
+	db, err := postgres.Open("oit_channel", "")
+	check(err)
+	defer db.Close()
+	dir := &sourceOperatorDirectory{operator: identity.Operator{ID: "worker", State: "A"}}
+	h := api{authenticator: identity.NewAuthenticator(dir), sessions: sessions{key: make([]byte, 32)}}
+	_, err = rand.Read(h.sessions.key)
+	check(err)
+	session, err := h.sessions.issue(identity.Actor{Ledger: "trial", Operator: "worker"})
+	check(err)
+	r := ServiceRequest(http.MethodPost, "trial", "/", nil)
+	r.Header.Set("Authorization", "Bearer "+session.Token)
+	r.Header.Set("X-CSRF-Token", session.CSRFToken)
+	pub, key, err := ed25519.GenerateKey(nil)
+	check(err)
+	check(os.WriteFile(os.Getenv("ZA40_KEY"), pub, 0600))
+	type signed struct {
+		Message       firstsend.Message
+		Deliver, Read string
+	}
+	prepare := func(id, entry, text, conversation string) signed {
+		m, err := h.prepareText(r, db, firstsend.Request{ClientRequestID: id, Entry: entry, Text: text, ConversationID: conversation})
+		check(err)
+		deliver, err := h.signMessage(r, db, key, firstsend.Deliver, m)
+		check(err)
+		read, err := h.signMessage(r, db, key, firstsend.Read, firstsend.Message{MessageID: m.MessageID, ConversationID: m.ConversationID})
+		check(err)
+		return signed{m, deliver, read}
 	}
 	const first = "首轮 first-local-marker"
 	const next = "续聊 continue-local-marker"
 	m := prepare("one", "chat", first, "")
-	messages := []firstsend.Message{
+	data, err := json.Marshal([]signed{
 		m, prepare("one", "business", first, ""),
-		prepare("two", "business", next, m.ConversationID), prepare("two", "chat", next, ""),
-	}
-	if err := json.NewEncoder(os.Stdout).Encode(messages); err != nil {
-		panic(err)
-	}
+		prepare("two", "business", next, m.Message.ConversationID), prepare("two", "chat", next, ""),
+	})
+	check(err)
+	check(os.WriteFile(os.Getenv("ZA40_PREPARED"), data, 0600))
 }
