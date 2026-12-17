@@ -157,7 +157,7 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		result = map[string]string{"requested": tool}
 	case !i.Enabled || !i.Granted || !p.allows(tool):
 		err = denied
-	case tool == DXExcel && !l.canWriteDX(ctx, tx, id, c.container, i):
+	case tool == DXExcel && (!p.policy.AllowsDocumentCreate("workspace:"+DXTarget) || !l.ownsDX(ctx, id, c.container, i)):
 		err = denied
 	case probe:
 		return nil, nil

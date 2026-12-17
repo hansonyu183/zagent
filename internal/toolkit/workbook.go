@@ -3,9 +3,7 @@ package toolkit
 import (
 	"context"
 
-	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/sandbox"
-	"github.com/jackc/pgx/v5"
 )
 
 const DXExcel = "dx-excel"
@@ -26,14 +24,10 @@ func (l Library) WriteDX(ctx context.Context, agent, container string, report []
 	return result.(Receipt), nil
 }
 
-func (l Library) canWriteDX(ctx context.Context, tx pgx.Tx, agent, container string, i Install) bool {
+func (l Library) ownsDX(ctx context.Context, agent, container string, i Install) bool {
 	if container == "" || i.Mode != "sandbox" || i.Container != container {
 		return false
 	}
 	id, code := sandbox.OwnedID(ctx, l.Runtime.Socket, agent)
-	if code != 200 || id != container {
-		return false
-	}
-	decision, err := governance.CheckPolicy(ctx, tx, governance.Check{Agent: agent, Resource: "document:workspace:" + DXTarget + ":create"})
-	return err == nil && decision.(map[string]string)["decision"] == "allow"
+	return code == 200 && id == container
 }
