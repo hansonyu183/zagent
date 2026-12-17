@@ -5,6 +5,10 @@ case "$reply" in
         echo "$id" >> checkpoint
         rpc "{\"action\":\"wait\",\"id\":$id,\"attempt\":1,\"progress\":\"awaiting\"}"
         ;;
+    *'"Plan":"pending"'*'"Attempt":2,'*)
+        test "$(cat checkpoint)" = "$id"
+        finish "$id" 2
+        ;;
     *'"Plan":"probe"'*'"Attempt":1,'*)
         pending=$(cat checkpoint)
         rpc "{\"action\":\"status\",\"id\":$pending}"
