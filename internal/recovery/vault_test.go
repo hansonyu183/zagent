@@ -112,3 +112,22 @@ func TestRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceOnly(t *testing.T) {
+	const merged = "C /usr\nC /usr/sbin\nA /usr/sbin/docker-init\n"
+	for _, changes := range []string{"", "A /workspace\n", "A /sbin/docker-init\nC /sbin\n", merged, "A /workspace\n" + merged} {
+		if !workspaceOnly(changes) {
+			t.Errorf("rejected %q", changes)
+		}
+	}
+	for _, changes := range []string{
+		"C /usr\n", "C /usr\nC /usr/sbin\n", "A /usr/sbin/docker-init\n",
+		"C /usr\nC /usr/sbin\nC /usr/sbin/docker-init\n",
+		merged + "A /usr/sbin/docker-init.extra\n", merged + "D /usr/bin/tool\n",
+		merged + "A /opt/zagent/untracked\n",
+	} {
+		if workspaceOnly(changes) {
+			t.Errorf("accepted %q", changes)
+		}
+	}
+}
