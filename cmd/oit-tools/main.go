@@ -29,9 +29,10 @@ type host struct {
 }
 
 type reply struct {
-	State string        `json:"state"`
-	Tools []string      `json:"tools,omitempty"`
-	Rows  []oit.Receipt `json:"rows,omitempty"`
+	Result any           `json:"result,omitempty"`
+	State  string        `json:"state"`
+	Tools  []string      `json:"tools,omitempty"`
+	Rows   []oit.Receipt `json:"rows,omitempty"`
 }
 
 func (h *host) policy(ctx context.Context) string {
@@ -119,13 +120,16 @@ func failure(err error) reply {
 // Freehand's tool client uses a code/data envelope and a private stdio pipe.
 // Bind only the host-selected sandbox, never a command or identity from a request.
 func (h *host) freehand(ctx context.Context) error {
+	return h.sandboxClient(ctx, func(line []byte) reply { return h.dispatch(ctx, line, nil) })
+}
+func (h *host) sandboxClient(ctx context.Context, handle func([]byte) reply) error {
 	socket := os.Getenv("ZAGENT_SOCKET")
 	id, code := sandbox.OwnedID(ctx, socket, h.agent)
 	if code != 200 || id == "" {
 		return errors.New("sandbox unavailable")
 	}
 	return sandbox.ServeClient(ctx, socket, id, []string{"python", "-I", "/opt/tool.py", "serve"}, func(line []byte) (any, error) {
-		r := h.dispatch(ctx, line, nil)
+		r := handle(line)
 		status := 503
 		switch r.State {
 		case "ok":
@@ -142,6 +146,7 @@ func (h *host) freehand(ctx context.Context) error {
 var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 
 func main() {
+	agentOnline := flag.Bool("freehand-online", false, "private browser logins for a running sandbox: agent ledger operator")
 	online := flag.Bool("online", false, "private browser sign-in then scoped reads: agent ledger operator module")
 	payables := flag.Bool("payables", false, "online payable sign-in and verified filters on private stdin: agent ledger operator")
 	login := flag.Bool("login-catalog", false, "read trusted browser sign-ins on private stdin: agent ledger module")
@@ -171,7 +176,7 @@ func main() {
 		if flag.NArg() != 4 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" || (flag.Arg(3) != "sup" && flag.Arg(3) != "ebm") {
 			log.Fatal("expected agent ledger operator and sup or ebm")
 		}
-	} else if *login || *payables {
+	} else if *login || *payables || *agentOnline {
 		if flag.NArg() != 3 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" {
 			log.Fatal("expected agent ledger and module or operator")
 		}
@@ -194,14 +199,16 @@ func main() {
 		log.Fatal("invalid database configuration")
 	}
 	defer db.Close()
-	if *online || *payables || (*login && flag.Arg(2) != "sup") {
+	if *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
 		service, err := oit.New(ctx, db, os.Getenv("OIT_URL"), nil, nil)
 		h := host{agent: flag.Arg(0), db: db, service: service}
 		if err != nil {
 			log.Fatal("online database unavailable")
 		}
 		in := json.NewDecoder(os.Stdin)
-		if *online {
+		if *agentOnline {
+			err = h.freehandOnline(ctx, flag.Arg(1), flag.Arg(2), in, out)
+		} else if *online {
 			err = h.serveOnline(ctx, flag.Arg(1), flag.Arg(2), flag.Arg(3), in, out)
 		} else if *login {
 			err = h.loginCatalog(ctx, flag.Arg(1), flag.Arg(2), in, out)

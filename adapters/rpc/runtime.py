@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -167,8 +168,12 @@ def progress(kind, sid):
     audit(kind, session=sid)
 
 
+def snapshot_digest(config):
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
 def launch(config, instructions, sid):
-    digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+    digest = snapshot_digest(config)
     home = ROOT / (".zagent-" + FRAMEWORK) / digest
     home.mkdir(parents=True, exist_ok=True)
     env = {"HOME": str(home), "PATH": "/opt/runtime/bin:/usr/local/bin:/usr/bin:/bin"}
@@ -233,6 +238,23 @@ shell_snapshot = false
     )
 
 
+def configuration():
+    config = json.loads(Path("/etc/zagent-runtime.json").read_text())
+    layers = ("enterprise", "department", "agent")
+    if config.keys() != {*layers, "shell", "model", "gateway"}:
+        raise ValueError
+    if config["shell"] != "allow" or not config["model"].strip():
+        raise ValueError
+    return config, "\n\n".join(config[k] for k in layers)
+
+
+def probe():
+    if FRAMEWORK not in ("codex", "pi") or not shutil.which(FRAMEWORK):
+        raise ValueError
+    config, _ = configuration()
+    print(snapshot_digest(config))
+
+
 def run():
     request = json.loads(sys.stdin.readline())
     if request.keys() - {"session", "message"} or not request["message"].strip():
@@ -240,13 +262,7 @@ def run():
     sid = request.get("session")
     if "session" in request and str(uuid.UUID(sid)) != sid:
         raise ValueError
-    config = json.loads(Path("/etc/zagent-runtime.json").read_text())
-    layers = ("enterprise", "department", "agent")
-    if config.keys() != {*layers, "shell", "model", "gateway"}:
-        raise ValueError
-    if config["shell"] != "allow" or not config["model"].strip():
-        raise ValueError
-    instructions = "\n\n".join(config[k] for k in layers)
+    config, instructions = configuration()
     with launch(config, instructions, sid) as proc:
         peer = Peer(proc)
         try:
@@ -290,7 +306,16 @@ def run():
 
 if __name__ == "__main__":
     try:
-        with (ROOT / ".runtime.lock").open("a") as lock:
+        path = ROOT / ".runtime.lock"
+        if sys.argv[1:] == ["--probe"]:
+            if path.exists():
+                with path.open("rb") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    probe()
+            else:
+                probe()
+            sys.exit(0)
+        with path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             sys.exit(run())
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

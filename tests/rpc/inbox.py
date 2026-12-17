@@ -1,5 +1,6 @@
 """Signed text delivery to an already running Codex or Pi sandbox."""
 
+import hashlib
 import json
 import os
 import secrets
@@ -15,20 +16,19 @@ from tests.rpc.acceptance import shell_fixture
 
 
 def configure(cid, model):
-    upload(
-        cid,
-        "/etc/zagent-runtime.json",
-        json.dumps(
-            {
-                "model": model,
-                "gateway": "http://127.0.0.1:8080/v1",
-                "shell": "allow",
-                "enterprise": "company",
-                "department": "sales",
-                "agent": "trial",
-            }
-        ),
+    snapshot = json.dumps(
+        {
+            "model": model,
+            "gateway": "http://127.0.0.1:8080/v1",
+            "shell": "allow",
+            "enterprise": "company",
+            "department": "sales",
+            "agent": "trial",
+        },
+        sort_keys=True,
     )
+    upload(cid, "/etc/zagent-runtime.json", snapshot)
+    return hashlib.sha256(snapshot.encode()).hexdigest()
 
 
 def verify(stack, framework):

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -71,8 +72,8 @@ func TestLoginCatalog(t *testing.T) {
 		}
 	}
 	const list, detail = "sup.v_ab.list", "sup.v_ab.by-id"
-	check(first, "ok", "", list, detail)
-	read := onlinePipe(t, exec.Command(cmd.Path, "-online", b.Agent, b.Ledger, b.Operator, "sup"), first, list, detail)
+	check(first, "ok", "", list, detail, "sup.v_ab.definition", "sup.v_ab.numbering")
+	read := onlinePipe(t, exec.Command(cmd.Path, "-online", b.Agent, b.Ledger, b.Operator, "sup"), first, list, detail, "sup.v_ab.definition", "sup.v_ab.numbering")
 	dates := map[string]string{"from": "20260201", "to": "20260203"}
 	query := map[string]any{"tool": list, "arguments": dates}
 	r := read(query)
@@ -116,10 +117,23 @@ func TestLoginCatalog(t *testing.T) {
 		t.Fatal("AB source")
 	}
 
+	if os.Getenv("ZA43_FREEHAND") != "" {
+		_, turn := agentLogin(t, cmd.Path, b, first)
+		var listRows []receiptRow
+		must(t, json.Unmarshal(turn("sup", list, dates, 200).Result, &listRows))
+		if !slices.Equal(listRows, api.Rows) {
+			t.Fatal("Freehand list")
+		}
+		var detailRow receiptDetail
+		must(t, json.Unmarshal(turn("sup", detail, map[string]string{"id": "21"}, 200).Result, &detailRow))
+		if !reflect.DeepEqual(detailRow, one) {
+			t.Fatal("Freehand detail")
+		}
+	}
 	must(t, s.Authorize(ctx, b, token, data["csrfToken"].(string)))
-	check(first, "ok", "", list, detail, "sup.v_ab.by-number")
+	check(first, "ok", "", list, detail, "sup.v_ab.definition", "sup.v_ab.numbering", "sup.v_ab.by-number")
 	other := browserLogin(t, model, "za35", "denied")
-	check(other, "denied", "projection")
+	check(other, "denied", "identity")
 	data["token"] = other["data"].(map[string]any)["token"]
 	check(first, "denied", "identity")
 	data["token"] = token
@@ -132,10 +146,10 @@ func TestLoginCatalog(t *testing.T) {
 	changed["data"].(map[string]any)["permissions"] = map[string]any{"administrator": true}
 	check(changed, "denied", "permissions")
 	again := browserLogin(t, model, "za35", "reader")
-	check(again, "ok", "", list, detail, "sup.v_ab.by-number")
+	check(again, "ok", "", list, detail, "sup.v_ab.definition", "sup.v_ab.numbering", "sup.v_ab.by-number")
 	// Only narrow the private sample provisioned by login_catalog.sh.
 	socket := os.Getenv("ZA43_LOGIN")
-	if !strings.HasPrefix(socket, "/tmp/za43-login.") || filepath.Dir(socket) != os.Getenv("PGHOST") {
+	if !isolatedLogin(socket) {
 		t.Fatal("not the login fixture")
 	}
 	must(t, exec.Command("mysql", "--no-defaults", "--socket="+socket, "-uroot", "za35", "-e",
@@ -149,4 +163,9 @@ func TestLoginCatalog(t *testing.T) {
 		t.Fatal("reader retained AB after re-login")
 	}
 	check(fresh, "denied", "projection")
+}
+
+func isolatedLogin(socket string) bool {
+	dir := filepath.Dir(socket)
+	return dir == os.Getenv("PGHOST") && filepath.Dir(dir) == filepath.Clean(os.TempDir()) && strings.HasPrefix(filepath.Base(dir), "za43-login.") && filepath.Base(socket) == "mysql.sock"
 }

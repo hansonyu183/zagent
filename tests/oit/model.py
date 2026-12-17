@@ -1,6 +1,8 @@
 """Loopback only. Issue a bash tool call, then echo the actual tool output."""
 
 import json
+import shlex
+import sys
 from http.server import HTTPServer
 
 from chat import Chat
@@ -12,7 +14,10 @@ class Model(Chat):
         assert self.path == "/v1/chat/completions" and body["model"] == "ab-probe"
         tools = [m for m in body["messages"] if m["role"] == "tool"]
         if not tools:
-            command = """echo '{"action":"call","module":"sup","ledger":"west","tool":"sup.v_ab.by-number","number":"AB-1"}' | python -I /opt/tool.py"""
+            if len(sys.argv) == 1:
+                command = """echo '{"action":"call","module":"sup","ledger":"west","tool":"sup.v_ab.by-number","number":"AB-1"}' | python -I /opt/tool.py"""
+            else:
+                command = "printf '%s\\n' " + shlex.quote(sys.argv[1]) + " | python -I /opt/tool.py"
             self.stream(command, None)
         else:
             assert len(tools) == 1
