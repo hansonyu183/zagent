@@ -1,5 +1,27 @@
+-- Keep the original scheduler identity independent of current ownership.
+CREATE TABLE IF NOT EXISTS collaboration_tasks (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ agent text NOT NULL, plan text NOT NULL, occurrence text NOT NULL,
+ batch_id bigint NOT NULL UNIQUE,
+ owner text NOT NULL REFERENCES gov_agents,
+ paused boolean NOT NULL DEFAULT false,
+ UNIQUE(agent,plan,occurrence)
+);
+
+-- A restored scheduler is never the authority for registration or resumption.
+CREATE OR REPLACE VIEW collaboration_batches AS
+ SELECT b.agent,b.plan,b.occurrence,b.id
+ FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
+ WHERE NOT p.cancelled AND b.state IN ('queued','running','waiting','checking','verify','held')
+ AND NOT EXISTS (SELECT FROM recovery_source);
+
+CREATE OR REPLACE VIEW collaboration_current_tasks AS
+ SELECT t.* FROM collaboration_tasks t JOIN collaboration_batches b USING(agent,plan,occurrence)
+ WHERE b.id=t.batch_id;
+
 CREATE TABLE IF NOT EXISTS collaboration_requests (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ task_id uuid NOT NULL REFERENCES collaboration_tasks,
  requester text NOT NULL REFERENCES gov_agents,
  department text NOT NULL,
  responder text NOT NULL REFERENCES gov_agents,

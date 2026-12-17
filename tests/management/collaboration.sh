@@ -26,4 +26,10 @@ cat >"$ZA39_BIN/config" <<JSON
 {"listen":"127.0.0.1:$ZA39_PORT","ledgers":[{"id":"trial","driver":"postgres","schema":"isolated","dsn":"dbname=${ZA39_DATABASE}_ledger sslmode=disable"}]}
 JSON
 go test -race -count=1 -v ./internal/collaboration
-psql -XAt -v ON_ERROR_STOP=1 -d "$ZA39_DATABASE" -c 'SELECT requester,responder,state,decided_by FROM collaboration_requests ORDER BY created_at'
+psql -XAt -v ON_ERROR_STOP=1 -d "$ZA39_DATABASE" <<'SQL'
+SELECT r.requester,r.responder,r.state,r.decided_by,t.owner,t.paused,b.plan,b.occurrence,b.state
+FROM collaboration_requests r
+JOIN collaboration_tasks t ON t.id=r.task_id
+JOIN scheduler_batches b ON (b.id,b.agent,b.plan,b.occurrence)=(t.batch_id,t.agent,t.plan,t.occurrence)
+ORDER BY r.created_at;
+SQL
