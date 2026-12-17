@@ -16,16 +16,15 @@ type abRequest struct {
 	binding   oit.Binding
 	number    string
 	digestKey [32]byte
-	wait      abWait
 }
 
 // Only the target (also the sole parameter) and read projection digests
 // cross the boundary. Neither digest identifies an execution.
 type abCurrent func(context.Context, string) (target, projection [32]byte, err error)
 
-func (h *host) register(ctx context.Context, r abRequest) error {
+func (h *host) confirm(ctx context.Context, r abRequest, check abCheck) error {
 	b := r.binding
-	if strings.TrimSpace(r.key) == "" || r.wait == nil || r.digestKey == [32]byte{} ||
+	if strings.TrimSpace(r.key) == "" || check == nil || r.digestKey == [32]byte{} ||
 		b.Agent != h.agent || b.Ledger == "" || b.Operator == "" {
 		return oit.ErrDenied
 	}
@@ -34,7 +33,7 @@ func (h *host) register(ctx context.Context, r abRequest) error {
 		mac.Write([]byte(field + "\x00" + value))
 		return [32]byte(mac.Sum(nil))
 	}
-	return r.wait(h, ctx, r.key, b, h.operation(), func(ctx context.Context, key string) (target, projection [32]byte, err error) {
+	return check(h, ctx, r.key, b, h.operation(), func(ctx context.Context, key string) (target, projection [32]byte, err error) {
 		if key != r.key {
 			return target, projection, oit.ErrDenied
 		}
@@ -57,6 +56,6 @@ func (h *host) register(ctx context.Context, r abRequest) error {
 }
 
 // The management adapter is linked only in builds containing #67.
-var managementWait abWait
+var managementWait, managementReconcile abCheck
 
-type abWait func(*host, context.Context, string, oit.Binding, string, abCurrent) error
+type abCheck func(*host, context.Context, string, oit.Binding, string, abCurrent) error
