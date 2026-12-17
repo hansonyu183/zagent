@@ -32,10 +32,6 @@ func exercisePayables(deps Dependencies, router http.Handler) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &session) != nil || session.Code != 0 || w.Header().Get(browserModelHeader) != browserModelVersion || session.Data.Routes["report:ds_012"] != "rep_ds/ds_ds_012" {
 		log.Fatal("browser sign-in or report route failed")
 	}
-	r := httptest.NewRequest("POST", "/", nil)
-	r.Header.Set(browserLedgerHeader, "trial")
-	r.Header.Set("Authorization", "Bearer "+session.Data.Token)
-	r.Header.Set("X-CSRF-Token", session.Data.CSRFToken)
 	server := httptest.NewServer(router)
 	tool := exec.Command(filepath.Join(filepath.Dir(os.Args[0]), "oit-tools"), "-payables", "alice", "trial", "worker")
 	for _, name := range []string{"PATH", "PGHOST", "PGUSER", "PGDATABASE", "OIT_RELEASE_REPO", "ZAGENT_PAYABLES_SOCKET"} {
@@ -58,7 +54,7 @@ func exercisePayables(deps Dependencies, router http.Handler) {
 	if json.NewEncoder(in).Encode(session) != nil || json.NewDecoder(out).Decode(&catalog) != nil || catalog.State != "ok" || !slices.Equal(catalog.Tools, []string{"rep_ds.ds_012.query"}) {
 		log.Fatal("tool sign-in failed ", catalog.State)
 	}
-	runChannel(deps, r)
+	runChannel(deps, session.Data.Token, session.Data.CSRFToken)
 	in.Close()
 	if tool.Wait() != nil {
 		log.Fatal("tool stopped unexpectedly")

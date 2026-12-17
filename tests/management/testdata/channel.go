@@ -71,15 +71,15 @@ func exerciseChannel(deps Dependencies, router http.Handler) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &session) != nil {
 		log.Fatal("employee sign-in failed")
 	}
-	r := httptest.NewRequest("POST", "/", nil)
-	r.Header.Set(browserLedgerHeader, "trial")
-	r.Header.Set("Authorization", "Bearer "+session.Token)
-	r.Header.Set("X-CSRF-Token", session.CSRFToken)
-	runChannel(deps, r)
+	runChannel(deps, session.Token, session.CSRFToken)
 	os.Exit(0)
 }
 
-func runChannel(deps Dependencies, r *http.Request) {
+func runChannel(deps Dependencies, token, csrf string) {
+	r := httptest.NewRequest("POST", "/", nil)
+	r.Header.Set(browserLedgerHeader, "trial")
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("X-CSRF-Token", csrf)
 	check := func(err error) {
 		if err != nil {
 			log.Fatal(err)
