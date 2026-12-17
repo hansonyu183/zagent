@@ -1,3 +1,4 @@
+import { verifyConfiguration } from "./configuration-test.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -171,6 +172,15 @@ export async function verifyGovernance({
   };
   await call("model", model);
   await call("model", model, 403, user);
+  await verifyConfiguration({
+    call,
+    user,
+    sql,
+    base,
+    local,
+    model,
+    admin: headers,
+  });
   const scope = "agent:alice";
   const limit = (settings) => call("limits", { scope, ...settings });
   const report = () => call("usage", { scope });
@@ -209,6 +219,7 @@ export async function verifyGovernance({
   assert.equal(second.version, 2);
   assert.ok(second.match);
   assert.equal(second.model, "small");
+  assert.equal((await call("configuration", { agent })).model, "small");
   reserve(1, "quota exhausted");
   assert.equal((await report()).alert, "concurrent");
   settle(second.id, 4);
@@ -268,6 +279,7 @@ export async function verifyGovernance({
     "invalid configuration",
   );
   await call("revoke", { id: key.id });
+  await call("configuration", { agent }, 409);
   reserve(1, "denied");
   assert.equal(
     sql("select count(*),sum(tokens),sum(tokens*rate) from gov_usage"),

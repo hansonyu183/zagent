@@ -27,6 +27,7 @@ const periods = Object.fromEntries(
     ]),
   ),
 );
+const version = { expectedVersion: "预期版本（首次填 0）" };
 const writes: [string, string, Fields][] = [
   [
     "create",
@@ -65,6 +66,21 @@ const writes: [string, string, Fields][] = [
   ],
   ["revoke", "撤销密钥", key],
   [
+    "instructions",
+    "保存公共指令",
+    { ...scope, ...version, content: "指令内容（留空清除，禁止填入密钥）" },
+  ],
+  [
+    "framework",
+    "配置运行框架",
+    {
+      ...agent,
+      ...version,
+      framework: "框架（freehand）",
+      native: "专属配置 JSON（无配置填 {}，禁止填入密钥）",
+    },
+  ],
+  [
     "model",
     "指定模型",
     {
@@ -88,7 +104,7 @@ function field(key: string, label: string) {
   return reactive(
     key === "secret"
       ? new PasswordField(options)
-      : key === "rules"
+      : ["rules", "content", "native"].includes(key)
         ? new LongTextField(options)
         : new TextField(options),
   );
@@ -102,9 +118,20 @@ function data(fields: ReturnType<typeof field>[]) {
   const body: Record<string, unknown> = {};
   for (const input of fields) {
     const k = input.key;
-    const v = k === "secret" ? input.value : input.value.trim();
+    const v = ["secret", "content"].includes(k)
+      ? input.value
+      : input.value.trim();
     if (k === "secret") input.value = "";
-    if (k === "enabled" || k === "peer") {
+    if (k === "native") {
+      try {
+        body.native = JSON.parse(v);
+      } catch {
+        throw Error("请填写有效的专属配置 JSON");
+      }
+    } else if (k === "expectedVersion") {
+      if (!v) throw Error("请填写预期版本");
+      body[k] = number(v);
+    } else if (k === "enabled" || k === "peer") {
       if (!["是", "否"].includes(v) && !(k === "peer" && !v))
         throw Error("请填写是或否");
       body[k] = v === "是";
@@ -223,7 +250,13 @@ export function governance(
               disabled: false,
               async run() {
                 const out = await request(action, values);
-                if (out) notify("已保存 · " + out.id, true);
+                if (out) {
+                  const revision =
+                    out.result.version ?? out.result.desiredVersion;
+                  if (spec.expectedVersion && revision !== undefined) {
+                    notify("已保存版本 " + revision + " · " + out.id, true);
+                  } else notify("已保存 · " + out.id, true);
+                }
               },
             },
           },
@@ -286,6 +319,8 @@ export function governance(
   const settings = list("settings", "管理配置", {}, true);
   const views = [
     list("agents", "用户与 Agent", {}),
+    list("instruction", "公共指令", scope),
+    list("configuration", "框架配置", agent),
     list("effective", "生效权限", agent),
     list("check", "策略验证", {
       ...agent,
