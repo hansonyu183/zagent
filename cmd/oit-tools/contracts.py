@@ -28,7 +28,11 @@ def digest(data):
 def online(side, method, path, op, tool, headers):
     name = op["operationId"].split(".", 1)[1]
     policy = op["x-online-permissions"]
-    for field in ("checks", "sources"):
+    check = op["operationId"] == "service.sup.v_ab.aa-check"
+    if check:
+        require((side, method, path) == ("service", "post", "/api/v1/sup/v_ab/aa-check"))
+        require(policy.get("actionSource") == "onlineActions" and policy.get("allVouchers") == ["AA", "AB"])
+    for field in (("sources",) if check else ("checks", "sources")):
         values = policy[field]
         require(isinstance(values, list) and values and all(isinstance(v, str) and v.strip() for v in values))
     if op["operationId"] == tool["operationId"]:
@@ -278,6 +282,39 @@ def purchase_reads(entries, operations, schemas):
         yield dict(tool=tool, resources=resources)
 
 
+def purchase_actions(entries, operations):
+    # Bind only the read-only verifier. The action routes are never dispatched here.
+    prefix = "service.sup.v_ab."
+    root = "/api/v1/sup/v_ab"
+    check = operations[prefix + "aa-check"][3]
+    request = check["requestBody"]["content"]["application/json"]["schema"]
+    response = check["responses"]["200"]["content"]["application/json"]["schema"]
+    require(set(request["required"]) == {"phase", "action", "number", "sourceNumber", "sourceId", "sourceItemId"})
+    require(response["required"] == ["verified"] and response["properties"]["verified"]["enum"] == ["permission", "result"])
+    actions = {"create-from-aa": "ABSTU", "edit": "A", "send": "A", "withdraw": "A",
+               "approve": "ABSTUC", "unapprove": "ABSTUD"}
+    require(set(request["properties"]["action"]["enum"]) == set(actions))
+    require(len(entries) == len(actions) and {e["action"] for e in entries} == set(actions))
+    for e in entries:
+        action = e["action"]
+        create, edit = action == "create-from-aa", action == "edit"
+        args = ["number", "date", "sourceNumber", "sourceItemId", "quantity"] if create else ["id", "baseline"]
+        if edit:
+            args.append("quantity")
+        require(e == dict(action=action, arguments=args, checkOperation=prefix+"aa-check", module="sup",
+                          lookupOperation=prefix+"by-number", postingOperation=prefix+"posting",
+                          operationId=prefix+action, readOnly=False, requiresConfirmation=True,
+                          routeKey="voucher:AB", session="service-self", source="AA",
+                          tool="sup.v_ab."+action, voucher="AB"))
+        side, method, path, op = operations[e["operationId"]]
+        tail = "" if create else "/{id}" if edit else "/{id}/" + action
+        require((side, method, path) == ("service", "put" if edit else "post", root+tail))
+        policy = op["x-online-permissions"]
+        require(policy["requiredActions"] == {"AA": "A", "AB": actions[action]})
+        require(policy.get("anyOfActions") == ({"AB": "BU"} if actions[action] == "A" else None))
+        yield action
+
+
 def verify(index, docs, report):
     version = index.pop("version")
     require(type(index["formatVersion"]) is int and index["formatVersion"] == 1 and index["scope"] == "identity-ab-v1")
@@ -319,6 +356,8 @@ def verify(index, docs, report):
     require(not params and number["minLength"] == 1 and number["maxLength"] == 20)
     summary = dict(version=version, model=index["browserModelVersion"], module=tool["module"],
                    tool=tool["tool"], limit=number["maxLength"])
+    if "onlineActions" in index:
+        summary["checks"] = list(purchase_actions(index["onlineActions"], operations))
     if "onlineTools" in index:
         entries = {e["tool"]: e for e in index["onlineTools"]}
         require(len(entries) == len(index["onlineTools"]))

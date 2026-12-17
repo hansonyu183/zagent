@@ -228,3 +228,9 @@ B 单独运行 `OIT_RELEASE_REPO=/path/to/clean/oit-go go test -race -count=1 ./
 
 - 独立操作员 API 和账套 SQL 对照 east、west 的 AB-1，金额分别为 11.25、22.50。重建宿主对象后同键回读同一 ID，同参数新键和另一账套新键各有独立记录。
 - 同键换账套、同账套同金额换单号、原金额变为 11.26 均冲突。操作员不符、east 撤权（独立 API 403）、west 创建人范围收窄（404）均不能回读。逐次核对响应仅含状态。独立 SQL 只见三个不同 ID，均为 waiting，决定和消费时间均为空。
+
+## AA 引用 AB 的受信只读核验
+
+从 [oit-go #266](https://github.com/hansonyu183/oit-go/blob/ae86e70/contracts/README.md) 起单独核对 onlineActions。受信宿主运行 `oit-tools -aa-check agent ledger operator`，私有标准输入先传同版本人浏览器登录，再传一份按上游 AAReceiptCheck 定义保存的原动作快照。限定建单、修改、送审、撤回、审核、反审核。要求在线身份、CSRF、已发布来源读取、AA 和 AB 读取资格、来源策略允许且动作策略要求确认。仅 POST aa-check，不开放办理路由，不给沙箱提供核验入口。
+
+permission 成功返回 confirmation-required，仍须逐次明确确认。result 成功只返回 snapshot-matched，不能证明请求 UUID 已执行，仍需按号和 ID 回读。其余情况停止，结果不明保留未决，禁止重投。当前未接动作原文签名、一次消费或办理，离线边界不变。
