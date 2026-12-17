@@ -141,8 +141,8 @@ python3 -B tests/scheduler/rated.py > rated.json
 | 普通对话首响 | 5 秒 | 缺真实模型经用户渠道返回首响 |
 | 简单 OIT 查询完成 | 15 秒 | 真实查询至沙箱完成 1957.575 ms，缺用户请求理解及结果回送 |
 | 复杂任务首次进度 | 10 秒 | 缺真实任务首次进度抵达用户的记录 |
-| Agent 间任务送达 | 3 秒 | 协作任务到十个冷沙箱 P95 2012.542 ms。已核对调度收件，发起端为受信验收驱动，未覆盖框架自主发起 |
-| 审批送达 | 5 秒 | 负责人可读取原请求 P95 2149.158 ms，缺实际通知送达回执 |
+| Agent 间任务送达 | 3 秒 | 协作任务到十个冷沙箱 P95 1843.112 ms。已核对调度收件，发起端为受信验收驱动，未覆盖框架自主发起 |
+| 审批送达 | 5 秒 | 负责人可读取原请求 P95 2056.436 ms，缺实际通知送达回执 |
 | 定时触发偏差 | 30 秒 | 冷启动至实际领取 1321.196 ms，达标 |
 
 剩余取证需要 #46 的真实员工入口及可用真实推理、#50 的通知送达记录、#51 的正式协作发起与审批链路。#126 的跨进程回读仍使用回环推理和测试传输。模型模拟、测试管道和脚本输出均不计作真实用户反馈。oit-go 重启归 #53。
@@ -150,7 +150,7 @@ python3 -B tests/scheduler/rated.py > rated.json
 | 主动故障 | 上限 | 计时结果 |
 |---|---:|---|
 | 专用虚拟服务器重启 | 300 秒 | 15.036 秒，含补齐遗漏和凭据核对 |
-| 协作待批重启管理和调度 | 120 秒 | 1.304223 秒，含相同请求和审批范围回读 |
+| 协作待批重启管理和调度 | 120 秒 | 1.311378 秒，含相同请求和审批范围回读 |
 | 运行沙箱强停 | 60 秒 | #93 后 1.921 秒续办。原超时记录保留在上文 |
 | 沙箱测试链路恢复 | 60 秒 | 5.081362 秒续办，含探测至完成上界 5.283020 秒 |
 
@@ -158,7 +158,7 @@ python3 -B tests/scheduler/rated.py > rated.json
 
 ## 真实协作待批与冷沙箱收件
 
-2026-12-17，候选 6237fee，macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2、Alpine 3.22.2。固定 [#125 f0be2ce](https://github.com/hansonyu183/zagent/tree/f0be2ce0de19797f5d59e1f02ebdd3dbdda62008) 与 [#52 组合适配器](recovery.md)，使用一次性归档树及独占空白引擎。准备上文镜像与环境，OIT_SRC 指向本地含 7c31386 的 oit-go 检出，回环服务使用临时端口。运行 [collaboration.sh](../tests/scheduler/collaboration.sh)，两种模式各使用独立合成 trial 账套，带竞态检测。保存[逐笔计时、状态与 SQL 回读](scheduler-collaboration.json)。
+2026-12-17，候选 579b1b7，macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2、Alpine 3.22.2。固定 [#125 f0be2ce](https://github.com/hansonyu183/zagent/tree/f0be2ce0de19797f5d59e1f02ebdd3dbdda62008) 与 [#52 组合适配器](recovery.md)，使用一次性归档树及独占空白引擎。准备上文镜像与环境，OIT_SRC 指向本地含 7c31386 的 oit-go 检出，回环服务使用临时端口。运行 [collaboration.sh](../tests/scheduler/collaboration.sh)，两种模式各使用独立合成 trial 账套，带竞态检测。保存[逐笔计时、状态与 SQL 回读](scheduler-collaboration.json)。
 
 ```sh
 LC_ALL=C GOPROXY=off tests/scheduler/collaboration.sh delivery
@@ -166,7 +166,7 @@ LC_ALL=C GOPROXY=off tests/scheduler/collaboration.sh restart
 ```
 
 - 收件组从首个建计划之前取库时钟，包含十项逐一建计划、事件入队、按批次登记 UUID 和 Ask、启动调度进程、排队及冷启动。十个容器初始均为 created。每个沙箱实际领取并检查任务文本、写入批次检查点，再上报 wait。终点为独立 SQL 观察到 waiting。十份检查点与原请求、被请求方、批次一一匹配，每批领取一轮。第二列计时从同一起点延续至原负责人 Review 读取正确范围、Approved 确认未放行。十次读取均发生在所有沙箱等待后。独立 psql 核对十条 pending。无真实通知或业务执行。
-- 重启组由 buyer 请求 load0 协作，bob 是 load0 负责人。受信验收驱动使用隔离 oit-go 登录和绑定，以合成员工决定测试内部接口。按原批次登记并核实待批后开始计时。仅终止本轮管理和调度进程，数据库及沙箱保持运行。管理新实例 113.017 ms 可用，1267.668 ms 完成调度探针，断开验收端原数据库连接后按同一审批 ID、任务 UUID 和负责人核对通过，累计 1304.223 ms。报告中的 scheduler_only 标识内层探针，外层 approval_restored_ms 包含重连和审批回读。
+- 重启组由 buyer 请求 load0 协作，bob 是 load0 负责人。受信验收驱动使用隔离 oit-go 登录和绑定，以合成员工决定测试内部接口。按原批次登记并核实待批后开始计时。仅终止本轮管理和调度进程，数据库及沙箱保持运行。管理新实例 115.796 ms 可用，1279.777 ms 完成调度探针，断开验收端原数据库连接后按同一审批 ID、任务 UUID 和负责人核对通过，累计 1311.378 ms。报告中的 scheduler_only 标识内层探针，外层 approval_restored_ms 包含重连和审批回读。
 - 批准前仅探针 2 写入完成账本。首次 Decide 批准，重复批准拒绝。Approved 复核原范围通过才发送原批次和轮次的 resume。批次 1 第二轮完成，SQL 完成凭据与账本 2、1 匹配。独立 psql 联查原审批、任务和批次为 approved、bob、done。审批响应和后续执行不计入恢复耗时。仅验证合成调度工作，不代表真实业务动作或人员渠道。
 
 ## 平台重启中的 AB 操作确认（#55 独立联验）

@@ -1,71 +1,71 @@
 {
-  "candidate": "6237fee",
+  "candidate": "579b1b7",
   "dependency": "f0be2ce",
   "delivery": {
     "rows": [
       {
         "agent": "load0",
         "id": 1,
-        "delivery_ms": 1996.78,
-        "review_ms": 2148.154
+        "delivery_ms": 1840.298,
+        "review_ms": 2014.947
       },
       {
         "agent": "load1",
         "id": 2,
-        "delivery_ms": 1951.024,
-        "review_ms": 2127.599
+        "delivery_ms": 1841.251,
+        "review_ms": 2034.534
       },
       {
         "agent": "load2",
         "id": 3,
-        "delivery_ms": 2011.701,
-        "review_ms": 2148.673
+        "delivery_ms": 1803.737,
+        "review_ms": 2053.729
       },
       {
         "agent": "load3",
         "id": 4,
-        "delivery_ms": 2004.461,
-        "review_ms": 2149.158
+        "delivery_ms": 1843.112,
+        "review_ms": 1955.207
       },
       {
         "agent": "load4",
         "id": 5,
-        "delivery_ms": 2001.595,
-        "review_ms": 2049.418
+        "delivery_ms": 1765.275,
+        "review_ms": 2054.521
       },
       {
         "agent": "load5",
         "id": 6,
-        "delivery_ms": 1907.126,
-        "review_ms": 2147.12
+        "delivery_ms": 1758.906,
+        "review_ms": 2055.2
       },
       {
         "agent": "load6",
         "id": 7,
-        "delivery_ms": 1987.304,
-        "review_ms": 2147.693
+        "delivery_ms": 1813.614,
+        "review_ms": 2055.862
       },
       {
         "agent": "load7",
         "id": 8,
-        "delivery_ms": 1968.784,
-        "review_ms": 2069.646
+        "delivery_ms": 1796.483,
+        "review_ms": 1974.673
       },
       {
         "agent": "load8",
         "id": 9,
-        "delivery_ms": 2012.542,
-        "review_ms": 2088.832
+        "delivery_ms": 1836.072,
+        "review_ms": 1995.436
       },
       {
         "agent": "load9",
         "id": 10,
-        "delivery_ms": 1948.61,
-        "review_ms": 2108.304
+        "delivery_ms": 1840.394,
+        "review_ms": 2056.436
       }
     ],
-    "delivery_p95_ms": 2012.542,
-    "review_p95_ms": 2149.158,
+    "delivery_p95_ms": 1843.112,
+    "review_p95_ms": 2056.436,
     "sql": [
       "buyer|load0|pending||load0|f|pending|purchase|waiting",
       "buyer|load1|pending||load1|f|pending|purchase|waiting",
@@ -94,10 +94,10 @@
       "2|done"
     ],
     "probe_id": 2,
-    "management_ms": 113.017,
-    "restored_ms": 1267.668,
+    "management_ms": 115.796,
+    "restored_ms": 1279.777,
     "within_120s": true,
-    "approval_restored_ms": 1304.223,
+    "approval_restored_ms": 1311.378,
     "completion": {
       "phases": [
         "queued",
@@ -113,7 +113,7 @@
       ]
     },
     "sql": [
-      "buyer|load0|approved|bob|load0|f|pending|1797511381.505610|done"
+      "buyer|load0|approved|bob|load0|f|pending|1797511526.211889|done"
     ]
   }
 }
