@@ -38,6 +38,7 @@ func New(socket, image string, isAdmin func(*http.Request) bool) http.Handler {
 		mux.HandleFunc("POST "+base+"/"+action, m.operation(action))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if !isAdmin(r) {
 			w.WriteHeader(403)
 			return
@@ -116,20 +117,23 @@ func (m *manager) operation(action string) http.HandlerFunc {
 }
 
 func configuration(w http.ResponseWriter, r *http.Request) (resources, bool) {
-	var config struct{ CPUs, MemoryMiB int64 }
+	var config map[string]int64
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&config) != nil || dec.Decode(new(any)) != io.EOF || config.CPUs < 1 || config.CPUs > 128 || config.MemoryMiB < 16 || config.MemoryMiB > 1048576 {
+	err := dec.Decode(&config)
+	cpus, memory := config["cpus"], config["memoryMiB"]
+	if err != nil || dec.Decode(new(any)) != io.EOF || len(config) != 2 ||
+		cpus < 1 || cpus > 128 || memory < 16 || memory > 1048576 {
 		w.WriteHeader(400)
 		return resources{}, false
 	}
 
-	return resources{config.CPUs * 1e9, config.MemoryMiB << 20, config.MemoryMiB << 20}, true
+	return resources{cpus * 1e9, memory << 20, memory << 20}, true
 }
 
 func (m *manager) create(ctx context.Context, id string, limits resources) int {
 	return m.engine(ctx, "POST", "containers/create?name=zagent-"+id, map[string]any{
 		"Image": m.image, "WorkingDir": "/workspace", "Labels": map[string]string{owner: id},
+		"Volumes": map[string]struct{}{"/workspace": {}},
 		"HostConfig": struct {
 			resources
 			NetworkMode          string
@@ -141,6 +145,10 @@ func (m *manager) create(ctx context.Context, id string, limits resources) int {
 			SecurityOpt: []string{"no-new-privileges"}, Init: true, PidsLimit: 256,
 		},
 	}, nil)
+}
+
+func (c container) outcome() map[string]any {
+	return map[string]any{"exitCode": c.State.ExitCode, "oomKilled": c.State.OOMKilled, "startError": c.State.Error != ""}
 }
 
 func (m *manager) status(w http.ResponseWriter, ctx context.Context, c container) {
@@ -160,12 +168,11 @@ func (m *manager) status(w http.ResponseWriter, ctx context.Context, c container
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
-		"id": c.ID, "status": c.State.Status,
-		"exitCode": c.State.ExitCode, "oomKilled": c.State.OOMKilled, "startError": c.State.Error != "",
-		"memoryMiB": c.HostConfig.Memory >> 20, "cpus": c.HostConfig.NanoCPUs / 1e9,
-		"cpuUsageNS": stats.CPUStats.CPUUsage.TotalUsage, "memoryBytes": stats.MemoryStats.Usage,
-	})
+	result := c.outcome()
+	result["id"], result["status"] = c.ID, c.State.Status
+	result["memoryMiB"], result["cpus"] = c.HostConfig.Memory>>20, c.HostConfig.NanoCPUs/1e9
+	result["cpuUsageNS"], result["memoryBytes"] = stats.CPUStats.CPUUsage.TotalUsage, stats.MemoryStats.Usage
+	json.NewEncoder(w).Encode(result)
 }
 
 // Only emit lifecycle metadata. Docker attributes, exec arguments, stderr
@@ -194,8 +201,8 @@ func (m *manager) logs(w http.ResponseWriter, ctx context.Context, c container) 
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
-		"events": events, "startedAt": c.State.StartedAt, "finishedAt": c.State.FinishedAt,
-		"exitCode": c.State.ExitCode, "oomKilled": c.State.OOMKilled, "startError": c.State.Error != "",
-	})
+	result := c.outcome()
+	result["events"] = events
+	result["startedAt"], result["finishedAt"] = c.State.StartedAt, c.State.FinishedAt
+	json.NewEncoder(w).Encode(result)
 }
