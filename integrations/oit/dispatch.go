@@ -8,7 +8,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/hansonyu183/oit-go/authority"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
 	"github.com/hansonyu183/zagent/integrations/oit/firstsend"
 	"github.com/hansonyu183/zagent/integrations/oit/presence"
 )

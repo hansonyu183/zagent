@@ -13,16 +13,16 @@ dispatch, err := employeehost.Bind(deps, employee.Channel{
 if err != nil {
     return employee.ChannelReceipt{}, err
 }
-return dispatch(r, input)
+return dispatch(authority.WithSession(r), input)
 ```
 
-启动时装配一次，两个员工入口共享返回的 dispatch。deps 来自同一在线会话签发端。使用相互独立的消息、状态和会话密钥。binary 和 socket 必须是受信配置的绝对路径。按[管理命令契约](https://github.com/hansonyu183/zagent/blob/1e4f009/docs/management.md)在独占目录部署，使用同版本 zagent-presence。仅 [channel.Manage](https://github.com/hansonyu183/zagent/blob/1e4f009/adapters/channel/manage.go) 处理私有管道和命令结果。不得从请求填充路径或目标。
+启动时装配一次，两个员工入口共享返回的 dispatch。deps 通过 authority.New 指向原登录使用的回环 OIT 实例。消息和状态密钥相互独立，OIT 会话密钥只归服务端。binary 和 socket 必须是受信配置的绝对路径。按[管理命令契约](https://github.com/hansonyu183/zagent/blob/1e4f009/docs/management.md)在独占目录部署，使用同版本 zagent-presence。仅 [channel.Manage](https://github.com/hansonyu183/zagent/blob/1e4f009/adapters/channel/manage.go) 处理私有管道和命令结果。不得从请求填充路径或目标。
 
 probe 由 C 提供，类型为 `func(context.Context, authority.Actor) (employee.AgentEntry, error)`。每次按当前本人绑定探测，不得缓存上次入口。[Freehand 接收端](../employeehost/freehand.go)复核原消息和来源权限。status 或 wake 返回 probe 仅允许在线复核后再次探测。channel.ErrDenied 立即停止，channel.ErrUnconfirmed 表示未确认，保留原键等待核验。管理中断时已就绪的入口仍可直达。
 
 ## 调用约定
 
-宿主用在线员工请求、现有 Dependencies 及 [firstsend.Request](first-send.md) 调用 `channel.Dispatch(r, deps, input)`。聊天和业务页共用同一渠道库，重试须保留原 clientRequestId、正文及引用。会话失效后由本人重新登录。只把结果返回当前获权调用方。
+宿主用在线员工请求、authority.Client 及 [firstsend.Request](first-send.md) 调用 `channel.Dispatch(authority.WithSession(r), deps, input)`。聊天和业务页共用同一渠道库，重试须保留原 clientRequestId、正文及引用。会话失效后由本人重新登录。只把结果返回当前获权调用方。
 
 | 注入项 | 约束 |
 | --- | --- |

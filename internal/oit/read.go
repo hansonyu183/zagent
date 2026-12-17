@@ -69,11 +69,11 @@ func exchangeJSON(req *http.Request, ledger, token string, out any) error {
 }
 
 func (s *Service) verify(ctx context.Context, id Identity, token string) error {
-	var actual Identity
-	if err := s.get(ctx, id.Ledger, token, "_session", &actual); err != nil {
+	actual, err := s.current(ctx, id.Ledger, Login{Token: token})
+	if err != nil {
 		return err
 	}
-	if actual != id || actual.Operator == "" || actual.Ledger == "" {
+	if actual != id {
 		return ErrDenied
 	}
 	return nil

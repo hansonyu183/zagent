@@ -9,7 +9,7 @@ import (
 
 func TestAACheckPhase(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/api/v1/sup/v_ab/aa-check" || r.Header.Get("X-OIT-Client") != "service" || r.Header.Get("X-OIT-Ledger") != "east" || r.Header.Get("X-CSRF-Token") != "csrf" || r.Header.Get("Authorization") != "Bearer proof" {
+		if r.Method != "POST" || (r.URL.Path != "/api/v1/sup/v_ab/permissions" && r.URL.Path != "/api/v1/sup/v_ab/results") || r.Header.Get("X-OIT-Client") != "service" || r.Header.Get("X-OIT-Ledger") != "east" || r.Header.Get("X-CSRF-Token") != "csrf" || r.Header.Get("Authorization") != "Bearer proof" {
 			t.Error("wrong AA verifier")
 			w.WriteHeader(403)
 			return

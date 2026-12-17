@@ -73,7 +73,7 @@ func TestLivePurchase(t *testing.T) {
 	}
 	tool := file("TOOL_FD")
 	service := exec.CommandContext(ctx, filepath.Join(dir, "oit-tools"), "-confirm-current")
-	service.Env = append(os.Environ(), "OIT_URL="+relay.URL, "OIT_AGENT_KEY="+strings.Repeat("aa", 32), "ZAGENT_OIT_SEAL_KEY="+strings.Repeat("bb", 32))
+	service.Env = append(os.Environ(), "OIT_URL="+relay.URL, "OIT_DELEGATION_KEY="+strings.Repeat("aa", 32), "ZAGENT_OIT_SEAL_KEY="+strings.Repeat("bb", 32))
 	service.Stdin, service.Stdout, service.Stderr = tool, tool, os.Stderr
 	must(service.Start())
 	defer func() { service.Process.Kill(); service.Wait() }()

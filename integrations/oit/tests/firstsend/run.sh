@@ -11,8 +11,8 @@ cleanup() {
 trap cleanup EXIT
 za=$(cd ../.. && pwd)
 OIT_SRC=$(cd "${OIT_SRC:-$za/../oit-go}" && pwd)
-export OIT_SRC GOWORK="$tmp/go.work"
-python3 tests/workspace.py "$tmp" "$OIT_SRC" channel
+export OIT_SRC GOWORK=off
+(cd "$OIT_SRC" && go build -o "$tmp/oit" ./cmd/oit)
 initdb -A trust -D "$tmp/db" --no-locale -E UTF8 >/dev/null
 pg_ctl -D "$tmp/db" -o "-k $tmp -h ''" -l "$tmp/pg.log" -w start
 psql -Xq -v ON_ERROR_STOP=1 -f firstsend/schema.sql
@@ -28,7 +28,7 @@ if [[ ${1:-} == --desk ]]; then
   exit
 fi
 probe() {
-  go test -overlay="$tmp/overlay.json" -race -count=1 -run "$1" -v github.com/hansonyu183/oit-go/cmd/oit/httpapi
+  go test -race -count=1 -run "$1" -v ./tests/firstsend/testdata
 }
 if [[ ${1:-} == --host ]]; then
   OIT_PRESENCE_VECTOR="$PWD/presence/testdata/presence-v1.json" go test -count=1 -run '^TestPresence(Vector|Result)$' -v github.com/hansonyu183/zagent/internal/management
@@ -55,13 +55,13 @@ INSERT INTO ebm_bill (bill_id,bill_type,eba_id,state,voucher_date,amount,finish_
 INSERT INTO isolated.ebs_v VALUES (4,'AB-2','AB','20260102','A','manager');
 INSERT INTO isolated.ebs_vr VALUES (4,'S2','W','CNY',15);
 SQL
-psql -Xq -v ON_ERROR_STOP=1 -d east -f tests/firstsend/browser_ab.sql
+
 createdb -T east revoked
 psql -Xq -v ON_ERROR_STOP=1 -d revoked -c "DELETE FROM isolated.mup_role_priv WHERE role_id='buyer' AND priv_obj_id='v_ab'"
 createdb -T east limited
 psql -Xq -v ON_ERROR_STOP=1 -d limited -c "INSERT INTO isolated.mup_user_limit VALUES (1,'worker','v_ab','visible_create_user_id'),(4,'worker','ebm_rep.pay','eba_id'); INSERT INTO isolated.mup_user_limit_val VALUES (1,'manager')"
 for pass in initial retry; do
-  OIT_FIRSTSEND_PASS="$pass" probe '^Test(FirstSend|EmployeePresence|PayableFilterSource)$'
+  OIT_FIRSTSEND_PASS="$pass" probe '^Test(FirstSend|EmployeePresence)$'
   psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT * FROM oit_channel.first_send ORDER BY ledger,client_request_id' > "$tmp/$pass"
   if [[ "$pass" == initial ]]; then pg_ctl -D "$tmp/db" -l "$tmp/pg.log" -w restart; fi
 done

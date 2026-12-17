@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hansonyu183/oit-go/signedproof"
+	"github.com/hansonyu183/zagent/integrations/oit/signedproof"
 )
 
 type Document struct {

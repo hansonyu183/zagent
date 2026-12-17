@@ -20,9 +20,9 @@ root = Path(__file__).resolve().parents[2]
 src = Path(os.environ["OIT_SRC"]).resolve()
 mysql = Path(os.environ["MYSQL_HOME"]).resolve()
 if (sp.check_output(["git", "-C", src, "rev-parse", "HEAD"], text=True).strip()
-        != "7fdbe789b8a5855edd63d35fe39395c25536e371"
+        != "505ba02552592f23a21960ee8c9caae500086947"
         or sp.check_output(["git", "-C", src, "status", "--porcelain"])):
-    raise SystemExit("expected clean oit-go 7fdbe78")
+    raise SystemExit("expected clean oit-go 505ba02")
 sys.path.insert(0, str(src / "tests/receipt"))
 import run as fixture
 
@@ -106,15 +106,16 @@ def exercise(tmp, env):
         tool, current = socket.socketpair()
         for sock in (parent, requests, tool, current):
             stack.callback(sock.close)
-        console = start("oit-confirm", ["-config", config, "-seed", seed, "-confirm", tmp/"zagent-confirm",
+        upstream = start("oit-server", ["-config", config], env, stderr=sp.PIPE)
+        if not select.select([upstream.stderr], [], [], 10)[0]:
+            raise TimeoutError("OIT startup")
+        addr = re.search(rb"OIT listening on 127\.0\.0\.1:(\d+)", upstream.stderr.readline())
+        if not addr:
+            raise RuntimeError("OIT startup failed")
+        console = start("oit-confirm", ["-oit", "127.0.0.1:"+addr[1].decode(), "-seed", seed, "-confirm", tmp/"zagent-confirm",
                        "-decision", tmp/"decision", "-requests-fd", str(requests.fileno()),
                        "-current-fd", str(current.fileno())], {"PATH": env["PATH"]}, stdin=slave,
                        pass_fds=(requests.fileno(), current.fileno()), stderr=sp.PIPE)
-        if not select.select([console.stderr], [], [], 10)[0]:
-            raise TimeoutError("OIT startup")
-        addr = re.search(rb"OIT listening on 127\.0\.0\.1:(\d+)", console.stderr.readline())
-        if not addr:
-            raise RuntimeError("OIT startup failed")
         fd = dict(PARENT_FD=str(parent.fileno()), TOOL_FD=str(tool.fileno()), CURRENT_FD=str(current.fileno()))
         if agent:
             socket_path = os.environ["ZA43_SOCKET"]
@@ -173,9 +174,7 @@ def main(tmp):
     fixture.BASE = "42ca14542bbb04b2c8a9fdc222efc9cc70b7a6e0"
     fixture.prepare(tmp, root)
     module = root / "integrations/oit"
-    sp.run([sys.executable, module / "tests/workspace.py", tmp, src], check=True)
-    sp.run(["go", "build", "-o", tmp / "oit-confirm", "./cmd/oit-confirm"], cwd=module,
-           env=dict(os.environ, GOWORK=str(tmp / "go.work")), check=True)
+    sp.run(["go", "build", "-o", tmp / "oit-confirm", "./cmd/oit-confirm"], cwd=module, check=True)
     sp.run(["go", "build", "-tags", "oit_wait", "-o", str(tmp)+"/", "./cmd/oit-tools", "./cmd/oit-purchase",
             "./cmd/zagent", "./cmd/zagent-confirm"], cwd=root, check=True)
     sp.run(["go", "test", "-c", "-tags", "oit_wait", "-o", tmp / "purchase", "./tests/oit/livepurchase"],

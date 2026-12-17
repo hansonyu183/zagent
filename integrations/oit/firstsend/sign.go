@@ -8,8 +8,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/hansonyu183/oit-go/authority"
-	"github.com/hansonyu183/oit-go/signedproof"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
+	"github.com/hansonyu183/zagent/integrations/oit/signedproof"
 )
 
 // Sign never creates a mapping. It requires an online actor and a dedicated
@@ -18,7 +18,7 @@ func Sign(ctx context.Context, db *sql.DB, key ed25519.PrivateKey, actor authori
 	if len(key) != ed25519.PrivateKeySize {
 		return "", authority.ErrUnavailable
 	}
-	digest, ok := m.binding(purpose, string(actor.Ledger))
+	digest, ok := m.binding(purpose, actor.Ledger)
 	if !ok {
 		return "", authority.ErrInvalidInput
 	}
@@ -27,7 +27,7 @@ func Sign(ctx context.Context, db *sql.DB, key ed25519.PrivateKey, actor authori
 	}
 	now := time.Now().Unix()
 	return signedproof.Sign(key, Claims{
-		Audience: audience, Purpose: purpose, Ledger: string(actor.Ledger), Operator: string(actor.Operator),
+		Audience: audience, Purpose: purpose, Ledger: actor.Ledger, Operator: actor.Operator,
 		MessageID: m.MessageID, ConversationID: m.ConversationID, Fingerprint: digest, Issued: now, Expires: now + lifetime,
 	})
 }
@@ -66,7 +66,7 @@ func checkSources(ctx context.Context, db *sql.DB, actor authority.Actor, id, co
 	}
 	if selection != nil {
 		var rows Selection
-		if json.Unmarshal(selection, &rows) != nil || !rows.valid(string(actor.Ledger)) {
+		if json.Unmarshal(selection, &rows) != nil || !rows.valid(actor.Ledger) {
 			return authority.ErrConflict
 		}
 		if err := rows.check(ctx, sources, actor); err != nil {

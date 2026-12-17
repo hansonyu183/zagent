@@ -147,7 +147,7 @@ func TestLiveGrant(t *testing.T) {
 	reject(west, wg, old.Token)
 	registry := database(t, "_grants")
 	var revoked int
-	must(t, registry.QueryRow(ctx, "SELECT count(*) FROM oit_agent.binding WHERE agent='buyer' AND revoked_at IS NOT NULL").Scan(&revoked))
+	must(t, registry.QueryRow(ctx, "SELECT count(*) FROM oit_delegation.binding WHERE client='buyer' AND revoked_at IS NOT NULL").Scan(&revoked))
 	if revoked != 2 {
 		t.Fatal("missing revoke records")
 	}

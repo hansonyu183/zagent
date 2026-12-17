@@ -10,7 +10,7 @@ import (
 
 // CheckReminder binds a trusted host's configured pair to a live #47 lease.
 // The free-form task never selects either principal or the operation.
-func CheckReminder(ctx context.Context, tx pgx.Tx, monitor, recipient oit.Binding, batch scheduler.Batch, resource string) error {
+func CheckReminder(ctx context.Context, tx pgx.Tx, monitor, recipient oit.Binding, batch scheduler.Batch, resource string, delegated bool) error {
 	var ok bool
 	err := tx.QueryRow(ctx, available+`SELECT EXISTS(
  SELECT FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
@@ -31,6 +31,14 @@ func CheckReminder(ctx context.Context, tx pgx.Tx, monitor, recipient oit.Bindin
 	}
 	if !ok {
 		return oit.ErrDenied
+	}
+	if delegated {
+		var people roster
+		err := tx.QueryRow(ctx, `SELECT people FROM org_snapshots WHERE ledger=$1 AND problem='' AND checked_at>clock_timestamp()-$2::interval FOR SHARE`, monitor.Ledger, interval).Scan(&people)
+		m, r := people[monitor.Operator], people[recipient.Operator]
+		if err != nil || !m.available() || m.Employee != "" && !m.Employed || !r.available() || !r.Employed {
+			return oit.ErrDenied
+		}
 	}
 	for _, a := range []string{monitor.Agent, recipient.Agent} {
 		if scheduler.Allowed(ctx, tx, a, resource) != nil {

@@ -1,43 +1,28 @@
-// Compiled only in the private oit-go archive. Use its signed test receiver.
-package httpapi
+package channel_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/hansonyu183/oit-go/internal/identity"
-	"github.com/hansonyu183/oit-go/internal/infra/postgres"
 	"github.com/hansonyu183/zagent/adapters/channel"
 	"github.com/hansonyu183/zagent/integrations/oit"
+	"github.com/hansonyu183/zagent/integrations/oit/authority"
 	"github.com/hansonyu183/zagent/integrations/oit/firstsend"
 	"github.com/hansonyu183/zagent/integrations/oit/presence"
 )
 
 func TestEmployeeTiming(t *testing.T) {
 	root := os.Getenv("PGHOST")
-	db, err := postgres.Open("oit_channel", "dbname=postgres")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	dir := &sourceOperatorDirectory{operator: identity.Operator{ID: "worker", State: "A"}}
-	deps := Dependencies{Authenticator: identity.NewAuthenticator(dir), SessionKey: bytes.Repeat([]byte{1}, 32)}
-	session, err := (sessions{key: deps.SessionKey}).issue(identity.Actor{Ledger: "east", Operator: "worker"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := ServiceRequest(http.MethodPost, "east", "/", nil)
-	r.Header.Set("Authorization", "Bearer "+session.Token)
-	r.Header.Set("X-CSRF-Token", session.CSRFToken)
+	db := database(t, "dbname=postgres")
+	deps, _ := server(t, "east", "east", false)
+	r := online(t, deps, "east", "worker")
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +66,7 @@ func TestEmployeeTiming(t *testing.T) {
 	probes := 0
 	c := employee.Channel{DB: db, MessageKey: key, PresenceKey: sign,
 		Manage: channel.Manage(root+"/zagent-presence", socket, employee.EntryPending, employee.EntrySleeping, employee.EntryReady),
-		Probe: func(context.Context, identity.Actor) (employee.AgentEntry, error) {
+		Probe: func(context.Context, authority.Actor) (employee.AgentEntry, error) {
 			probes++
 			if probes <= 2 {
 				return nil, nil

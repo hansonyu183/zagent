@@ -1,6 +1,6 @@
 # 主账套组织与应付监控（#48）
 
-按 [#48](https://github.com/hansonyu183/zagent/issues/48)，计划配置、收件人、调度、去重及提醒归 ZAgent。OIT 仅按当前授权范围判断业务是否匹配。plan 绑定既有授权范围，不能凭匹配结果直接发送。
+按 [#48](https://github.com/hansonyu183/zagent/issues/48)，计划配置、收件人、业务日、可见范围交集、调度、去重及提醒均归 ZAgent。OIT 按各自当前身份和数据范围返回通用业务查询结果。
 
 [组织契约 #19](https://github.com/hansonyu183/zagent/issues/19) · [人员变化 #5](https://github.com/hansonyu183/zagent/issues/5) · [验收 #48](https://github.com/hansonyu183/zagent/issues/48) · [绑定与授权](oit-identity.md)
 
@@ -8,7 +8,7 @@
 
 管理服务 cmd/zagent 启动时初始化组织目录。管理端不保存 OIT 密码或离线组织凭证，冷启动等待已配置 OIT_ADMIN 的 POST /sessions 登录。该会话连接后立即刷新，此后每五分钟及同账套用户连接时刷新。重登替换定时任务，退出该会话或过期后停止。普通用户只触发信号，不接收目录。管理员仍通过 POST /governance/sync 提交空对象手动刷新，响应 created 为本次新增的候选数。首次连接前先登记专属账号和已有用户的关联，见[治理说明](governance.md)。
 
-按 [oit-go #267](https://github.com/hansonyu183/oit-go/blob/ccb71c3/docs/organization.md) 在主账套开启 organization 并核对结构。仅在线管理员通过 GET /api/v1/_admin/organization 读取同一完整快照。失败不发布，不能以部分目录补齐。state 只管该账套，重新启用不恢复旧授权。按 employeeId 关联的部门和岗位不覆盖治理模板。仅 employment=departed（app_emp.stop_flag=Y）触发主账套离职。superiors 包含间接关系，selfRelation 不代表顶级，直属及明确无上级均保持未知。无人登录时持续拉取仍缺授权。
+按 [oit-go #274](https://github.com/hansonyu183/oit-go/blob/505ba02552592f23a21960ee8c9caae500086947/docs/organization.md) 在主账套开启 organization 并核对结构。仅在线管理员通过 GET /api/v1/_admin/organization 读取同一完整快照。失败不发布，不能以部分目录补齐。state 只管该账套，重新启用不恢复旧授权。按 employeeId 关联的部门和岗位不覆盖治理模板。仅 employment=departed（app_emp.stop_flag=Y）触发主账套离职。superiors 包含间接关系，selfRelation 不代表顶级，直属及明确无上级均保持未知。无人登录时持续拉取仍缺授权。
 
 ## 独立规则
 
@@ -30,11 +30,13 @@
 
 停用保留原任务和提交引用。独立 Agent 在负责人交接期间由人员门禁暂停，不修改协作任务的撤回或暂停标志。仅有临时组合树接入了 #122 的任务登记与核验，缺失该适配时调度器拒绝协作任务。
 
-隔离复跑使用 [协作环境](../tests/rpc/collaboration.md) 的 Codex 回环镜像 za49:host-codex，独占引擎和 alice、bot 两个空的 256 MiB 配额卷，保留本机回环端口 18737 给合成账套。设置 ZAGENT_SOCKET 和指向干净 7c31386 检出的 OIT_SRC，在干净的仓库根目录执行 python3 -B -m tests.oit.inflight。合成离职事件只验证宿主联动，正式连接与手动刷新由管理服务负责。
+隔离复跑使用 [协作环境](../tests/rpc/collaboration.md) 的 Codex 回环镜像 za49:host-codex，独占引擎和 alice、bot 两个空的 256 MiB 配额卷，保留本机回环端口 18737 给合成账套。设置 ZAGENT_SOCKET 和指向干净 505ba02 检出的 OIT_SRC，在干净的仓库根目录执行 python3 -B -m tests.oit.inflight。合成离职事件只验证宿主联动，正式连接与手动刷新由管理服务负责。
 
 ## 业务 4 的监控边界
 
-按上述 #267 配置计划授权。受信宿主每次执行 `oit-tools -payable-monitor agent ledger operator plan recipient recipient-operator`，私有标准输入仅一份原始 #47 Batch 后关闭。由宿主独立注入 OIT_AGENT_KEY 与本计划的 ZAGENT_MONITOR_CREDENTIAL。按当前发布契约 POST /api/v1/_agent/payable-monitor，服务端确定账套当天、双方现权交集及 C 类逾期命中。无登录令牌、明细或在线回退。核验前后均要求有效专属及本人绑定、计划、租约、交接和平台权限。输出同下，发送前须另行核验。
+受信宿主每次执行 `oit-tools -payable-monitor agent ledger operator plan recipient recipient-operator`，私有标准输入仅传一份原始 #47 Batch。宿主指定双方及计划，设置 ZAGENT_LEDGER_TIMEZONE 为账套时区并配置[委托密钥与密封密钥](oit-identity.md)。旧计划密钥不能换取明细读取权。
+
+双方绑定均须明确获批 payable-open。查询前后检查批次、计划、交接、平台授权和五分钟内有效的主账套组织快照。收件人须确认在职，监控账号关联员工时也须确认在职。分别换取只读短令牌，在受信进程分页 GET /api/v1/ebm/ebm_rep.pay/C/open。按账单编号及业务字段一致性求交，仅取早于账套当天的正余额。每页独立核权，不保证跨请求同一快照。读取失败或授权不明时停止。明细不交模型、不落库。输出同下，命中仍需在实际投递前重新核验。
 
 ### 独立在线检查
 
@@ -66,7 +68,7 @@ CheckDispatchIn 与 Directory.CheckDispatch 共用同一关系判定。跨人员
 
 ### 隔离组合
 
-在专用本机 PostgreSQL 上设置 PGHOST=127.0.0.1、PGPORT 和测试登录环境，预留回环 39558。OIT_SRC 指向含 7c31386 的本地仓库，ZAgent 需已有 #122 的 5f80bd3 对象。运行 `tests/oit/dispatch.sh`。脚本取已提交 HEAD 和固定候选的临时组合，复用 #120 的 TaskSchema、CheckTask 及 #47 实际事件计划。四名合成用户分别在线登录，人员上下级由合成快照提供，不代表已接入权威人员来源。
+在专用本机 PostgreSQL 上设置 PGHOST=127.0.0.1、PGPORT 和测试登录环境，预留回环 39558。OIT_SRC 指向含 505ba02 的本地仓库，ZAgent 需已有 #122 的 5f80bd3 对象。运行 `tests/oit/dispatch.sh`。脚本取已提交 HEAD 和固定候选的临时组合，复用 #120 的 TaskSchema、CheckTask 及 #47 实际事件计划。四名合成用户分别在线登录，人员上下级由合成快照提供，不代表已接入权威人员来源。
 
 SQL 独立核对父子 UUID、派发人、执行人及原批次。直属与跨级可登记，无关系和调岗后的旧上级被拒，回滚后任务和批次都不存在。新上级可登记。调岗前的任务继续用执行人本人的在线会话核对 AB-1，与独立 API 及 SQL 比对。撤销来源权限后另一旧任务被拒且不返回明细，撤销平台工具权限后新任务不可领取。上下级关系不授予查询权。
 

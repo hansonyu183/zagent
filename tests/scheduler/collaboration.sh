@@ -6,7 +6,7 @@ scenario=collaboration
 export ZA55_MODE=${1:-restart}
 [[ $ZA55_MODE == restart || $ZA55_MODE == delivery ]]
 tree=$(git merge-tree --write-tree HEAD f0be2ce0de19797f5d59e1f02ebdd3dbdda62008)
-revision=7c31386c0200c1d895a436dac12e310b9c5b155e
+revision=505ba02552592f23a21960ee8c9caae500086947
 . tests/scheduler/oit.sh
 cp tests/recovery/testdata/task.go internal/scheduler/
 cp tests/scheduler/testdata/collaboration.go internal/collaboration/restart_test.go

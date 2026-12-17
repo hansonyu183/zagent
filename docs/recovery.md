@@ -112,7 +112,7 @@ GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/r
 
 仅覆盖恢复的 `tool:oit` 计划，操作固定为 [#80 的 identity-ab-v1 离线 AB 按号只读](oit-offline-ab.md)。授权单位是本次恢复、计划、批次、发生标识和下一领取轮次。OIT 身份下未声明资源或仅声明调度权限的历史计划、未支持的 `operation:oit:*` 均不放行。不可改写资源名来绕过核验。其他资源仍走原平台策略。工具、数据库及宿主账号仅供受信运维使用，不能授予渠道、沙箱或任务作者。
 
-1. 隔离恢复并核实身份，在恢复库重新绑定和显式授权。为每个恢复库使用一个独立的宿主私有目录（同一受信系统账号所有、0700，受信父目录）。恢复、调度和工具进程分别配置同一个绝对 Unix 套接字路径 `ZAGENT_AB_SOCKET`。三个进程不要共享密钥环境。只在独立工具进程中按原绑定服务配置 `OIT_URL`（受信本机 oit-go）、`OIT_AGENT_KEY` 和 `ZAGENT_OIT_SEAL_KEY`（恢复库当前 32 字节密封密钥的十六进制表示）。工具进程的 PGDATABASE 指向恢复库，启动 `go run ./cmd/zagent-ab-check`。不向恢复或调度进程传入工具密钥、会话或单据内容。
+1. 隔离恢复并核实身份，在恢复库重新绑定和显式授权。为每个恢复库使用一个独立的宿主私有目录（同一受信系统账号所有、0700，受信父目录）。恢复、调度和工具进程分别配置同一个绝对 Unix 套接字路径 `ZAGENT_AB_SOCKET`。三个进程不要共享密钥环境。只在独立工具进程中按原绑定服务配置 `OIT_URL`（受信本机 oit-go）、`OIT_DELEGATION_KEY` 和 `ZAGENT_OIT_SEAL_KEY`（恢复库当前 32 字节密封密钥的十六进制表示）。工具进程的 PGDATABASE 指向恢复库，启动 `go run ./cmd/zagent-ab-check`。不向恢复或调度进程传入工具密钥、会话或单据内容。
 2. 仅受信管理员根据当前权威业务记录逐项核实操作、账套、操作员及单号。在恢复库登记下面的目标。禁止从任务正文、主账套、旧快照或在线会话推断。每次导入会生成独立的 recovery_source.instance，旧登记不随备份导入。核对快照、计划、批次 ID 与 occurrence，确认未取消、转出或完成。第一次可领取轮次为历史和当前 attempt 较大值加 2（恢复隔离加 1，领取再加 1）。后续重试按当时的 attempt 加 1 独立核实登记。不能复用旧轮次或更换原业务目标。冻结登记和管理变更，撤销及状态变化仍以工具实时校验为准。
 
 ```sql
@@ -201,7 +201,7 @@ GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/r
 
 ### 协作审批快照隔离（#52 与 #122 草稿联验）
 
-在专用回环 PostgreSQL 18.4 设置 PGHOST、PGPORT、PGUSER、PGPASSWORD 和空闲的 ZA52_PORT，运行 `tests/recovery/collaboration.sh`。脚本在临时目录合成当前提交与 [#122](https://github.com/hansonyu183/zagent/pull/122) 已审候选 `f47fd6e`，复用其合成 trial 账套、oit-go `7c31386` 登录和协作接口夹具。只运行带竞态检测的 TestCollaborationRollback。
+在专用回环 PostgreSQL 18.4 设置 PGHOST、PGPORT、PGUSER、PGPASSWORD 和空闲的 ZA52_PORT，运行 `tests/recovery/collaboration.sh`。脚本在临时目录合成当前提交与 [#122](https://github.com/hansonyu183/zagent/pull/122) 已审候选 `f47fd6e`，复用其合成 trial 账套、oit-go `505ba02` 登录和协作接口夹具。只运行带竞态检测的 TestCollaborationRollback。
 
 - buyer 向 bob 的一条请求待批、一条已批准，向独立 Agent audit 的一条请求由当时负责人 bob 待审。分别通过 Review 和 Approved 核实范围后导出同一份平台库快照。
 - 当前库拒绝第一条、撤销第二条。按 #122 夹具将 audit 负责人改为 alice，原待批 ID 仍在，bob 无法查看或批准，alice 可查看。恢复后按原 ID 查当前库并由独立 psql 回读，三条分别为 rejected、revoked、pending。前两条由 bob 决定并记录决定时间，只有 revoked 记录停止时间，待批无决定人或时间。

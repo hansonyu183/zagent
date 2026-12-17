@@ -148,6 +148,7 @@ func readOrganization(ctx context.Context, ledger string) (organization.Snapshot
 			if p.Employee == "" {
 				return snapshot, oit.ErrUnavailable
 			}
+			p.Employed = row.Employment == "active"
 			p.ConfirmedDeparture = row.Employment == "departed"
 		case "unknown":
 		default:

@@ -38,7 +38,7 @@ def prepare(stack, ledger, schema):
     subprocess.run(["go", "build", "-o", root / "first", "./cmd/zagent-first-install"], check=True)
     subprocess.run(["go", "test", "-race", "-tags", "collaboration", "-c", "-o", root / "driver",
                     "./tests/rpc"], check=True)
-    for db, path in (("postgres_grants", src / "internal/agentgrant/schema.sql"), ("postgres_" + ledger, schema)):
+    for db, path in (("postgres_grants", src / "internal/delegation/schema.sql"), ("postgres_" + ledger, schema)):
         subprocess.run(["createdb", db], env=host, check=True)
         subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", db, "-v", "amount=11.25", "-f", path], env=host, check=True)
     with socket.socket() as sock:

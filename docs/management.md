@@ -87,4 +87,4 @@ ZAGENT_IMAGE=postgres:17-alpine tests/management/run.sh
 * 工具宿主监听 `ZAGENT_CONFIRM_CURRENT_SOCKET`。每次决定管理端从等待记录取原执行键，发一个 JSON 字符串。工具按同一 Current 规则重核本人、现权与原基线，成功用 `json.NewEncoder(conn).Encode(evidence)` 写一份 management.OperationEvidence（最多 4096 字节）后关闭，失败直接关闭。仅传绑定、操作名与目标、参数、版本的摘要。缺来源保持等待。
 * 操作名为 `operation:oit:` 加 tool。按号只读与 oit-go #266 onlineActions 六项分别绑定，禁止复用批准。办理需要工具用原在线会话做 aa-check permission 和相应来源复核。核查本身不能登记为办理。管理端不签发、不执行业务。员工展示及签发接线、环境密钥轮换和工具现权服务需分别落实。
 
-定向测试使用全新合成 PostgreSQL 库 za46decision。PGHOST 与 ZA46_CONFIRM_BIN 指向同一独占绝对目录，内置本次构建的 zagent 和 zagent-confirm。设置 OIT_CONFIRM_VECTOR 指向 oit-go 的 internal/confirmation/testdata/confirmation-v1.json，运行 `go test -count=1 -run '^Test(DecisionHost|ConfirmationVector)$' ./internal/management`。进程测试使用临时签名及合成来源，不调用业务接口。
+定向测试使用全新合成 PostgreSQL 库 za46decision。PGHOST 与 ZA46_CONFIRM_BIN 指向同一独占绝对目录，内置本次构建的 zagent 和 zagent-confirm。验签使用 integrations/oit/tests/confirmation-v1.json，运行 `go test -count=1 -run '^Test(DecisionHost|ConfirmationVector)$' ./internal/management`。进程测试使用临时签名及合成来源，不调用业务接口。

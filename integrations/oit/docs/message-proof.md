@@ -11,7 +11,7 @@
 | deliver | messageId、conversationId、首次 entry、原 text、空 context、单一 AB 引用、AB 选中记录或应付明细筛选，无 replyTo | 纯文本 fingerprint 为 SHA-256(首次入口 UTF-8 字节 + 单个零字节 + 原文 UTF-8 字节) 的小写十六进制，必须与首发记录和实际交付分别一致 |
 | read | 仅原 messageId、conversationId | 不传正文、入口或 fingerprint。只能回读，不能启动执行 |
 
-按环境单独预置 OIT 消息专用 Ed25519 公钥，私钥仅由受信渠道宿主持有。不得使用确认密钥、请求自带密钥或样本密钥。证明不表达批准或业务授权。两类证明共用[编码](https://github.com/hansonyu183/oit-go/blob/7fdbe789b8a5855edd63d35fe39395c25536e371/signedproof/envelope.go)，不共用信任。
+按环境单独预置 OIT 消息专用 Ed25519 公钥，私钥仅由受信渠道宿主持有。不得使用确认密钥、请求自带密钥或样本密钥。证明不表达批准或业务授权。两类证明共用[编码](../signedproof/envelope.go)，不共用信任。
 
 proof 是 `payload.signature`，最长 2048 字节。两段分别为 UTF-8 JSON 和 Ed25519 对第一段 ASCII 字节签名的无填充 base64url。先验签再解析。固定 aud 为 `zagent.freehand`，purpose 见表。ledger、operator、messageId、conversationId 都是非空字符串。iat、exp 为 Unix 整数秒，0 < iat ≤ C 当前时间 < exp，最长 60 秒。过期后重新在线核验，沿用原 ID。
 

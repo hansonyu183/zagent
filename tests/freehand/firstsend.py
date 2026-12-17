@@ -17,7 +17,7 @@ MODULE = Path(__file__).resolve().parents[2] / "integrations/oit"
 
 def source():
     src = Path(os.getenv("OIT_SRC", "../oit-go")).resolve()
-    rev = "7fdbe789b8a5855edd63d35fe39395c25536e371"
+    rev = "505ba02552592f23a21960ee8c9caae500086947"
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src, text=True).strip() == rev
     assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=src)
     return src
@@ -43,26 +43,9 @@ def signer(root, src, host):
         env=channel,
         check=True,
     )
-    overlay = root / "overlay.json"
-    fixture_go = Path(__file__).resolve().parent / "testdata/prepare.go"
-    subprocess.run([sys.executable, MODULE / "tests/workspace.py", root, src, fixture_go], check=True)
-    channel["GOWORK"] = str(root / "go.work")
-    subprocess.run(
-        [
-            "go",
-            "test",
-            "-c",
-            "-o",
-            root / "sign",
-            "-mod=readonly",
-            f"-overlay={overlay}",
-            "./cmd/oit/httpapi",
-        ],
-        cwd=src,
-        env=channel,
-        check=True,
-    )
-
+    subprocess.run(["go", "build", "-o", root / "oit", "./cmd/oit"], cwd=src, check=True)
+    subprocess.run(["go", "test", "-c", "-o", root / "sign", "./integrations/oit/tests/firstsend/testdata"],
+                   env=channel, check=True)
     return files, channel
 
 
