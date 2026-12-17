@@ -22,7 +22,11 @@ func (l Library) RunClient(ctx context.Context, agent string, argv []string) err
 		if json.Unmarshal(line, &q) != nil {
 			return nil, invalid
 		}
-		data, e := l.use(ctx, client{sandbox: agent}, q.Action, q.Tool, []byte(q.Input))
+		c := client{sandbox: agent}
+		if q.Tool == Nextcloud && q.Action != "inspect" && len(q.Input) <= maxInput {
+			c.container = id
+		}
+		data, e := l.use(ctx, c, q.Action, q.Tool, []byte(q.Input))
 		return map[string]any{"code": Code(e), "data": data}, nil
 	})
 }

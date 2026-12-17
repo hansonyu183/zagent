@@ -218,7 +218,7 @@ func (s *Service) BrowserReceipts(ctx context.Context, p BrowserSession, args ma
 	return rows, nil
 }
 
-type openItem struct {
+type OpenItem struct {
 	PartyID, BrandID, Amount, Settled, Balance string
 	BillID                                     int64 `json:",omitempty"`
 	Count                                      int   `json:",omitempty"`
@@ -230,7 +230,7 @@ func (s *Service) OpenPayables(ctx context.Context, p BrowserSession, view strin
 	return s.openPayables(ctx, p, view, fields, User)
 }
 
-func (s *Service) openPayables(ctx context.Context, p BrowserSession, view string, fields map[string]string, kind Kind) ([]openItem, error) {
+func (s *Service) openPayables(ctx context.Context, p BrowserSession, view string, fields map[string]string, kind Kind) ([]OpenItem, error) {
 	if view != "parties" && view != "bills" || fields == nil {
 		return nil, ErrDenied
 	}
@@ -243,7 +243,7 @@ func (s *Service) openPayables(ctx context.Context, p BrowserSession, view strin
 		return nil, err
 	}
 	body := map[string]any{"domain": "party-ledgers", "kind": "DX", "view": view, "limit": 20, "fields": fields}
-	result := []openItem{}
+	result := []OpenItem{}
 	seen := map[string]bool{}
 	for {
 		raw, err := json.Marshal(body)
@@ -251,7 +251,7 @@ func (s *Service) openPayables(ctx context.Context, p BrowserSession, view strin
 			return nil, ErrDenied
 		}
 		var page struct {
-			Items []openItem
+			Items []OpenItem
 			Next  json.RawMessage
 		}
 		if err := s.browser(ctx, p, "ebm/ebm_rep.pay/books/"+view+"/read", raw, &page); err != nil {
