@@ -17,6 +17,23 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+func TestPayableCheck(t *testing.T) {
+	if PayableCheck(nil) != nil {
+		t.Fatal("missing checker must stay unavailable")
+	}
+	blocked := errors.New("source unavailable")
+	var got oit.Binding
+	check := PayableCheck(func(_ context.Context, b oit.Binding) error {
+		got = b
+		return blocked
+	})
+	for _, scope := range []freehand.Scope{{Ledger: "trial", Operator: "worker", Agent: "alice"}, {Ledger: "other", Operator: "buyer", Agent: "bob"}} {
+		if check(context.Background(), scope) != blocked || got.Agent != scope.Agent || got.Ledger != scope.Ledger || got.Operator != scope.Operator {
+			t.Fatal("current binding or denial lost")
+		}
+	}
+}
+
 func TestFirstSend(t *testing.T) {
 	path := os.Getenv("ZA40_PREPARED")
 	if path == "" {
@@ -69,7 +86,7 @@ func TestFirstSend(t *testing.T) {
 	payable := os.Getenv("ZA40_PAYABLE") == "1"
 	checks := 0
 	if payable {
-		b.Inbox.CheckPayables = func(ctx context.Context, s freehand.Scope) error {
+		b.Inbox.CheckPayables = PayableCheck(func(ctx context.Context, s oit.Binding) error {
 			checks++
 			cmd := exec.CommandContext(ctx, os.Getenv("PGHOST")+"/sign", "-test.run=^TestPayableAccess$")
 			cmd.Env = []string{"PGHOST=" + os.Getenv("PGHOST"), "PGUSER=postgres", "ZA40_LEDGER=" + s.Ledger, "ZA40_OPERATOR=" + s.Operator}
@@ -86,7 +103,7 @@ func TestFirstSend(t *testing.T) {
 				t.Fatal("missing upstream decision")
 				return denied
 			}
-		}
+		})
 	}
 	pair, entry, want := messages[:2], "chat", "recorded"
 	switch os.Getenv("ZA40_PHASE") {

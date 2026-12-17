@@ -31,6 +31,17 @@ type Receiver struct {
 	CheckSource      func(ctx context.Context, scope freehand.Scope, purpose, messageID, conversationID string) error
 }
 
+// PayableCheck adapts the trusted host's checker to Inbox.CheckPayables.
+// The binding comes exclusively from the current authenticated Inbox scope.
+func PayableCheck(check func(context.Context, oit.Binding) error) func(context.Context, freehand.Scope) error {
+	if check == nil {
+		return nil
+	}
+	return func(ctx context.Context, s freehand.Scope) error {
+		return check(ctx, oit.Binding{Agent: s.Agent, Identity: oit.Identity{Ledger: s.Ledger, Operator: s.Operator}})
+	}
+}
+
 var denied = errors.New("invalid OIT message proof")
 
 // Decode exact keys once at every level. The standard struct decoder folds
