@@ -24,7 +24,7 @@ def calls_log(cid):
     return docker("exec", cid, "sh", "-ec", "if test -f collab.calls; then cat collab.calls; fi")
 
 
-def prepare(stack, ledger, schema):
+def prepare(stack, ledger, schema, *, suite="./tests/rpc", tags="collaboration"):
     assert not docker("ps", "-aq")
     settings = dict(ZAGENT_SOCKET=os.environ["ZAGENT_SOCKET"], ZAGENT_RPC_GATEWAY="https://gateway.test/v1",
                     ZAGENT_FREEHAND_GATEWAY="https://gateway.test/v1")
@@ -36,8 +36,7 @@ def prepare(stack, ledger, schema):
     src = Path(os.environ["OIT_SRC"]).resolve()
     subprocess.run(["go", "build", "-mod=readonly", "-o", root / "oit", "./cmd/oit"], cwd=src, check=True)
     subprocess.run(["go", "build", "-o", root / "first", "./cmd/zagent-first-install"], check=True)
-    subprocess.run(["go", "test", "-race", "-tags", "collaboration", "-c", "-o", root / "driver",
-                    "./tests/rpc"], check=True)
+    subprocess.run(["go", "test", "-race", "-tags", tags, "-c", "-o", root / "driver", suite], check=True)
     for db, path in (("postgres_grants", src / "internal/agentgrant/schema.sql"), ("postgres_" + ledger, schema)):
         subprocess.run(["createdb", db], env=host, check=True)
         subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", db, "-v", "amount=11.25", "-f", path], env=host, check=True)
@@ -139,19 +138,20 @@ def verify(stack, scenario, signed):
     assert evidence(False) == links
 
 
+def processes(cid):
+    lines = docker("top", cid, "-eo", "pid,comm").splitlines()
+    return {tuple(line.split(maxsplit=1)) for line in lines[1:]}
+
+
+def wait_marker(cid, marker):
+    docker("exec", cid, "sh", "-ec",
+           f"for i in $(seq 80); do test ! -s {marker} || exit 0; sleep .1; done; exit 1")
+
+
 def verify_withdrawal(root, driver, targets, scenario):
     cross = scenario == "Dispatch"
 
-    def processes(agent):
-        lines = docker("top", targets[agent], "-eo", "pid,comm").splitlines()
-        return {tuple(line.split(maxsplit=1)) for line in lines[1:]}
-
-    def wait_marker(agent):
-        marker = "collab.calls" if agent == "buyer" else "running"
-        docker("exec", targets[agent], "sh", "-ec",
-               f"for i in $(seq 80); do test ! -s {marker} || exit 0; sleep .1; done; exit 1")
-
-    baseline = {a: processes(a) for a in (("alice",) if cross else ("alice", "bob"))}
+    baseline = {a: processes(targets[a]) for a in (("alice",) if cross else ("alice", "bob"))}
     with subprocess.Popen([root / "driver", f"-test.run=^Test{scenario}$", "-test.timeout=90s"], env=driver,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         for agent in (("alice",) if cross else ("bob", "buyer", "alice")):
@@ -160,11 +160,11 @@ def verify_withdrawal(root, driver, targets, scenario):
                 line = proc.stdout.readline().strip()
                 assert line == phase + " " + agent, line
                 if phase == "running":
-                    wait_marker(agent)
+                    wait_marker(cid, "collab.calls" if agent == "buyer" else "running")
                     if cross:
-                        wait_marker("buyer")
+                        wait_marker(targets["buyer"], "collab.calls")
                     if agent != "buyer":
-                        running = processes(agent) - baseline[agent]
+                        running = processes(cid) - baseline[agent]
                         assert {"python", FRAMEWORK[agent], "sleep"} <= {name for _, name in running}, running
                 else:
                     assert sql(driver, f"""SELECT state FROM scheduler_batches WHERE agent='{agent}'
@@ -182,7 +182,7 @@ def verify_withdrawal(root, driver, targets, scenario):
         assert proc.returncode == 0, out
     for agent in baseline:
         cid = targets[agent]
-        live = processes(agent)
+        live = processes(cid)
         assert live == baseline[agent], live
         docker("exec", cid, "sh", "-ec", "test -s running && test ! -e late")
     rows = sql(driver, """

@@ -9,14 +9,19 @@ from tests.tools.acceptance import docker
 FRAMEWORK = {"worker": "freehand", "lead": "pi", "manager": "codex", "peer": "pi"}
 
 
-def verify(stack):
-    root, driver, govern = prepare(stack, "east", "tests/oit/identity.sql")
+def personnel(stack, **build):
+    root, driver, govern = prepare(stack, "east", "tests/oit/identity.sql", **build)
     # Preserve D's per-agent schedule/reader policies. Only RPC needs shell.
     govern("template", name="runtime", rules={"tool:shell": "allow"})
     govern("assign", scope="department:rpc", template="runtime")
     for agent, framework in FRAMEWORK.items():
         govern("create", id=agent, kind="user", ledger="east", operator=agent,
                department="rpc" if framework != "freehand" else "finance")
+    return root, driver, govern
+
+
+def verify(stack):
+    root, driver, govern = personnel(stack)
     with subprocess.Popen([root / "driver", "-test.timeout=120s"], env=driver, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         line = proc.stdout.readline().strip()
