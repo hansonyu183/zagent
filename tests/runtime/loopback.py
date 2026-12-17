@@ -34,8 +34,9 @@ class Gateway(Chat, Responses):
                 if all(s in str(history[-1]) for s in ("trial ds_012 S1", "2025-10-01", "2026-01-31")):
                     stage = "scoped"
             else:
-                turns = [m["content"] for m in history if m["role"] != "system"]
-                if turns == ["ds_012 报表余额合计 10.0000"]:
+                turns = [m for m in history if m["role"] != "system"]
+                text = {"type": "text", "text": "ds_012 报表余额合计 10.0000"}
+                if turns == [{"role": "user", "content": [text]}]:
                     stage = "total-only"
             with open("/workspace/collab.calls", "a") as log:
                 print(stage, file=log)
