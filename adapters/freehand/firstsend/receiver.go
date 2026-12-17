@@ -23,38 +23,91 @@ import (
 // Receiver is configured only by the trusted host. MessageKey must be
 // provisioned separately from confirmation keys and incoming messages.
 type Receiver struct {
-	Inbox       freehand.Inbox
-	Platform    *pgxpool.Pool
-	MessageKey  ed25519.PublicKey
-	CheckSource func(ctx context.Context, scope freehand.Scope, purpose, messageID, conversationID string) error
+	Inbox      freehand.Inbox
+	Platform   *pgxpool.Pool
+	MessageKey ed25519.PublicKey
+	// Supply oit.CheckABReference from the trusted host. Nil denies document use.
+	CheckABReference func(context.Context, oit.Binding, string, string) error
+	CheckSource      func(ctx context.Context, scope freehand.Scope, purpose, messageID, conversationID string) error
+}
+
+// PayableCheck adapts the trusted host's checker to Inbox.CheckPayables.
+// The binding comes exclusively from the current authenticated Inbox scope.
+func PayableCheck(check func(context.Context, oit.Binding) error) func(context.Context, freehand.Scope) error {
+	if check == nil {
+		return nil
+	}
+	return func(ctx context.Context, s freehand.Scope) error {
+		return check(ctx, oit.Binding{Agent: s.Agent, Identity: oit.Identity{Ledger: s.Ledger, Operator: s.Operator}})
+	}
 }
 
 var denied = errors.New("invalid OIT message proof")
 
-func (r Receiver) DeliverPrepared(ctx context.Context, raw []byte, proof string) error {
-	var m freehand.Message
-	fields := map[string]any{
-		"messageId": &m.MessageID, "conversationId": &m.ConversationID,
-		"entry": &m.Entry, "text": &m.Text, "context": &m.Context,
-	}
-	invalid := errors.New("invalid prepared text message")
+// Decode exact keys once at every level. The standard struct decoder folds
+// case, ignores extras and overwrites duplicate keys.
+func object(raw []byte, zeroOrOne bool, fields map[string]any) bool {
 	d := json.NewDecoder(bytes.NewReader(raw))
-	if token, err := d.Token(); err != nil || token != json.Delim('{') || !utf8.Valid(raw) {
-		return invalid
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return false
 	}
-	// Match exact keys once. The standard struct decoder folds case and
-	// silently replaces duplicate fields.
 	for d.More() {
 		token, err := d.Token()
 		key, _ := token.(string)
 		dst, ok := fields[key]
 		if err != nil || !ok || d.Decode(dst) != nil {
-			return invalid
+			return false
 		}
 		delete(fields, key)
+		if zeroOrOne && d.More() {
+			return false
+		}
 	}
-	if _, err := d.Token(); err != nil || len(fields) != 0 || m.Context == nil || d.Decode(new(any)) != io.EOF {
-		return invalid
+	_, err := d.Token()
+	return err == nil && (zeroOrOne || len(fields) == 0) && d.Decode(new(any)) == io.EOF
+}
+
+func prepared(raw []byte) (freehand.Message, error) {
+	var m freehand.Message
+	var contextRaw, doc, selection, filters json.RawMessage
+	if !utf8.Valid(raw) || !object(raw, false, map[string]any{
+		"messageId": &m.MessageID, "conversationId": &m.ConversationID,
+		"entry": &m.Entry, "text": &m.Text, "context": &contextRaw,
+	}) || !object(contextRaw, true, map[string]any{"document": &doc, "selection": &selection, "filters": &filters}) {
+		return m, denied
+	}
+	if filters != nil {
+		var f freehand.PayableFilters
+		if !object(filters, false, map[string]any{"ledger": &f.Ledger, "report": &f.Report, "supplier": &f.Supplier, "due_through": &f.DueThrough}) {
+			return m, denied
+		}
+		m.Context.Filters = &f
+	} else if selection != nil {
+		var rows []json.RawMessage
+		if json.Unmarshal(selection, &rows) != nil || rows == nil || len(rows) > freehand.MaxSelection {
+			return m, denied
+		}
+		m.Context.Selection = make([]freehand.Selected, len(rows))
+		for i, raw := range rows {
+			d := &m.Context.Selection[i]
+			if !object(raw, false, map[string]any{"ledger": &d.Ledger, "type": &d.Type, "number": &d.Number, "id": &d.ID}) {
+				return m, denied
+			}
+		}
+	} else if doc != nil {
+		var d freehand.Document
+		if !object(doc, false, map[string]any{"ledger": &d.Ledger, "type": &d.Type, "number": &d.Number}) {
+			return m, denied
+		}
+		m.Context.Document = &d
+	}
+	return m, nil
+}
+
+func (r Receiver) DeliverPrepared(ctx context.Context, raw []byte, proof string) error {
+	m, err := prepared(raw)
+	if err != nil {
+		return err
 	}
 	digest := m.Fingerprint()
 	b, err := r.authorized(proof, "deliver", m.MessageID, m.ConversationID, hex.EncodeToString(digest[:]))
@@ -77,6 +130,12 @@ func (r Receiver) authorized(proof, purpose, id, conversation, digest string) (f
 	who, err := verify(r.MessageKey, proof, purpose, id, conversation, digest, time.Now().Unix())
 	if err != nil || r.Platform == nil || r.CheckSource == nil {
 		return freehand.Inbox{}, denied
+	}
+	r.Inbox.CheckAB = func(ctx context.Context, s freehand.Scope, number string) error {
+		if r.CheckABReference == nil {
+			return denied
+		}
+		return r.CheckABReference(ctx, oit.Binding{Agent: s.Agent, Identity: who}, s.Ledger, number)
 	}
 	r.Inbox.Current = func(ctx context.Context, op, mid, cid string) (freehand.Scope, error) {
 		if op != purpose || mid != id || cid != conversation {
