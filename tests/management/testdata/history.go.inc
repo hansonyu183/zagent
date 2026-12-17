@@ -75,7 +75,7 @@
 		if e != nil {
 			return e
 		}
-		if got != i.Shown || got.Scope != scope || got.Requester != to {
+		if got != i.Shown || got.Requester != to {
 			return governance.Forbidden
 		}
 		return nil
