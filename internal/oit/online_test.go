@@ -39,7 +39,7 @@ func TestOnlineDX(t *testing.T) {
 	must(t, err)
 	b := Binding{"buyer", Identity{"east", "finance"}}
 	must(t, s.Reserve(ctx, b, User, true))
-	login := browserLogin(t, browserModel(t), b.Ledger, b.Operator)
+	login := oittest.BrowserLogin(t, browserModel(t), b.Ledger, b.Operator)
 	must(t, s.Connect(ctx, b, login["data"].(map[string]any)["token"].(string)))
 	mode := os.Getenv("ZA45_MODE")
 	var cmd *exec.Cmd
