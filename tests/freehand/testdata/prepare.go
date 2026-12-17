@@ -81,6 +81,10 @@ func TestPrepareSigned(t *testing.T) {
 	} else {
 		messages = append(messages, prepare("two", "chat", next, ""))
 	}
+	if os.Getenv("ZA49_HOLD") == "1" {
+		ref.Selection = m.Message.Context.Selection
+		messages = append(messages, prepare("held", "business", "held-marker", ""))
+	}
 	data, err := json.Marshal(messages)
 	check(err)
 	check(os.WriteFile(os.Getenv("ZA40_PREPARED"), data, 0600))
