@@ -48,6 +48,10 @@ D 每次核实在线员工证明、受众及对应动作后，以已认证的 `o
 - 私库登记和平台准入不在一个事务。登记后若原启动已结束，保留未决及原消息 ID，返回 ErrUnknown。仍可对已取得的入口另签 Read，沿用原身份、入口和来源现权读取原回执，不唤醒、不补投。没有终态时仍为未知。此处不提供外部纯查询接口，也不证明[全渠道已排空](runtime-drain.md)。
 - 管理进程可停机，平台库、私有库和沙箱引擎仍须可用。此处未接跨进程传输，不能据此宣称渠道可达或推理成功。
 
+按 [Inbox 升级流程](freehand.md)停旧进程，在独立私有库执行完整的 `freehand.Schema`。普通收件也读取会话固定版本，关闭个人记忆仍须升级。热态在同一连接检查可读列、可写事务及表级 INSERT、UPDATE，核对 `memory_version` 为非空 bigint 且默认 0、`preferences` 为可空无默认值的 jsonb，以及有效的 `freehand_revisions` 唯一索引的键和非空偏好条件。缺失或不符时入口不可用，不触发唤醒。探测不读取消息行、不执行升级或授权，也不改变 `Receiver.Inbox.PersonalMemory`（默认关闭）。
+
+运行 `python3 -B -m tests.runtime.inbox_probe`，复用纯文本库升级夹具，在临时 PostgreSQL 验证升级前后就绪、缺列、索引不符、只读和收件权限，独立比对五条合成记录。无需沙箱或模型。
+
 沿用用户首次安装隔离条件，在新卷运行 `python3 -B -m tests.runtime.probe`。验收使用合成入口策略和临时读证明，仅在探测后独立回读不存在的消息 ID。
 
 定向复验用新的 za-data-alice 卷和上文 tests/runtime/host.Dockerfile 的断网回环镜像，运行 `python3 -B -m tests.runtime.channel_boot`。签名消息完成后，在下一条消息登记与命令之间停机。分别核对完成回执与未决记录、容器保持停止、同 ID 重启后旧入口拒绝新登记及重新探测后的新消息。使用合成签名和策略，不覆盖渠道映射与用户界面。

@@ -12,6 +12,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Host struct {
@@ -44,22 +45,12 @@ func (h Host) Probe(ctx context.Context, id oit.Identity) (*firstsend.Receiver, 
 	if !state.AdapterReady {
 		return nil, unavailable
 	}
-
-	// Check the private claim and completion store without reading a single
-	// message or reserving a delivery. A pool Ping alone accepts an empty DB.
-	if _, err := r.Inbox.DB.Exec(ctx, `SELECT ledger,operator_id,message_id,agent,conversation,fingerprint,ab_number,ab_selection,payable_filters,turn,native_session,reply
- FROM freehand_messages LIMIT 0`); err != nil {
+	db, err := r.Inbox.DB.Acquire(ctx)
+	if err != nil {
 		return nil, unavailable
 	}
-	var ready bool
-	err = r.Inbox.DB.QueryRow(ctx, `SELECT current_setting('transaction_read_only')='off'
- AND has_table_privilege('freehand_messages','INSERT')
- AND has_table_privilege('freehand_messages','UPDATE')
- AND EXISTS (SELECT FROM pg_index WHERE indrelid='freehand_messages'::regclass
-   AND indisprimary AND indisvalid)
- AND EXISTS (SELECT FROM pg_index WHERE indrelid='freehand_messages'::regclass
-   AND indexrelid='freehand_pending'::regclass AND indisunique AND indisvalid)`).Scan(&ready)
-	if err != nil || !ready {
+	defer db.Release()
+	if !inboxReady(ctx, db) {
 		return nil, unavailable
 	}
 
@@ -89,4 +80,33 @@ func (h Host) Probe(ctx context.Context, id oit.Identity) (*firstsend.Receiver, 
 		return nil
 	}
 	return &r, nil
+}
+
+// Even with personal memory off, a fresh claim reads the pinned version.
+// Check the upgraded private store without reading messages or reserving work.
+func inboxReady(ctx context.Context, db *pgxpool.Conn) bool {
+	if _, err := db.Exec(ctx, `SELECT ledger,operator_id,message_id,agent,conversation,fingerprint,
+ ab_number,ab_selection,payable_filters,turn,native_session,reply,memory_version,preferences
+ FROM freehand_messages LIMIT 0`); err != nil {
+		return false
+	}
+	var ready bool
+	err := db.QueryRow(ctx, `SELECT current_setting('transaction_read_only')='off'
+ AND has_table_privilege('freehand_messages','INSERT')
+ AND has_table_privilege('freehand_messages','UPDATE')
+ AND EXISTS (SELECT FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+   WHERE a.attrelid='freehand_messages'::regclass AND a.attname='memory_version'
+   AND a.atttypid='bigint'::regtype AND a.attnotnull AND pg_get_expr(d.adbin,d.adrelid)='0')
+ AND EXISTS (SELECT FROM pg_attribute WHERE attrelid='freehand_messages'::regclass
+   AND attname='preferences' AND atttypid='jsonb'::regtype AND NOT attnotnull AND NOT atthasdef)
+ AND EXISTS (SELECT FROM pg_index WHERE indrelid='freehand_messages'::regclass
+   AND indisprimary AND indisvalid)
+ AND EXISTS (SELECT FROM pg_index WHERE indrelid='freehand_messages'::regclass
+   AND indexrelid='freehand_pending'::regclass AND indisunique AND indisvalid)
+ AND EXISTS (SELECT FROM pg_index WHERE indrelid='freehand_messages'::regclass
+   AND indexrelid='freehand_revisions'::regclass AND indisunique AND indisvalid
+   AND ARRAY(SELECT pg_get_indexdef(indexrelid,k,false) FROM generate_series(1,indnkeyatts) k)
+       = ARRAY['ledger','operator_id','agent','memory_version']
+   AND pg_get_expr(indpred,indrelid,true)='preferences IS NOT NULL')`).Scan(&ready)
+	return err == nil && ready
 }

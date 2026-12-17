@@ -183,7 +183,7 @@ docker image rm za40:native
 
 ### 本人偏好记忆（#44 草稿）
 
-在受信 Freehand 宿主停机升级私有库 `freehand.Schema` 后，为本人入口设置 `Receiver.Inbox.PersonalMemory = true`。沿用 `firstsend.Receiver.DeliverPrepared` 和 `Read` 的签名、ResolveSelf、现权与原 ID，所有收件进程须统一版本。当前未启用外部渠道，热态探测尚未覆盖新增的 memory_version、preferences 和 freehand_revisions。管理服务和沙箱均不持有记忆库连接。
+在受信 Freehand 宿主停机升级私有库 `freehand.Schema` 后，为本人入口设置 `Receiver.Inbox.PersonalMemory = true`。沿用 `firstsend.Receiver.DeliverPrepared` 和 `Read` 的签名、ResolveSelf、现权与原 ID，所有收件进程须统一版本。当前未启用外部渠道。[宿主热态探测](freehand-install.md#受信宿主的本地入口探测)核对升级结果，不改变本人偏好开关。管理服务和沙箱均不持有记忆库连接。
 
 本人在无附件 chat 中用 `/记忆 记住 格式 表格` 新建，`/记忆` 查看，`/记忆 表` 搜索，`/记忆 修改 格式 列表` 更新，`/记忆 忘记 格式` 删除。格式、语言、详略和顺序仅接受[指定值](../adapters/freehand/memory.go)。不采集自由文本、业务资料、工具输出或模型自述。命令在原登记事务内本地回执，保留此前来源范围，不生成原生轮次。变更按本人账套、操作员和 Agent 保存版本快照，并发争用同版最多提交一次。忘记从当前快照移除，原消息和变更历史保留，回读仍须复核现权。
 
