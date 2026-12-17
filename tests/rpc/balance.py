@@ -19,7 +19,7 @@ def verify(stack):
     subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", "postgres_trial", "-f", "tests/oit/ds_012.sql"],
                    env=driver, check=True)
     config = json.loads((root / "config").read_text())
-    config["ledgers"][0]["reports"] = True
+    config["ledgers"][0].update(reports=True, partyLedgers=True)
     (root / "config").write_text(json.dumps(config))
     govern("template", name="runtime", rules={"tool:shell": "allow"})
     for dept in ("buy", "finance"):
