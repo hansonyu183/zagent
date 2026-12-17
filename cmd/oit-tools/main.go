@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
@@ -148,6 +149,7 @@ func (h *host) sandboxClient(ctx context.Context, handle func([]byte) reply) err
 var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 
 func main() {
+	monitor := flag.Bool("monitor-online", false, "private online check only: agent ledger operator plan recipient recipient-operator")
 	agentOnline := flag.Bool("freehand-online", false, "private browser logins for a running sandbox: agent ledger operator")
 	online := flag.Bool("online", false, "private browser sign-in then scoped reads: agent ledger operator module")
 	payables := flag.Bool("payables", false, "online payable sign-in and verified filters on private stdin: agent ledger operator")
@@ -174,7 +176,11 @@ func main() {
 		return
 	}
 	byKey := *resume || *deliver
-	if *online {
+	if *monitor {
+		if flag.NArg() != 6 || slices.Contains(flag.Args(), "") {
+			log.Fatal("invalid monitor arguments")
+		}
+	} else if *online {
 		if flag.NArg() != 4 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" || (flag.Arg(3) != "sup" && flag.Arg(3) != "ebm") {
 			log.Fatal("expected agent ledger operator and sup or ebm")
 		}
@@ -201,14 +207,16 @@ func main() {
 		log.Fatal("invalid database configuration")
 	}
 	defer db.Close()
-	if *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
+	if *monitor || *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
 		service, err := oit.New(ctx, db, os.Getenv("OIT_URL"), nil, nil)
 		h := host{agent: flag.Arg(0), db: db, service: service}
 		if err != nil {
 			log.Fatal("online database unavailable")
 		}
 		in := json.NewDecoder(os.Stdin)
-		if *agentOnline {
+		if *monitor {
+			err = h.monitorOnline(ctx, flag.Args(), in, out)
+		} else if *agentOnline {
 			err = h.freehandOnline(ctx, flag.Arg(1), flag.Arg(2), in, out)
 		} else if *online {
 			err = h.serveOnline(ctx, flag.Arg(1), flag.Arg(2), flag.Arg(3), in, out)
