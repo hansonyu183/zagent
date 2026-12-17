@@ -73,7 +73,7 @@ func TestQueuedRestart(t *testing.T) {
 	}
 	db := open("")
 	_, err := db.Exec(ctx, governance.Schema+scheduler.Schema+`
- INSERT INTO gov_agents(id,department,enabled) VALUES('buyer','test',true);
+ INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES('buyer','test','east','worker',true);
  INSERT INTO gov_templates VALUES('read','{"tool:scheduler":"allow","tool:oit":"allow"}');
  INSERT INTO gov_assignments VALUES('agent:buyer','read');`)
 	must(err)
@@ -97,11 +97,15 @@ func TestQueuedRestart(t *testing.T) {
 		Tools []string
 		Rows  []oit.Receipt
 	}](t, cmd)
-	queue := func(q scheduler.Request) any {
+	send := func(q scheduler.Request) scheduler.Reply {
 		t.Helper()
 		raw, err := json.Marshal(q)
 		must(err)
-		v := (scheduler.Queue{DB: db}).Handle(ctx, "buyer", q.Action == "tick", raw)
+		return (scheduler.Queue{DB: db}).Handle(ctx, "buyer", q.Action == "tick", raw)
+	}
+	queue := func(q scheduler.Request) any {
+		t.Helper()
+		v := send(q)
 		if v.Code != 200 {
 			t.Fatalf("%s returned %d", q.Action, v.Code)
 		}
@@ -122,6 +126,15 @@ func TestQueuedRestart(t *testing.T) {
 		}
 		queue(scheduler.Request{Action: "plan", Plan: ledger, Task: "AB-1", Resource: "operation:oit:" + op})
 	}
+	var change *personnelChange
+	if kind := os.Getenv("ZA53_CHANGE"); kind != "" {
+		if revoke {
+			t.Fatal("run personnel and issuer cases separately")
+		}
+		change = personnelFixture(t, ctx, db, ids, kind, open)
+		t.Log("queued personnel case", kind)
+	}
+	departed := change != nil && change.kind == "departure"
 	queue(scheduler.Request{Action: "tick"})
 	original := map[string]int64{}
 	for _, ledger := range ledgers {
@@ -167,6 +180,12 @@ func TestQueuedRestart(t *testing.T) {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
+		if change != nil {
+			startErr = change.apply(ctx, db)
+			if startErr != nil {
+				return
+			}
+		}
 		startErr = oittest.Start()
 		if startErr != nil {
 			return
@@ -182,17 +201,26 @@ func TestQueuedRestart(t *testing.T) {
 		probed = time.Now()
 		oldStatus = res.StatusCode
 		res.Body.Close()
+		if change != nil && change.disabled != "" {
+			startErr = ids.RevokeDisabled(ctx, change.disabled)
+		}
 	}()
 	defer func() { <-restarted }()
 	results := map[string][]oit.Receipt{}
 	for len(results) < len(ledgers) {
 		queue(scheduler.Request{Action: "tick"})
-		item := queue(scheduler.Request{Action: "claim"})
-		if item == nil {
+		item := send(scheduler.Request{Action: "claim"})
+		if item.Code == 403 {
+			break
+		}
+		if item.Code != 200 {
+			t.Fatalf("claim status %d", item.Code)
+		}
+		if item.Data == nil {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		b := item.(scheduler.Batch)
+		b := item.Data.(scheduler.Batch)
 		ledger := b.Plan
 		if _, finished := results[ledger]; b.ID != original[ledger] || b.State != "running" || b.Task != "AB-1" || finished {
 			t.Fatal("unexpected batch")
@@ -231,9 +259,28 @@ func TestQueuedRestart(t *testing.T) {
 	end := time.Now()
 	<-restarted
 	must(startErr)
-	elapsed := end.Sub(ready)
-	if elapsed < 0 || elapsed > 60*time.Second {
-		t.Fatal("outside recovery window")
+	if departed {
+		// Check again when both retries are due, not only during backoff.
+		var retryAt time.Time
+		must(db.QueryRow(ctx, "SELECT max(available) FROM scheduler_batches WHERE agent='buyer'").Scan(&retryAt))
+		time.Sleep(time.Until(retryAt))
+		if len(results) != 0 || send(scheduler.Request{Action: "claim"}).Code != 403 {
+			t.Fatal("departed agent admitted")
+		}
+		// The pre-existing private tool process must also refuse the secondary
+		// credential even though that grant is still active at the issuer.
+		for _, ledger := range ledgers {
+			r := tool(map[string]string{"action": "call", "module": "sup", "ledger": ledger, "tool": op, "number": "AB-1"})
+			if r.State != "denied" || len(r.Rows)+len(r.Tools) != 0 {
+				t.Fatal("departed agent received tool data")
+			}
+		}
+	} else {
+		elapsed := end.Sub(ready)
+		if len(results) != len(ledgers) || elapsed < 0 || elapsed > 60*time.Second {
+			t.Fatal("incomplete or outside recovery window")
+		}
+		t.Logf("healthy to both committed outcomes %s", elapsed)
 	}
 	if probed.Sub(beforeLogin) >= time.Minute {
 		t.Fatal("old proof could already have expired")
@@ -243,19 +290,36 @@ func TestQueuedRestart(t *testing.T) {
 	}
 	grants := open("_grants")
 	for _, ledger := range ledgers {
-		amount := oittest.ReceiptAmount(t, ledger, open("_"+ledger))
+		disabled := change != nil && change.disabled == ledger
+		issuerOnly := revoke && ledger == "west"
 		var revoked bool
 		must(grants.QueryRow(ctx, "SELECT revoked_at IS NOT NULL FROM oit_agent.binding WHERE agent='buyer' AND ledger=$1 AND operator_id='worker'", ledger).Scan(&revoked))
 		want := "done"
 		paths := []string{"/api/v1/_agent/exchange", "/api/v1/_session", "/api/v1/sup/v_ab/by-number/AB-1"}
-		if revoke && ledger == "west" {
-			want = "waiting"
-			paths = []string{"/api/v1/_agent/exchange denied"}
-			if len(results[ledger]) != 0 || !revoked {
-				t.Fatal("revocation ineffective")
+		state, attempt := "active", 2
+		if disabled {
+			state = "disabled"
+		}
+		if revoked != (disabled || issuerOnly) {
+			t.Fatal("issuer state mismatch")
+		}
+		switch {
+		case departed:
+			want, attempt, paths = "queued", 1, nil
+		case disabled:
+			want, paths = "waiting", nil
+		case issuerOnly:
+			want, paths = "waiting", []string{"/api/v1/_agent/exchange denied"}
+		}
+		if want == "done" || issuerOnly {
+			amount := oittest.ReceiptAmount(t, ledger, open("_"+ledger))
+			if want == "done" && (len(results[ledger]) != 1 || results[ledger][0] != (oit.Receipt{Source: oit.Identity{Ledger: ledger, Operator: "worker"}, Number: "AB-1", NativeAmount: amount})) {
+				t.Fatal("wrong source or amount")
 			}
-		} else if revoked || len(results[ledger]) != 1 || results[ledger][0] != (oit.Receipt{Source: oit.Identity{Ledger: ledger, Operator: "worker"}, Number: "AB-1", NativeAmount: amount}) {
-			t.Fatal("wrong source or amount")
+			t.Logf("%s independent API/SQL %s", ledger, amount)
+		}
+		if want != "done" && len(results[ledger]) != 0 {
+			t.Fatal("unexpected receipt")
 		}
 		seen.Lock()
 		calls := seen.calls[ledger]
@@ -265,15 +329,20 @@ func TestQueuedRestart(t *testing.T) {
 		}
 		var ok bool
 		must(db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM scheduler_batches b JOIN oit_bindings o USING(agent)
- WHERE b.id=$1 AND b.plan=$2 AND o.ledger=$2 AND o.state='active' AND b.state=$3 AND b.attempt=2 AND b.network_count=1)`, original[ledger], ledger, want).Scan(&ok))
+ WHERE b.id=$1 AND b.plan=$2 AND o.ledger=$2 AND o.state=$4 AND b.state=$3 AND b.attempt=$5 AND b.network_count=1
+ AND (o.sealed IS NULL)=$6 AND o.grant_requested<>$6 AND b.evidence='' AND b.operation_ref=''
+ AND b.progress=CASE WHEN b.state='waiting' THEN 'authorization unavailable' ELSE '' END
+ AND (b.state<>'queued' OR b.available<=clock_timestamp()))`, original[ledger], ledger, want, state, attempt, disabled).Scan(&ok))
 		if !ok {
 			t.Fatal("original attempt history or binding mismatch")
 		}
-		t.Logf("%s original batch %d %s, source API/SQL %s, calls %d", ledger, original[ledger], want, amount, len(calls))
+		t.Logf("%s original batch %d %s, binding %s, revoked %t, calls %d", ledger, original[ledger], want, state, revoked, len(calls))
 	}
-	queue(scheduler.Request{Action: "tick"})
-	if queue(scheduler.Request{Action: "claim"}) != nil {
-		t.Fatal("duplicate batch")
+	if !departed {
+		queue(scheduler.Request{Action: "tick"})
+		if queue(scheduler.Request{Action: "claim"}) != nil {
+			t.Fatal("duplicate batch")
+		}
 	}
-	t.Logf("healthy to both committed outcomes %s; old proof HTTP %d", elapsed, oldStatus)
+	t.Logf("old proof HTTP %d", oldStatus)
 }

@@ -3,6 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${PGHOST:?use an isolated local PostgreSQL instance}"
 case "${1:-identity}" in
+  personnel)
+    for change in employee east west departure; do
+      ZA53_CHANGE="$change" tests/oit/identity.sh restart
+    done
+    exit 0
+    ;;
   restart) export ZA39_PORT=39553 ZA53_RESTART=1; suite=(-run '^TestQueuedRestart$' ./internal/oit) ;;
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
   payables) export ZA39_PORT=39497 ZA43_PAYABLES=1; suite=(-run '^TestOnlinePayables$' ./internal/oit) ;;
