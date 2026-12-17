@@ -8,7 +8,6 @@ chmod +x /workspace/h
 export MARK=$1
 rm -f request cookies
 for kind in identity credential memory business session; do printf "%s" "$MARK" >"$kind"; done
-mkdir -p tools
 mkdir -p "tools/dep-$MARK"
 cp /bin/busybox "tools/dep-$MARK/busybox"
 test "$(tools/dep-"$MARK"/busybox echo "$MARK")" = "$MARK"

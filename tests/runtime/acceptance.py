@@ -146,6 +146,12 @@ def run(tmp, processes, owned, address):
                 for agent, allowed in (("alpha", True), ("beta", False))]
         for job in jobs:
             job.result()
+    govern("template", name="net", rules={"network": "open", "network:" + internet: "deny"})
+    connect(internet, False)
+    govern("template", name="net", rules={"network": "open"})
+    govern("activate", agent="alpha", enabled=False)
+    connect(internet, False)
+    govern("activate", agent="alpha", enabled=True)
     policy("alpha", 2, False)
     box("alpha", "wake")
     wait(lambda: get("alpha")["status"] == "exited")
@@ -171,7 +177,7 @@ def run(tmp, processes, owned, address):
     assert get("gamma")["diskMiB"] == 128 and get("beta")["status"] == "exited"
     rows = command("psql", "-XAtc", "select code,count(*) from sandbox_events where action like 'network/%' group by code order by code")
     print("idle, resident recovery, explicit stop, rebuild, clean clone OK; audit", rows, flush=True)
-    assert rows == "200|8\n403|28"
+    assert rows == "200|8\n403|30"
     assert command("psql", "-XAtc", "select count(*) from management_operations where code in (400,409)") == "3"
 
 

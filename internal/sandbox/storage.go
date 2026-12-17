@@ -29,7 +29,7 @@ func (m *manager) create(ctx context.Context, id string, limits resources) int {
 			return code
 		}
 		size := strconv.FormatInt(limits.DiskMiB, 10)
-		if v.Driver != "local" || v.Labels[owner] != id || v.Labels[diskLabel] != size || v.Options["type"] != "ext4" || !strings.HasPrefix(v.Options["device"], "/dev/loop") || v.Options["o"] != "nodev,nosuid" {
+		if v.Driver != "local" || v.Labels[owner] != id || v.Labels[diskLabel] != size || v.Options["type"] != "ext4" || !strings.HasPrefix(v.Options["device"], "/dev/disk/by-uuid/") || v.Options["o"] != "nodev,nosuid" {
 			return 409
 		}
 		labels[diskLabel] = size

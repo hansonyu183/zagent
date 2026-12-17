@@ -46,14 +46,13 @@ func (p Proxy) Serve(ctx context.Context) error {
 	}
 	defer cmd.Wait()
 	pipe := tunnel.Pipe{ReadCloser: out, WriteCloser: in}
-	defer pipe.Close()
 	config := yamux.DefaultConfig()
 	config.LogOutput = io.Discard
 	session, err := yamux.Server(pipe, config)
 	if err != nil {
+		pipe.Close()
 		return err
 	}
-	defer session.Close()
 	server := http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 8192}
 	return server.Serve(session)
 }
@@ -116,13 +115,8 @@ func (p Proxy) target(ctx context.Context, tx pgx.Tx, r *http.Request) string {
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
 		// Do not relay arbitrary DNS queries for offline or allowlisted clients.
-		effective, err := governance.Effective(ctx, tx, governance.Target{Agent: p.Agent})
-		if err != nil {
-			return ""
-		}
-		rules := effective.(map[string]string)
-		mode := rules["network"]
-		if mode == "offline" || (mode == "allowlist" && rules[resource] != "allow") {
+		policies, err := governance.Policies(ctx, tx, []string{p.Agent})
+		if err != nil || !policies[p.Agent].AllowsLookup(resource) {
 			return ""
 		}
 		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
