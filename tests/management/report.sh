@@ -10,11 +10,10 @@ cp tests/recovery/testdata/task.go internal/scheduler/
 python3 - <<'PY'
 from pathlib import Path
 src = Path("tests/oit/testdata/dispatch.go").read_text()
-start = src.index("func TestPersonnelDispatch")
-end = src.index('root := attach(')
-setup = src[src.index("{", start)+1:end]
-test = Path("tests/management/testdata/report.go").read_text()
-Path("internal/organization/dispatch_test.go").write_text(test.replace("// PERSONNEL SETUP", setup))
+prefix = src[:src.index("root := attach(")].rstrip()
+prefix = prefix.replace("import (", 'import (\n\t"github.com/hansonyu183/zagent/internal/dispatch"', 1)
+body = Path("tests/management/testdata/report.go.inc").read_text()
+Path("internal/organization/dispatch_test.go").write_text(prefix + "\n" + body)
 PY
 tests/oit/identity.sh dispatch | tee "$tmp/result"
 grep -q '^--- PASS: TestPersonnelDispatch ' "$tmp/result"

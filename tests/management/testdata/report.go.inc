@@ -1,28 +1,3 @@
-// Test-only continuation of the pinned personnel dispatch fixture.
-package organization_test
-
-import (
-	"context"
-	"encoding/json"
-	"errors"
-	"os"
-	"testing"
-
-	"github.com/hansonyu183/zagent/internal/collaboration"
-	"github.com/hansonyu183/zagent/internal/dispatch"
-	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
-	org "github.com/hansonyu183/zagent/internal/organization"
-	"github.com/hansonyu183/zagent/internal/scheduler"
-	"github.com/hansonyu183/zagent/tests/oit"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-)
-
-func TestMain(m *testing.M) { oittest.Run(m) }
-
-func TestPersonnelDispatch(t *testing.T) {
-	// PERSONNEL SETUP
 	take := func(task collaboration.Task) dispatch.Execution {
 		t.Helper()
 		b := run(task.Owner, scheduler.Request{Action: "claim"}).(scheduler.Batch)
@@ -74,6 +49,9 @@ func TestPersonnelDispatch(t *testing.T) {
 	value := readOwn()
 	send(sub, top, value, false)
 	send(sub, peer, value, false)
+	impostor := mid
+	impostor.Agent = peer.Agent
+	send(sub, impostor, value, false)
 	stale := sub
 	stale.Attempt++
 	send(stale, mid, value, false)
