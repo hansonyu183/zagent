@@ -57,3 +57,16 @@ def read_delta(sid, cursor, *, allow_text):
         if not 0 < start <= count or checkpoint(start) != cursor:
             raise ValueError("history diverged")
     return rows[start:], checkpoint(count)
+
+
+def collect(request):
+    """Only release a complete, ordered prefix admitted by the private host."""
+    approved = iter(digest for pair in request["approved"] for digest in pair)
+
+    def allowed(text):
+        return hashlib.sha256(text.encode()).hexdigest() == next(approved, None)
+
+    rows, (_, digest) = read_delta(request["history"], request["cursor"], allow_text=allowed)
+    if next(approved, None) is not None:
+        raise ValueError("incomplete history")
+    print(json.dumps({"rows": rows, "digest": digest}))

@@ -141,6 +141,11 @@ def load():
 
 def run():
     request = json.loads(sys.stdin.readline())
+    if request.keys() == {"history", "cursor", "approved"}:
+        import runpy
+
+        runpy.run_path(str(Path(__file__).with_name("history.py")))["collect"](request)
+        return 0
     if request.keys() - {"message", "session"} or not request["message"].strip():
         raise ValueError
     sid = request.get("session")

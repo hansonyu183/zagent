@@ -10,6 +10,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/freehandhost/local"
 	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -33,10 +34,8 @@ type Entry[M, R any] interface {
 	Read(context.Context, string, string, string) (R, error)
 }
 
-// Probe takes the authenticated Channel.Probe actor. Only a verified sleeping
-// target yields a nil interface without an error. Channel.Manage owns wake.
-func (h Freehand[M, R]) Probe(ctx context.Context, ledger, operator string) (Entry[M, R], error) {
-	host := local.Host{CheckEntry: h.CheckEntry, Receiver: firstsend.Receiver{
+func (h Freehand[M, R]) host() local.Host {
+	return local.Host{CheckEntry: h.CheckEntry, Receiver: firstsend.Receiver{
 		Platform: h.Platform, MessageKey: h.MessageKey, CheckSource: h.CheckSource,
 		CheckABReference: oit.CheckABReference,
 		Inbox: freehand.Inbox{
@@ -45,7 +44,39 @@ func (h Freehand[M, R]) Probe(ctx context.Context, ledger, operator string) (Ent
 			CheckPayables: firstsend.PayableCheck(oit.CheckPayables),
 		},
 	}}
-	r, err := host.Probe(ctx, oit.Identity{Ledger: ledger, Operator: operator})
+}
+
+// SyncHistory is a private scheduler entry, never an employee message route.
+// The caller supplies the authenticated plan owner and independent content policy.
+func (h Freehand[M, R]) SyncHistory(ctx context.Context, who oit.Identity, id int64, attempt int, permit freehand.HistoryPermit) error {
+	r, err := h.host().Probe(ctx, who)
+	if err != nil {
+		return err
+	}
+	if r == nil {
+		return freehand.ErrUnknown
+	}
+	owner, err := freehandhost.ResolveSelf(ctx, h.Platform, who)
+	if err != nil {
+		return err
+	}
+	b := r.Inbox
+	b.Current = func(ctx context.Context, purpose, mid, cid string) (freehand.Scope, error) {
+		s, err := freehandhost.ResolveSelf(ctx, h.Platform, who)
+		if err != nil {
+			return freehand.Scope{}, err
+		}
+		return s, r.CheckSource(ctx, s, purpose, mid, cid)
+	}
+	b.CheckAB = r.DocumentCheck(who)
+	index := freehand.HistoryIndex{Inbox: b, Permit: permit}
+	return index.RunBatch(ctx, scheduler.Queue{DB: h.Platform}, owner, id, attempt)
+}
+
+// Probe takes the authenticated Channel.Probe actor. Only a verified sleeping
+// target yields a nil interface without an error. Channel.Manage owns wake.
+func (h Freehand[M, R]) Probe(ctx context.Context, ledger, operator string) (Entry[M, R], error) {
+	r, err := h.host().Probe(ctx, oit.Identity{Ledger: ledger, Operator: operator})
 	if r == nil {
 		return nil, err
 	}

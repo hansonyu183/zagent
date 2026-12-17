@@ -125,18 +125,24 @@ func (r Receiver) Read(ctx context.Context, id, conversation, proof string) (str
 	return b.Read(ctx, id, conversation)
 }
 
+// DocumentCheck shares the host's AB checker for a verified employee.
+// Current must independently bind each operation to this employee.
+func (r Receiver) DocumentCheck(who oit.Identity) func(context.Context, freehand.Scope, string) error {
+	if r.CheckABReference == nil {
+		return nil
+	}
+	return func(ctx context.Context, s freehand.Scope, number string) error {
+		return r.CheckABReference(ctx, oit.Binding{Agent: s.Agent, Identity: who}, s.Ledger, number)
+	}
+}
+
 // Bind Current on a value copy. Concurrent calls must not share a verified identity.
 func (r Receiver) authorized(proof, purpose, id, conversation, digest string) (freehand.Inbox, error) {
 	who, err := verify(r.MessageKey, proof, purpose, id, conversation, digest, time.Now().Unix())
 	if err != nil || r.Platform == nil || r.CheckSource == nil {
 		return freehand.Inbox{}, denied
 	}
-	r.Inbox.CheckAB = func(ctx context.Context, s freehand.Scope, number string) error {
-		if r.CheckABReference == nil {
-			return denied
-		}
-		return r.CheckABReference(ctx, oit.Binding{Agent: s.Agent, Identity: who}, s.Ledger, number)
-	}
+	r.Inbox.CheckAB = r.DocumentCheck(who)
 	r.Inbox.Current = func(ctx context.Context, op, mid, cid string) (freehand.Scope, error) {
 		if op != purpose || mid != id || cid != conversation {
 			return freehand.Scope{}, denied
