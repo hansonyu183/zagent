@@ -2,6 +2,9 @@ package collaboration
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"slices"
 
 	"github.com/hansonyu183/zagent/internal/governance"
@@ -23,12 +26,34 @@ type Manifest struct {
 type TransferPreview struct {
 	Manifest
 	Committed bool
+	digest    [sha256.Size]byte
+}
+
+// The digest binds the normalized selection and the exact IDs shown to the
+// administrator. The same set can be compared after a lost commit response.
+func (p TransferPreview) AuditStatus() string {
+	if p.Committed {
+		return fmt.Sprintf("committed=%x", p.digest)
+	}
+	return fmt.Sprintf("preview=%x", p.digest)
 }
 
 // PreviewTransfer is for the same trusted administrator as Transfer. Locks
 // expire with this transaction. A preview never reserves an ID or authorizes a move.
 func PreviewTransfer(ctx context.Context, tx pgx.Tx, q TransferSpec) (any, error) {
-	return q.plan(ctx, tx)
+	p, err := q.plan(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(struct {
+		Spec     TransferSpec
+		Manifest Manifest
+	}{q, p.Manifest})
+	if err != nil {
+		return nil, err
+	}
+	p.digest = sha256.Sum256(data)
+	return p, nil
 }
 
 // Transfer runs inside the trusted administrator transaction. The caller must

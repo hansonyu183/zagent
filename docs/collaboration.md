@@ -19,6 +19,12 @@
 
 预览只读交接数据，管理操作照常审计。事务结束即释放锁，不预留交接 ID，不改变归属、暂停或审批状态。正式提交重新选择并核权。若须保证与先前展示完全一致，上层须在提交事务内对照实际 Manifest，变化时回滚并重新预览。范围仅限已登记的当前任务与相关待批，未检查重复定时计划、配置、附件、文件或记忆，预览不授予续办权。
 
+**管理端核单与备份边界。** 仅在内部管理事务使用 `checkTransfer`。以原 TransferSpec 和预览响应的 X-Operation-ID 复核成功预览审计。审计状态只记阶段和 SHA-256，绑定交接 ID、双方、规范化选择和实际任务及待批 ID。变更拒绝。已提交时按原回执核对，跳过备份和再次交接。新清单核对通过只说明与预览一致，不能据此提交。复核锁只在当前事务有效。
+
+按下方隔离环境分别运行 `ZA57_MODE=preflight tests/management/collaboration.sh` 和 `ZA57_MODE=selected tests/management/collaboration.sh`。前者在独立测试接线中验证管理员限制、换 ID 与待批变化冲突，再令真实 handover 因源环境不可用失败，核对失败审计、无成功备份、无交接且原两条仍待批。后者复用已有底层 Transfer 用例产生的回执，断开数据库连接后核对原预览和唯一交接记录。两次使用不同的新库，未验证备份成功后提交。
+
+[handover](../internal/recovery/environment.go) 的 history.json 仅包含原 Agent、原计划和批次。[平台备份](../internal/recovery/database.go) 也未保存协作任务、审批和交接表数据。正式提交尚需受信备份方将原交接 ID、核对范围与可验证的转交前权威记录关联，支持按原 ID 查成功回执。旧备份不得覆盖当前审批权。未开放生产入口。
+
 1. A 可复用 [collabfixture.New](../tests/management/collabfixture/fixture.go)，用 Batch 生成 bob 的 review/first 与 review/second 两次真实等待，Ask 将 buyer 的两个请求分别关联任务 UUID。保留原 BatchRef、任务及请求 ID，在此时取得转交前快照。在包含 A [#120](https://github.com/hansonyu183/zagent/pull/120) 的主线临时组合树，按 docs/recovery.md 将 tests/recovery/testdata/task.go 复制到 internal/scheduler，使用 `-tags collaboration`，在 New 返回后、首次任务登记前安装 scheduler.TaskSchema，确保登记时将任务 UUID 写入原批次。
 2. 由受信管理员调用 [Transfer(ctx, tx, spec)](../internal/collaboration/transfer.go)，失败回滚。TransferSpec.ID 是首次提交前固定的交接 UUID，From=bob，To=alice。Tasks 为空且 All=false 表示没有任务，单选传第一个任务 UUID，All=true 且 Tasks 为空表示原用户全部已登记的当前任务。相同交接 ID 和清单重试回读原 Manifest，不能换清单。任务归属、交接暂停、仍待批请求的处理权及清单在同一事务提交。历史决定不迁移。独立 Agent 不随负责人名下任务转交。
 3. 用原 BatchRef 向权威库调用 CurrentTask 或 LockTask。未选任务仍归 bob。选中任务提交后 Owner 为 alice，原任务 ID 不变，Paused 为 true。旧端即使持有快照也必须核对 Owner，不能凭批次 ID 恢复。用原请求 ID 核对 Review 和 Decide 仅新处理人有效。审批与任务按交接 ID 匹配，不能重用此前批准。

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/collaboration"
 	"github.com/hansonyu183/zagent/internal/dispatch"
 	"github.com/hansonyu183/zagent/internal/governance"
+	"github.com/hansonyu183/zagent/internal/recovery"
 	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/hansonyu183/zagent/tests/management/collabfixture"
 	"github.com/hansonyu183/zagent/tests/oit"
@@ -57,6 +59,7 @@ func TestTaskTransfer(t *testing.T) {
 	check(err)
 	s := &service{db: db, password: hex.EncodeToString(secret[:]), sessions: map[string]session{}}
 	// No listeners. Use real management authorization and transaction/audit handlers.
+	var operationID string
 	call := func(handler http.HandlerFunc, action, token string, input any, code int) []byte {
 		t.Helper()
 		body, e := json.Marshal(input)
@@ -69,6 +72,7 @@ func TestTaskTransfer(t *testing.T) {
 		if w.Code != code {
 			t.Fatalf("%s: got %d want %d", action, w.Code, code)
 		}
+		operationID = w.Header().Get("X-Operation-ID")
 		return w.Body.Bytes()
 	}
 	login := func(operator, ledger, password string) string {
@@ -185,7 +189,7 @@ func TestTaskTransfer(t *testing.T) {
 	n := 0
 	switch mode {
 	case "files":
-	case "selected":
+	case "selected", "preflight":
 		q.Tasks = tasks[:1]
 		n = 1
 	case "withdraw":
@@ -217,11 +221,57 @@ func TestTaskTransfer(t *testing.T) {
 	if plan.Committed {
 		t.Fatal("fresh preview reported as committed")
 	}
+	review := transferReview{Spec: q, PreviewID: operationID}
+	// Test wiring stops at the existing environment backup. It never
+	// treats its success as evidence of a collaboration backup.
+	var failure error
+	recheck := s.protected(command(s, func(ctx context.Context, tx pgx.Tx, input transferReview) (any, error) {
+		current, e := checkTransfer(ctx, tx, input)
+		if e != nil || current.Committed {
+			return current, e
+		}
+		_, failure = s.backup.Run(ctx, "handover", recovery.Request{Agent: input.Spec.From})
+		return nil, failure
+	}))
+	if mode == "preflight" {
+		root := t.TempDir()
+		s.backup = &recovery.Service{DB: db, Socket: filepath.Join(root, "missing.sock"), Image: "isolated",
+			Config: recovery.Config{Targets: []recovery.Target{{Repo: filepath.Join(root, "vault"), PasswordFile: filepath.Join(root, "key")}}}}
+		check(s.backup.Setup(ctx))
+		audit, e := s.read(ctx, review.PreviewID)
+		check(e)
+		if len(audit.Status) != len("preview=")+64 {
+			t.Fatal("missing preview digest")
+		}
+		call(recheck, "check", original, review, 403)
+		other := review
+		check(db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&other.Spec.ID))
+		call(recheck, "check", admin, other, 409)
+		var pending string
+		check(commit(func(tx pgx.Tx) error {
+			var e error
+			pending, e = collaboration.Ask(ctx, tx, "buyer", "bob", tasks[0], f.Scope)
+			return e
+		}))
+		call(recheck, "check", admin, review, 409)
+		check(commit(func(tx pgx.Tx) error { return collaboration.Cancel(ctx, tx, pending, "buyer") }))
+		// Exercise the real handover capture failure with a missing private socket.
+		call(recheck, "check", admin, review, 503)
+		if !errors.Is(failure, recovery.Conflict) {
+			t.Fatal("expected unavailable source environment", failure)
+		}
+		check(db.QueryRow(ctx, `SELECT 1 FROM management_operations WHERE id=$1 AND code=503 AND action='POST /check'
+ AND NOT EXISTS(SELECT FROM recovery_log)`, operationID).Scan(nil))
+		t.Log("preview bound to ID and pending set, unavailable handover audited without receipt")
+	}
 	check(db.QueryRow(ctx, `SELECT 1 WHERE NOT EXISTS (SELECT FROM collaboration_transfers)
  AND (SELECT count(*) FROM collaboration_current_tasks WHERE id=ANY($1::uuid[]) AND owner='bob'
       AND NOT paused AND transfer_id IS NULL)=2
  AND (SELECT count(*) FROM collaboration_requests WHERE id=ANY($2::uuid[]) AND responder='bob'
       AND state='pending' AND transfer_id IS NULL)=2`, tasks, ids).Scan(nil))
+	if mode == "preflight" {
+		return
+	}
 	call(transfer, "transfer", original, q, 403)
 	var receipt collaboration.TransferPreview
 	if mode == "selected" {
@@ -275,6 +325,17 @@ func TestTaskTransfer(t *testing.T) {
 		if !receipt.Committed || !slices.Equal(receipt.Tasks, manifest.Tasks) || !slices.Equal(receipt.Pending, manifest.Pending) {
 			t.Fatal("committed manifest shown as new work")
 		}
+		// Existing low-level fixture committed independently. Resume only by
+		// checking its original preview against the durable receipt.
+		var replay collaboration.TransferPreview
+		check(json.Unmarshal(call(recheck, "check", admin, review, 200), &replay))
+		if !replay.Committed || !slices.Equal(replay.Tasks, manifest.Tasks) || !slices.Equal(replay.Pending, manifest.Pending) {
+			t.Fatal("wrong replay")
+		}
+		check(db.QueryRow(ctx, `SELECT 1 FROM management_operations WHERE id=$1 AND code=200 AND action='POST /check'
+ AND status=replace((SELECT status FROM management_operations WHERE id=$2),'preview=','committed=')
+ AND (SELECT count(*) FROM collaboration_transfers)=1`, operationID, review.PreviewID).Scan(nil))
+		t.Log("original preview matched the single committed receipt after reconnect")
 		changed := q
 		changed.Tasks = tasks[1:]
 		reject(changed, 409)

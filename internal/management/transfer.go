@@ -4,10 +4,34 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/hansonyu183/zagent/internal/collaboration"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/jackc/pgx/v5"
 )
+
+type transferReview struct {
+	Spec      collaboration.TransferSpec
+	PreviewID string
+}
+
+// Internal admin command. Recheck in the transaction that would perform
+// the transfer. A match is not proof of backup and never moves a task.
+func checkTransfer(ctx context.Context, tx pgx.Tx, q transferReview) (*collaboration.TransferPreview, error) {
+	v, err := collaboration.PreviewTransfer(ctx, tx, q.Spec)
+	if err != nil {
+		return nil, err
+	}
+	actual := v.(*collaboration.TransferPreview)
+	expected := *actual
+	expected.Committed = false
+	err = tx.QueryRow(ctx, `SELECT 1 FROM management_operations
+ WHERE id::text=$1 AND action='POST /preview' AND code=200 AND status=$2`, q.PreviewID, expected.AuditStatus()).Scan(nil)
+	if err == pgx.ErrNoRows {
+		return nil, governance.Conflict
+	}
+	return actual, err
+}
 
 // Internal only. An explicit acceptance names this transfer and task; a
 // management login or a collaboration decision alone cannot release either.
