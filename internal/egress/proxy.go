@@ -130,8 +130,8 @@ func (p Proxy) target(ctx context.Context, tx pgx.Tx, r *http.Request) string {
 	if err != nil {
 		return ""
 	}
-	decision, err := governance.CheckPolicy(ctx, tx, governance.Check{Agent: p.Agent, Resource: resource, IP: ip.String(), Peer: peer})
-	if err != nil || decision.(map[string]string)["decision"] != "allow" {
+	_, err = governance.CheckPolicy(ctx, tx, governance.Check{Agent: p.Agent, Resource: resource, IP: ip.String(), Peer: peer})
+	if err != nil {
 		return ""
 	}
 	return net.JoinHostPort(ip.String(), port)

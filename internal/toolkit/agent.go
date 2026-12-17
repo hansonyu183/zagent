@@ -163,16 +163,16 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		result = map[string]string{"requested": tool}
 	case !i.Enabled || !i.Granted || !p.allows(tool):
 		err = denied
-	case tool == DXExcel && (!p.policy.AllowsDocumentCreate("workspace:"+DXTarget) || !l.ownsDX(ctx, id, c.container, i)):
+	case tool == DXExcel && (!p.policy.AllowsDocument("workspace:"+DXTarget, "create") || !l.ownsDX(ctx, id, c.container, i)):
 		err = denied
 	case tool == Nextcloud:
-		if c.container != "" {
-			if owner, code := sandbox.OwnedID(ctx, l.Runtime.Socket, id); code != 200 || owner != c.container {
+		if c.sandbox != "" {
+			if owner, code := sandbox.OwnedID(ctx, l.Runtime.Socket, id); code != 200 || c.container == "" || owner != c.container {
 				err = denied
 				break
 			}
 		}
-		digest, err = l.cloud(ctx, tx, id, p, i, state.Releases[i.Version], input, probe)
+		digest, err = l.cloud(ctx, id, p, i, state.Releases[i.Version], input, probe)
 	case !probe:
 		// Sign outside the runtime with the authenticated principal’s key. The container
 		// receives one framed payload and never sees the token or signing key.
@@ -183,8 +183,8 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		mac.Write([]byte(strings.Join([]string{id, tool, i.Version, digest}, "\x00")))
 		result = Receipt{id, i.Version, digest, hex.EncodeToString(mac.Sum(nil))}
 	}
-	if probe {
-		return nil, err
+	if probe && err == nil {
+		return nil, nil
 	}
 	if history(ctx, tx, tool, id, action, i.Version, err) != nil || tx.Commit(ctx) != nil {
 		return nil, unavailable

@@ -32,6 +32,10 @@ func TestNextcloudCreate(t *testing.T) {
 			var stored string
 			var methods []string
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/ocs/v2.php/cloud/user" {
+					io.WriteString(w, `{"ocs":{"meta":{"status":"ok"},"data":{"id":"writer","groups":[]}}}`)
+					return
+				}
 				methods = append(methods, r.Method)
 				user, pass, ok := r.BasicAuth()
 				if !ok || user != "writer" || pass != "synthetic" || r.URL.Path != "/remote.php/dav/files/writer/team/finance/balance.csv" {
@@ -57,7 +61,7 @@ func TestNextcloudCreate(t *testing.T) {
 					t.Fatal("unexpected target")
 				}
 			}
-			err := writer.create(context.Background(), server.Client().Transport, file, digest)
+			err := writer.create(context.Background(), server.Client().Transport, writer.destination(file.Target), file.Content, digest)
 			server.Close()
 			if code == 201 {
 				if err != nil || stored != string(file.Content) || strings.Join(methods, ",") != "PUT,GET" {
@@ -67,5 +71,33 @@ func TestNextcloudCreate(t *testing.T) {
 				t.Fatal("unexpected fallback")
 			}
 		})
+	}
+}
+
+func TestNextcloudWriter(t *testing.T) {
+	w := CloudWriter{Agent: "a", Account: "writer", Purpose: "personal-write", AppPassword: "synthetic", Targets: []string{"writer:t:f:x"}}
+	if !w.configured("a") || w.configured("b") {
+		t.Fatal("wrong owner")
+	}
+	w.Purpose = "materials-read"
+	if w.configured("a") {
+		t.Fatal("read-only identity")
+	}
+	w.Purpose = "personal-write"
+	w.Account = "admin"
+	if w.configured("a") {
+		t.Fatal("administrator")
+	}
+	w.Account = "writer"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ocs/v2.php/cloud/user" {
+			t.Error("attempted write")
+		}
+		io.WriteString(rw, `{"ocs":{"meta":{"status":"ok"},"data":{"id":"writer","groups":["admin"]}}}`)
+	}))
+	defer server.Close()
+	w.Host = server.Listener.Addr().String()
+	if w.create(context.Background(), server.Client().Transport, w.destination(w.Targets[0]), []byte("private"), "") != denied {
+		t.Fatal("administrator group")
 	}
 }

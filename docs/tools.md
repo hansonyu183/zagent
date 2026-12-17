@@ -96,8 +96,8 @@ Alpine 3.22.2 aarch64 上实测。脚本建临时库并启动两个真实进程�
 
 按上面的 register、deploy、grant 流程为 nextcloud 版本 1 部署 private 实例。断网包需要 xxd、sha256sum，对待写字节计算摘要。工具宿主封装 [Nextcloud WebDAV](https://docs.nextcloud.com/server/latest/developer_manual/client_apis/WebDAV/basic.html)，通过现有出站策略逐次核准固定地址。凭证不进入容器、工具消息或审计。
 
-在指定 Agent 的受信目录项配置独立 Keys.nextcloud 与 NextcloudWriter。Host 是受信 HTTPS 主机及端口，Account 是获准写入的非管理员本人账号，AppPassword 只用该账号专用应用密码。禁止配置管理员、资料只读账号或其他人的凭证。账户用途和归属须由部署者核实。Targets 是允许创建的完整目标列表，例如 ["writer:team:finance:balance.csv"]。四段依次为账号、空间、目录、文件。空间和目录是该用户文件根下已存在的两级目录。每段拒绝斜杠、反斜杠、编码路径及点路径。
+在指定 Agent 的受信目录项配置独立 Keys.nextcloud 与 NextcloudWriter。Agent 必须与该目录项的 Agent ID 相同，Purpose 必须为 personal-write。Host 是受信 HTTPS 主机及端口，Account 是获准写入的非管理员本人账号，AppPassword 只用该账号专用应用密码。禁止配置管理员、资料只读账号或其他人的凭证。账户用途和归属须由部署者核实。每次上传前用 [OCS 当前账号](https://github.com/nextcloud/server/blob/master/apps/provisioning_api/appinfo/routes.php) 复核本人 ID 和组列表，admin 账号、admin 组、身份不符或无法核实时均拒绝。Targets 是允许创建的完整目标列表，例如 ["writer:team:finance:balance.csv"]。四段依次为账号、空间、目录、文件。空间和目录是该用户文件根下已存在的两级目录。每段拒绝斜杠、反斜杠、编码路径及点路径。
 
 要求 tool:nextcloud、操作调用、网络目标和目标的 document 读、建策略均允许。例如 document:writer:team:finance:balance.csv:create 与同范围 read。服务端仍须授予实际访问权。现有 GET /catalog 提供注册版本，POST /call/nextcloud 传入 JSON 字节，字段 target 为完整目标，content 为标准 Base64。通用请求沿用 8192 字节限制。只支持条件新建和立即原址回读核对摘要，不覆盖、建目录、跟随重定向、改投或自动重试。回读失败时可能已创建，须先核实。
 
-仅开发接入。使用 go test ./internal/toolkit -run TestNextcloudCreate 验证版本包及本地 TLS 回环 WebDAV 回执，未连线上 Nextcloud。
+仅开发接入。使用 go test ./internal/toolkit -run TestNextcloud 验证版本包及本地 TLS 回环 WebDAV 回执，未连线上 Nextcloud。

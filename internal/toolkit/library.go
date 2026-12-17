@@ -37,9 +37,6 @@ type Principal struct {
 }
 
 func (p Principal) allows(tool string) bool {
-	if tool == Nextcloud && (p.NextcloudWriter == nil || !slices.ContainsFunc(p.NextcloudWriter.Targets, func(t string) bool { return p.NextcloudWriter.destination(t) != "" })) {
-		return false
-	}
 	return p.policy.AllowsCall(tool) && len(p.Keys[tool]) >= 32
 }
 
