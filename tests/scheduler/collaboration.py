@@ -1,14 +1,39 @@
 """Restart only the two private services. The approval driver owns the decision."""
 import json
+import os
 
 from confirmation import launch
-from replay import attach, docker, run, sql, wait
+from replay import attach, client, docker, isolate, login, observe, p95, provision, run, sql, start, wait
 from restart import Services, restart
 
 
 def platform(stack):
     initial = stack.enter_context(Services())
     root, env = launch(initial)
+    if os.environ["ZA55_MODE"] == "delivery":
+        isolate(env)
+        boxes = provision(login(env), 10, stack, owner="bob")
+        observe()
+        print('"ready"', flush=True)
+        assert input() == "dispatch"
+        assert docker("inspect", "-f", "{{.State.Status}}", *boxes.values()).splitlines() == ["created"] * 10
+        start(stack, [root / "zagent-scheduler", *client("restart.sh")])
+        wait(lambda: sql("SELECT count(*) FROM scheduler_batches WHERE state='waiting'") == "10", 30)
+        print('"parked"', flush=True)
+        origin = int(input())
+        rows = json.loads(sql(f"""
+          SELECT json_agg(r ORDER BY agent) FROM (
+            SELECT b.agent,b.id,extract(epoch FROM t.observed)*1000-{origin}/1000.0 AS delivery_ms
+            FROM scheduler_batches b JOIN trace t ON t.id=b.id AND t.phase='waiting'
+            JOIN collaboration_requests r ON r.task_id=b.collaboration_id AND r.responder=b.agent
+            WHERE b.state='waiting' AND b.attempt=1 AND r.state='pending' AND r.requester='buyer'
+          ) r"""))
+        assert sorted(r["agent"] for r in rows) == sorted(boxes)
+        for row in rows:
+            assert row["delivery_ms"] > 0
+            assert docker("exec", boxes[row["agent"]], "cat", "checkpoint") == str(row["id"])
+        print(json.dumps(dict(rows=rows, p95_ms=p95(r["delivery_ms"] for r in rows))), flush=True)
+        return
     boxes, control, status = attach(initial, 1, "restart.sh", root / "zagent-scheduler", env, owner="bob")
     box = boxes["load0"]
 
