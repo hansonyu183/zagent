@@ -37,7 +37,7 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
 	mux.HandleFunc("GET /status", s.protected(s.status))
 	mux.HandleFunc("GET /operations/{id}", s.protected(s.history))
 	mux.HandleFunc("GET /events/{id}", s.protected(s.history))
-	mux.HandleFunc("DELETE /sessions", s.protected(s.logout))
+	mux.HandleFunc("DELETE /sessions", s.logout)
 	if socket, image := os.Getenv("ZAGENT_SOCKET"), os.Getenv("ZAGENT_IMAGE"); socket != "" && image != "" {
 		mux.HandleFunc("/sandboxes/", s.protected(s.sandboxes(socket, image)))
 	}
@@ -58,7 +58,7 @@ func (s *service) login(w http.ResponseWriter, r *http.Request) {
 		s.record(w, r, session{}, 400, "")
 		return
 	}
-	user := session{operator: c.Operator, ledger: c.Ledger, expires: time.Now().Add(15 * time.Minute)}
+	user := session{operator: c.Operator, ledger: c.Ledger}
 	if c.Ledger != "" {
 		if code := user.signIn(r.Context(), c.Password); code != 200 {
 			s.record(w, r, session{}, code, "")
@@ -67,6 +67,8 @@ func (s *service) login(w http.ResponseWriter, r *http.Request) {
 	} else if c.Operator != "admin" || subtle.ConstantTimeCompare([]byte(c.Password), []byte(s.password)) != 1 {
 		s.record(w, r, session{}, 401, "")
 		return
+	} else {
+		user.expires = time.Now().Add(15 * time.Minute)
 	}
 	var buf [32]byte
 	if _, err := rand.Read(buf[:]); err != nil {
@@ -88,27 +90,36 @@ func (s *service) login(w http.ResponseWriter, r *http.Request) {
 	reply(w, map[string]string{"token": token})
 }
 
-func (s *service) logout(w http.ResponseWriter, r *http.Request, user session) {
-	s.record(w, r, user, 204, "")
+func (s *service) authenticate(w http.ResponseWriter, r *http.Request, logout bool) (session, bool) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	s.mu.Lock()
+	user := s.sessions[token]
+	if ok && logout {
+		delete(s.sessions, token)
+	}
+	s.mu.Unlock()
+	if !ok || !time.Now().Before(user.expires) {
+		s.record(w, r, session{}, 401, "")
+		return session{}, false
+	}
+	return user, true
+}
+
+func (s *service) logout(w http.ResponseWriter, r *http.Request) {
+	if user, ok := s.authenticate(w, r, true); ok {
+		s.record(w, r, user, 204, "")
+	}
 }
 
 type endpoint func(http.ResponseWriter, *http.Request, session)
 
 func (s *service) protected(next endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		s.mu.Lock()
-		user := s.sessions[token]
-		logout := r.Pattern == "DELETE /sessions"
-		if ok && logout {
-			delete(s.sessions, token)
-		}
-		s.mu.Unlock()
-		if !ok || !time.Now().Before(user.expires) {
-			s.record(w, r, session{}, 401, "")
+		user, ok := s.authenticate(w, r, false)
+		if !ok {
 			return
 		}
-		if !logout && user.ledger != "" {
+		if user.ledger != "" {
 			if code := user.verify(r.Context()); code != 200 {
 				s.record(w, r, user, code, "")
 				return

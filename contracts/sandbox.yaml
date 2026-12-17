@@ -8,19 +8,31 @@ paths:
       summary: Create a stopped sandbox for one Agent
       requestBody: {$ref: '#/components/requestBodies/Limits'}
       responses:
-        '201': {description: Created}
+        '201':
+          description: Created
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+        '401': {$ref: './openapi.yaml#/components/responses/Unauthorized'}
+        '503': {$ref: './openapi.yaml#/components/responses/Unavailable'}
         default: {$ref: '#/components/responses/Error'}
     put:
       summary: Replace CPU and memory limits
       requestBody: {$ref: '#/components/requestBodies/Limits'}
       responses:
-        '204': {description: Configured}
+        '204':
+          description: Configured
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+        '401': {$ref: './openapi.yaml#/components/responses/Unauthorized'}
+        '503': {$ref: './openapi.yaml#/components/responses/Unavailable'}
         default: {$ref: '#/components/responses/Error'}
     get:
       summary: Read current state and resource usage
       responses:
         '200':
           description: Current container. Usage counters are zero when stopped.
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
           content:
             application/json:
               schema:
@@ -35,27 +47,44 @@ paths:
                       memoryMiB: {type: integer}
                       cpuUsageNS: {type: integer, format: int64}
                       memoryBytes: {type: integer, format: int64}
+        '401': {$ref: './openapi.yaml#/components/responses/Unauthorized'}
+        '503': {$ref: './openapi.yaml#/components/responses/Unavailable'}
         default: {$ref: '#/components/responses/Error'}
   /sandboxes/{agent}/start:
     parameters: [{$ref: '#/components/parameters/Agent'}]
     post:
       summary: Start or resume the same container
       responses:
-        '204': {description: Start accepted. Read status for process outcome.}
+        '204':
+          description: Start accepted. Read status for process outcome.
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+        '401': {$ref: './openapi.yaml#/components/responses/Unauthorized'}
+        '503': {$ref: './openapi.yaml#/components/responses/Unavailable'}
         default: {$ref: '#/components/responses/Error'}
   /sandboxes/{agent}/stop:
     parameters: [{$ref: '#/components/parameters/Agent'}]
     post:
       summary: Stop and retain writable layer
       responses:
-        '204': {description: Stopped}
+        '204':
+          description: Stopped
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+        '401': {$ref: './openapi.yaml#/components/responses/Unauthorized'}
+        '503': {$ref: './openapi.yaml#/components/responses/Unavailable'}
         default: {$ref: '#/components/responses/Error'}
   /sandboxes/{agent}/restart:
     parameters: [{$ref: '#/components/parameters/Agent'}]
     post:
       summary: Restart the same container
       responses:
-        '204': {description: Restart accepted. Read status for process outcome.}
+        '204':
+          description: Restart accepted. Read status for process outcome.
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+        '401': {$ref: './openapi.yaml#/components/responses/Unauthorized'}
+        '503': {$ref: './openapi.yaml#/components/responses/Unavailable'}
         default: {$ref: '#/components/responses/Error'}
   /sandboxes/{agent}/logs:
     parameters: [{$ref: '#/components/parameters/Agent'}]
@@ -64,6 +93,8 @@ paths:
       responses:
         '200':
           description: Redacted lifecycle log
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
           content:
             application/json:
               schema:
@@ -82,6 +113,8 @@ paths:
                           properties:
                             action: {type: string}
                             timeNano: {type: integer, format: int64}
+        '401': {$ref: './openapi.yaml#/components/responses/Unauthorized'}
+        '503': {$ref: './openapi.yaml#/components/responses/Unavailable'}
         default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
@@ -94,6 +127,8 @@ components:
       schema: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$'}
   responses:
     Error:
+      headers:
+        X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
       description: Invalid request (400), forbidden (403), missing container or image (404), conflicting name or ownership (409), internal (500) or engine error (502).
   requestBodies:
     Limits:

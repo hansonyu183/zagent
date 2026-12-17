@@ -21,6 +21,8 @@ paths:
       responses:
         '200':
           description: Short-lived session
+          headers:
+            X-Operation-ID: {$ref: '#/components/headers/Operation'}
           content:
             application/json:
               schema:
@@ -28,15 +30,21 @@ paths:
                 required: [token]
                 properties:
                   token: {type: string}
-        '400': {description: Invalid credentials format}
-        '401': {description: Authentication failed}
-        '503': {description: Dependency unavailable}
+        '400':
+          description: Invalid credentials format
+          headers:
+            X-Operation-ID: {$ref: '#/components/headers/Operation'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/Unavailable'}
     delete:
       summary: End the current session
       responses:
-        '204': {description: Signed out}
-        '401': {description: Invalid session}
-        '503': {description: Dependency unavailable}
+        '204':
+          description: Signed out
+          headers:
+            X-Operation-ID: {$ref: '#/components/headers/Operation'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /status:
     get:
       summary: Read the host management instance
@@ -53,9 +61,9 @@ paths:
                 properties:
                   status: {type: string, enum: [running]}
                   startedAt: {type: string, format: date-time}
-        '401': {description: Invalid session}
+        '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Denied'}
-        '503': {description: Dependency unavailable}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /operations/{id}:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -67,31 +75,39 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
-        '401': {description: Invalid session}
+        '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Denied'}
         '404': {description: Unknown operation}
-        '503': {description: Dependency unavailable}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /events/{id}:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
     get:
-      summary: Stream operation state until completion
+      summary: Stream operation state until completion or 30 seconds
       responses:
         '200':
           description: Each operation event carries an Operation JSON object
           content:
             text/event-stream:
               schema: {type: string}
-        '401': {description: Invalid session}
+        '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Denied'}
         '404': {description: Unknown operation}
-        '503': {description: Dependency unavailable}
+        '503': {$ref: '#/components/responses/Unavailable'}
 components:
   securitySchemes:
     session: {type: http, scheme: bearer}
   headers:
     Operation: {schema: {type: string, format: uuid}}
   responses:
+    Unauthorized:
+      description: Authentication failed or session invalid
+      headers:
+        X-Operation-ID: {$ref: '#/components/headers/Operation'}
+    Unavailable:
+      description: Dependency unavailable. Operation ID present only if recorded.
+      headers:
+        X-Operation-ID: {$ref: '#/components/headers/Operation'}
     Denied:
       description: No ZAgent management grant
       headers:
