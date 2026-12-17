@@ -38,3 +38,5 @@ CREATE TABLE IF NOT EXISTS scheduler_host (
  capacity integer NOT NULL DEFAULT 10 CHECK(capacity>0)
 );
 INSERT INTO scheduler_host DEFAULT VALUES ON CONFLICT DO NOTHING;
+
+ALTER TABLE scheduler_plans ADD COLUMN IF NOT EXISTS time_target jsonb;

@@ -14,12 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestSignalTask(t *testing.T) {
+func taskQueue(t *testing.T) (*pgxpool.Pool, func(error)) {
 	if os.Getenv("ZAGENT_QUEUE_TEST") != "1" {
 		t.Skip("requires disposable database")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	ctx := context.Background()
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -28,15 +27,22 @@ func TestSignalTask(t *testing.T) {
 	}
 	db, err := pgxpool.New(ctx, "")
 	check(err)
-	defer db.Close()
-	exec := func(sql string) { t.Helper(); _, err := db.Exec(ctx, sql); check(err) }
-	exec(governance.Schema + Schema + collaboration.Schema + TaskSchema + `
+	t.Cleanup(db.Close)
+	_, err = db.Exec(ctx, governance.Schema+Schema+collaboration.Schema+TaskSchema+`
  INSERT INTO gov_agents(id,department,enabled) VALUES('a','sales',true);
  INSERT INTO gov_templates VALUES('work','{"tool:scheduler":"allow","tool:files":"allow"}');
  INSERT INTO gov_assignments VALUES('agent:a','work');`)
+	check(err)
+	return db, check
+}
+
+func TestSignalTask(t *testing.T) {
+	db, check := taskQueue(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	q := Queue{DB: db}
 	ref := collaboration.BatchRef{Agent: "a", Plan: "work", Occurrence: "first"}
-	_, err = q.run(ctx, ref.Agent, false, Request{Action: "plan", Kind: "event", Plan: ref.Plan, Task: "test", Resource: "tool:files"})
+	_, err := q.run(ctx, ref.Agent, false, Request{Action: "plan", Kind: "event", Plan: ref.Plan, Task: "test", Resource: "tool:files"})
 	check(err)
 	send := func(register func(pgx.Tx) (string, error)) error {
 		return q.SignalTask(ctx, ref.Agent, ref.Plan, ref.Occurrence, register)
@@ -49,7 +55,8 @@ func TestSignalTask(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`UPDATE gov_templates SET rules='{"tool:scheduler":"allow","tool:files":"allow"}'`)
+	_, err = db.Exec(ctx, `UPDATE gov_templates SET rules='{"tool:scheduler":"allow","tool:files":"allow"}'`)
+	check(err)
 	rejected := errors.New("registration rejected")
 	if err = send(func(tx pgx.Tx) (string, error) {
 		_, e := collaboration.RegisterTask(ctx, tx, ref)
@@ -110,4 +117,87 @@ func TestSignalTask(t *testing.T) {
 	}
 	check(db.QueryRow(ctx, `SELECT 1 FROM scheduler_batches b JOIN collaboration_current_tasks t ON b.id=t.batch_id
  WHERE b.id=$1 AND b.collaboration_id=t.id AND t.id=$2 AND b.state='running' AND b.attempt=1`, ids[0], uuid).Scan(nil))
+}
+
+func TestTimeTask(t *testing.T) {
+	db, check := taskQueue(t)
+	ctx := context.Background()
+	q := Queue{DB: db}
+	target := TimeTarget{Ledger: "east", Operator: "worker", Number: "AB-1"}
+	check(q.PlanTask(ctx, "a", Request{Plan: "read", Task: "untrusted text", Resource: "tool:files"}, target))
+	run := func(r Request) any {
+		t.Helper()
+		v, err := q.run(ctx, "a", r.Action == "tick", r)
+		check(err)
+		return v
+	}
+	tick := Request{Action: "tick"}
+	claim := Request{Action: "claim"}
+	run(tick)
+	pending := func() {
+		t.Helper()
+		check(db.QueryRow(ctx, `SELECT 1 FROM scheduler_plans WHERE next_at IS NOT NULL
+ AND NOT EXISTS(SELECT FROM scheduler_batches) AND NOT EXISTS(SELECT FROM collaboration_tasks)`).Scan(nil))
+	}
+	pending()
+	var uuid string
+	q.RegisterTime = func(ctx context.Context, tx pgx.Tx, agent, plan, occurrence string) (string, error) {
+		task, err := collaboration.RegisterTask(ctx, tx, collaboration.BatchRef{Agent: agent, Plan: plan, Occurrence: occurrence})
+		if err != nil {
+			return "", err
+		}
+		pending()
+		if uuid == "" {
+			uuid = task.ID
+			return "", nil
+		}
+		uuid = task.ID
+		return uuid, nil
+	}
+	if _, err := q.run(ctx, "a", true, tick); !errors.Is(err, conflict) {
+		t.Fatal(err)
+	}
+	pending()
+	run(tick)
+	first := run(claim).(Batch)
+	current := func(b Batch) TimeClaim {
+		t.Helper()
+		c, err := q.TimeClaim(ctx, "a", b.ID, b.Attempt)
+		check(err)
+		if c.TaskID != uuid || c.Target != target || c.Plan != "read" || c.Resource != "tool:files" || c.State != b.State || c.Reference != b.Reference {
+			t.Fatal(c)
+		}
+		return c
+	}
+	original := current(first)
+	run(Request{Action: "network", ID: first.ID, Attempt: first.Attempt})
+	if run(claim) != nil {
+		t.Fatal("skipped backoff")
+	}
+	var delay float64
+	check(db.QueryRow(ctx, "SELECT extract(epoch FROM available-clock_timestamp()) FROM scheduler_batches WHERE id=$1", first.ID).Scan(&delay))
+	time.Sleep(time.Duration(delay * float64(time.Second)))
+	run(tick)
+	second := run(claim).(Batch)
+	if second.ID != first.ID || second.Attempt != 2 || second.State != "running" || second.Reference != "" || current(second) != original {
+		t.Fatal(second)
+	}
+	if _, err := q.TimeClaim(ctx, "a", first.ID, first.Attempt); err == nil {
+		t.Fatal("stale handoff")
+	}
+	// Commit a synthetic receipt once, then lose the response.
+	run(Request{Action: "submit", ID: second.ID, Attempt: 2, Reference: uuid})
+	_, err := db.Exec(ctx, "CREATE TABLE receipts AS SELECT $1::text AS id", uuid)
+	check(err)
+	run(Request{Action: "network", ID: second.ID, Attempt: 2})
+	third := run(claim).(Batch)
+	if third.ID != first.ID || third.Attempt != 3 || third.State != "checking" || current(third).Reference != uuid {
+		t.Fatal(third)
+	}
+	check(db.QueryRow(ctx, "SELECT 1 FROM receipts WHERE id=$1", third.Reference).Scan(nil))
+	run(Request{Action: "verified", ID: third.ID, Attempt: 3, Evidence: "receipt"})
+	run(tick)
+	if run(claim) != nil {
+		t.Fatal("duplicate")
+	}
 }
