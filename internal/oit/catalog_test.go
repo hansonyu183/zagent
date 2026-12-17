@@ -61,22 +61,24 @@ type toolReply struct {
 	Rows  []Receipt `json:"rows,omitempty"`
 }
 
-func toolCommand(t *testing.T, db *pgxpool.Pool, key []byte, args ...string) (*exec.Cmd, func()) {
+func toolEnv() []string {
+	return append(os.Environ(), "PGDATABASE="+os.Getenv("ZA39_DATABASE"), "OIT_URL="+oittest.Server)
+}
+
+func startManagement(t *testing.T) func() {
 	t.Helper()
-	dir := os.Getenv("ZA39_BIN")
-	env := append(os.Environ(), "PGDATABASE="+os.Getenv("ZA39_DATABASE"), "OIT_URL="+oittest.Server)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
 	address := listener.Addr().String()
 	_, port, err := net.SplitHostPort(address)
 	must(t, err)
 	listener.Close()
-	management := exec.Command(dir + "/zagent")
-	management.Env = append(env, "ZAGENT_PASSWORD="+hex.EncodeToString(randomKey(t)), "ZAGENT_PORT="+port)
+	management := exec.Command(os.Getenv("ZA39_BIN") + "/zagent")
+	management.Env = append(toolEnv(), "ZAGENT_PASSWORD="+hex.EncodeToString(randomKey(t)), "ZAGENT_PORT="+port)
 	must(t, management.Start())
 	stop := func() {
 		if management.ProcessState == nil {
-			must(t, management.Process.Kill())
+			must(t, management.Process.Signal(os.Interrupt))
 			management.Wait()
 		}
 	}
@@ -95,19 +97,26 @@ func toolCommand(t *testing.T, db *pgxpool.Pool, key []byte, args ...string) (*e
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	_, err = db.Exec(context.Background(), `INSERT INTO gov_agents(id,department,enabled) VALUES('buyer','test',true);
- INSERT INTO gov_templates VALUES('reader','{"tool:oit":"allow"}');
- INSERT INTO gov_assignments VALUES('agent:buyer','reader')`)
-	must(t, err)
-	cmd := exec.Command(dir+"/oit-tools", args...)
-	cmd.Env = append(env, "OIT_AGENT_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
-	return cmd, func() {
+	return func() {
 		stop()
 		if conn, err := net.DialTimeout("tcp", address, time.Second); err == nil {
 			conn.Close()
 			t.Fatal("management still reachable")
 		}
 	}
+}
+
+func toolCommand(t *testing.T, db *pgxpool.Pool, key []byte, args ...string) (*exec.Cmd, func()) {
+	t.Helper()
+	dir := os.Getenv("ZA39_BIN")
+	stop := startManagement(t)
+	_, err := db.Exec(context.Background(), `INSERT INTO gov_agents(id,department,enabled) VALUES('buyer','test',true);
+ INSERT INTO gov_templates VALUES('reader','{"tool:oit":"allow"}');
+ INSERT INTO gov_assignments VALUES('agent:buyer','reader')`)
+	must(t, err)
+	cmd := exec.Command(dir+"/oit-tools", args...)
+	cmd.Env = append(toolEnv(), "OIT_AGENT_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
+	return cmd, stop
 }
 
 func toolProcesses(t *testing.T, db *pgxpool.Pool, key []byte) (func(any) toolReply, func()) {

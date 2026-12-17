@@ -73,7 +73,7 @@ func (h *host) begin(ctx context.Context, ledger, number string) (abRequest, err
 func (h *host) request(key string, t abTarget) abRequest {
 	return abRequest{
 		key: key, binding: oit.Binding{Agent: h.agent, Identity: oit.Identity{Ledger: t.Ledger, Operator: t.Operator}},
-		number: t.Number, digestKey: h.requests.digest, wait: managementWait,
+		number: t.Number, digestKey: h.requests.digest,
 	}
 }
 
@@ -90,7 +90,7 @@ func (h *host) resume(ctx context.Context, key string) reply {
 		return reply{State: "unavailable"}
 	}
 	// A resumed operation can never enter the ordinary allow path.
-	if h.register(ctx, h.request(key, t)) != nil {
+	if h.confirm(ctx, h.request(key, t), managementReconcile) != nil {
 		return reply{State: "unavailable"}
 	}
 	return reply{State: "confirm"}

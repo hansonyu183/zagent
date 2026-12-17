@@ -13,7 +13,7 @@ func TestWaitRequiresOriginal(t *testing.T) {
 	h := host{agent: "buyer", release: release{Tool: "sup.v_ab.by-number"}}
 	b := oit.Binding{Agent: h.agent, Identity: oit.Identity{Ledger: "east", Operator: "worker"}}
 	r := abRequest{key: "execution", binding: b, number: "AB-1", digestKey: [32]byte{1}}
-	r.wait = func(*host, context.Context, string, oit.Binding, string, abCurrent) error {
+	reject := func(*host, context.Context, string, oit.Binding, string, abCurrent) error {
 		t.Fatal("mismatched request reached wait")
 		return nil
 	}
@@ -23,15 +23,17 @@ func TestWaitRequiresOriginal(t *testing.T) {
 		func(r *abRequest) { r.binding.Ledger = "" },
 		func(r *abRequest) { r.binding.Operator = "" },
 		func(r *abRequest) { r.digestKey = [32]byte{} },
-		func(r *abRequest) { r.wait = nil },
 	} {
 		bad := r
 		change(&bad)
-		if h.register(ctx, bad) == nil {
+		if h.confirm(ctx, bad, reject) == nil {
 			t.Fatal("accepted mismatched request")
 		}
 	}
-	r.wait = func(_ *host, ctx context.Context, key string, got oit.Binding, operation string, current abCurrent) error {
+	if h.confirm(ctx, r, nil) == nil {
+		t.Fatal("accepted unlinked adapter")
+	}
+	check := func(_ *host, ctx context.Context, key string, got oit.Binding, operation string, current abCurrent) error {
 		if key != r.key || got != b || operation != "operation:oit:sup.v_ab.by-number" {
 			t.Fatal("wrong operation")
 		}
@@ -41,7 +43,7 @@ func TestWaitRequiresOriginal(t *testing.T) {
 		}
 		return context.Canceled
 	}
-	if !errors.Is(h.register(ctx, r), context.Canceled) {
+	if !errors.Is(h.confirm(ctx, r, check), context.Canceled) {
 		t.Fatal("lost wait error")
 	}
 	if got := h.dispatch(ctx, []byte(`{"action":"call","module":"sup","ledger":"east","tool":"sup.v_ab.by-number","number":"AB-1","key":"execution"}`), nil); got.State != "invalid" {
