@@ -100,6 +100,12 @@ Web 打开“个人偏好”，填写 Agent 编号后查询。CLI 使用相同�
 
 Web 与 CLI 的联通验收沿用独立只读宿主的环境。按上文构建 web/dist 并安装 Playwright 对应的 Chromium，运行 `python3 -B -m tests.runtime.preferences --clients`。此模式仅运行两端对照，启动标准 zagent、zagent-preferences 和独立 oit-go。员工与本地管理员分别查阅同一项当前偏好，核对员工越界拒绝、忘记后的空版本和读端停止后的 503。按操作编号配对回读管理审计。写入使用合成身份的 Inbox 命令，未接真实员工写入渠道。
 
+#### 员工渠道写入后查阅
+
+按[首次安装的宿主验收条件](freehand-install.md)准备独占空引擎、256 MiB 的全新 za-data-alice 配额卷、断网测试镜像及 ZAGENT_SOCKET、ZAGENT_IMAGE。沿用上面的 Web 构建和 Chromium，使用 OpenSSL 3、具有 [oit-go #269](https://github.com/hansonyu183/oit-go/pull/269) 提交 4b1957c 的只读 OIT_SRC、Go 1.26.6 及上游工作区脚本需要的本地提交与模块缓存。运行 `python3 -B -m tests.runtime.preferences --employee`。此模式只验证一次写入及本人两端回读。
+
+[隔离父进程](../tests/runtime/employee_writer.py)在临时目录从固定上游归档构建 employee，沿用其 workspace.sh 指定的签名渠道和探测版本。仅在该隔离安装启用 PersonalMemory，使用独立临时密钥、真实回环登录和继承的 Unix 连接向已安装的本人 Agent 发送 `/记忆 记住 格式 列表`。核对首发登记、原消息回执和私库最新偏好版本，随后由 Web、CLI 各自登录并按操作编号核对管理审计。管理端不接触消息、员工宿主凭据和私库。此处使用合成账号，未覆盖正式员工界面、冷启动或模型推理。
+
 ### 隔离登录复验
 
 在专用本机 PostgreSQL 集群设置 PGUSER、PGPASSWORD。以下端口须空闲。新建三个专用空库，在两个账套分别装入合成数据。仅在该隔离集群执行，测试会变更合成账号状态。

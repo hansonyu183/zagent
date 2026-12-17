@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 
 const [, , base, cliPath] = process.argv;
+const employee = process.argv[4] === "--employee";
 const lines = createInterface({ input: process.stdin });
 const input = lines[Symbol.asyncIterator]();
 async function advance(event) {
@@ -66,7 +67,8 @@ try {
       }
       console.log(JSON.stringify([id, result.id, code]));
     }
-    await compare("alice", 200, "格式：列表", 2);
+    await compare("alice", 200, "格式：列表", employee ? 1 : 2);
+    if (employee) break;
     if (admin) {
       await advance("forget");
       await compare("alice", 200, "暂无偏好", 3);

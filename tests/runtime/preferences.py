@@ -16,15 +16,20 @@ from tests.scheduler.acceptance import wait
 from tests.tools.acceptance import http
 
 
-def clients(root, manager, seed, host):
-    seed("edit")
+def clients(root, manager, seed, host, *, employee=False):
+    if not employee:
+        seed("edit")
     base = "http://127.0.0.1:" + manager["ZAGENT_PORT"]
-    with subprocess.Popen(["node", "web/memory-test.mjs", base, root / "zagentctl"],
+    cmd = ["node", "web/memory-test.mjs", base, root / "zagentctl"]
+    if employee:
+        cmd.append("--employee")
+    with subprocess.Popen(cmd,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as runner:
         def resume(text):
             print(text, file=runner.stdin, flush=True)
 
-        resume(manager["ZAGENT_PASSWORD"])
+        if not employee:
+            resume(manager["ZAGENT_PASSWORD"])
         codes = []
         for line in runner.stdout:
             event = json.loads(line)
@@ -43,15 +48,19 @@ def clients(root, manager, seed, host):
                     WHERE w.id='{UUID(web)}' AND c.id='{UUID(cli)}' AND w.id<>c.id
                       AND action='GET /memory/{{agent}}'""") == [str(code)]
         assert runner.wait() == 0
-        assert codes == [200, 403, 200, 200, 503]
+        assert codes == ([200] if employee else [200, 403, 200, 200, 503])
         print("Web and CLI audit pairs", codes)
 
 
-def verify(stack, *, use_clients=False):
+def verify(stack, *, use_clients=False, use_employee=False):
     private, writer = private_database(stack, "/tmp")
     path = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))) / "preferences"
-    root, manager = management(stack, OIT_URL=OIT, ZAGENT_PREFERENCES_SOCKET=str(path))
-    bind(stack, root, manager, governance(root, manager))
+    if use_employee:
+        from tests.runtime import employee_writer
+        root, manager, employee_env = employee_writer.install(stack, path)
+    else:
+        root, manager = management(stack, OIT_URL=OIT, ZAGENT_PREFERENCES_SOCKET=str(path))
+        bind(stack, root, manager, governance(root, manager))
     subprocess.run(["go", "build", "-race", "-o", root / "reader", "./cmd/zagent-preferences"], check=True)
     subprocess.run(["go", "test", "-race", "-c", "-o", private / "seed", "./internal/freehandhost/preferences"], check=True)
 
@@ -75,6 +84,9 @@ def verify(stack, *, use_clients=False):
         wait(path.is_socket)
         return host
 
+    if use_employee:
+        employee_writer.write(employee_env, private, writer)
+        return clients(root, manager, seed, reader(), employee=True)
     if use_clients:
         return clients(root, manager, seed, reader())
 
@@ -139,6 +151,9 @@ def verify(stack, *, use_clients=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--clients", action="store_true", help="compare Web and CLI on the live host")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--employee", action="store_true", help="read one preference written via oit-go #269")
+    mode.add_argument("--clients", action="store_true", help="compare Web and CLI on the live host")
+    args = parser.parse_args()
     with ExitStack() as stack:
-        verify(stack, use_clients=parser.parse_args().clients)
+        verify(stack, use_clients=args.clients, use_employee=args.employee)
