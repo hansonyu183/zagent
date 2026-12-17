@@ -40,7 +40,7 @@ contracts 套件使用独立回环端口 39435，核对 oit-go 构建提交和�
 {"action":"call","module":"sup","ledger":"east","tool":"sup.v_ab.by-number","number":"AB-1"}
 ```
 
-目录与执行逐次核平台策略、换取 identity-ab-v1、核 canReadAB 和本人会话。查询另由 oit-go 核当前单据范围。未开放任意路径、SQL、脚本和写入。confirm 仅暂停，不保存待批单或自动重放。
+目录与执行逐次核平台策略、换取 identity-ab-v1、核 canReadAB 和本人会话。查询另由 oit-go 核当前单据范围。未开放任意路径、SQL、脚本和写入。现有 stdio 和 Freehand 通道没有受信原执行键，confirm 仅暂停，不登记或重放。
 
 按 #39 同一环境及前置条件运行 identity.sh。合成平台身份和规则由验收端写入。真实 zagent 进程 /status 未认证返回 401，独立工具进程查 east，停管理进程并核实端口关闭。保持同一管道，重启 oit-go，收回 A 后目录与调用均拒绝，恢复后可发现。west 短令牌实际过期后仍可查询，独立登录 API、SQL 与结果核对金额及来源。平台 confirm、deny 均无数据，恢复 allow 可读，解绑后不可读。浏览器空体请求分别核旧模型 409、跨账套 401、缺失及错误 CSRF 403，正确上下文因未装配写服务返回 503，未验证写成功。
 
@@ -76,3 +76,18 @@ TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工
 
 1. #235 仅交付部分契约。缺动态账套完整组合、服务装配、请求体子操作及全量人员权限投影。脚本源码、角色与成员管理、报表和写操作等仍缺可用的逐操作权限及离线范围。不得以登录资源、原始角色行、管理员标记或浏览器重叠路径补权。
 2. 当前实现只消费 identity-ab-v1，新增映射需核对适配器后才能开放。未验正式部署、通用工具并存、审批恢复和全量动态对象。合成客户端与 Freehand 为此前版本联验记录，本轮只做发布契约及主机侧验收。保留草稿，不关闭 #43。
+
+## AB 原请求等待（#43 与 #46 分支联验）
+
+[受信宿主](../cmd/oit-tools/wait.go)在单次 dispatch 中从工具报文外传入 abRequest。仅用于本人按号读 AB。宿主必须能按独立、不含业务数据的执行键恢复原 Agent、账套、操作员、单号和稳定的私有摘要密钥。重试沿用原键，同参数的新执行另取键。客户端不能指定这些受信信息。缺少可信执行键和密钥托管时不接入，不能用参数摘要替代执行键。
+
+- 仅当前策略为 confirm 且调用与原请求相符时进入等待。登记失败返回 unavailable，成功只回 confirm。原请求即使遇到策略变化也不会进入普通查询的披露路径。
+- 联验的受信适配器按 [#67 固定契约](https://github.com/hansonyu183/zagent/blob/f3ecc4b5160389215efb0fa8f4a207b643fb4300/docs/oit-entry.md) 将 wait 接至 management.Confirmations.Wait。Current 传回原键调用 abCurrent，按绑定重新换取离线授权并查当前单据范围。绑定和操作由宿主提供，单号的 HMAC-SHA256 同时用作 Target 和 Parameters，金额的独立域摘要用作 Baseline。只核对该只读投影，不代表凭证版本。等待记录留在管理端。
+- #69 独立构建不引用未合入的 D 包类型。真实执行键来源、跨重启的原请求与摘要密钥托管、可信 Ready 和员工明确批准尚缺。未调用决定或消费，等待结果不能授权披露。
+
+### 2026-12-17 隔离证据
+
+B 单独运行 `OIT_RELEASE_REPO=/path/to/clean/oit-go go test -race -count=1 ./cmd/oit-tools` 检查受信参数、回调键和报文边界。另在 487dc3f 独立工作树叠加本轮 B 改动，取 f3ecc4b 的 management/confirmation.go、management/service.go 和 tests/oit/fixture.go。仅临时联验适配器引用 D 类型，复用 identity.sh 隔离夹具定向运行 TestWaitIntegration（Go 1.26.6，竞态检查）。使用干净 oit-go 678d21c5bd1f83690a5b406d5135d59db58b0e52、回环 39493、私有 PostgreSQL 18.4。原键与独立摘要密钥由验收宿主随机生成。
+
+- 独立操作员 API 和账套 SQL 对照 east、west 的 AB-1，金额分别为 11.25、22.50。重建宿主对象后同键回读同一 ID，同参数新键和另一账套新键各有独立记录。
+- 同键换账套、同账套同金额换单号、原金额变为 11.26 均冲突。操作员不符、east 撤权（独立 API 403）、west 创建人范围收窄（404）均不能回读。逐次核对响应仅含状态。独立 SQL 只见三个不同 ID，均为 waiting，决定和消费时间均为空。

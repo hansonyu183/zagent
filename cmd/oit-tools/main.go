@@ -39,7 +39,7 @@ func (h *host) policy(ctx context.Context) string {
 		return "unavailable"
 	}
 	defer tx.Rollback(ctx)
-	result, err := governance.CheckPolicy(ctx, tx, governance.Check{Agent: h.agent, Resource: "operation:oit:" + h.Tool})
+	result, err := governance.CheckPolicy(ctx, tx, governance.Check{Agent: h.agent, Resource: h.operation()})
 	if errors.Is(err, governance.Forbidden) {
 		return "denied"
 	}
@@ -49,7 +49,13 @@ func (h *host) policy(ctx context.Context) string {
 	return result.(map[string]string)["decision"]
 }
 
+func (h *host) operation() string { return "operation:oit:" + h.Tool }
+
 func (h *host) handle(ctx context.Context, line []byte) reply {
+	return h.dispatch(ctx, line, nil)
+}
+
+func (h *host) dispatch(ctx context.Context, line []byte, original *abRequest) reply {
 	var q struct{ Action, Ledger, Module, Tool, Number string }
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
@@ -66,7 +72,15 @@ func (h *host) handle(ctx context.Context, line []byte) reply {
 	if !catalog && (q.Action != "call" || q.Tool != h.Tool || !h.validNumber(q.Number)) {
 		return reply{State: "invalid"}
 	}
-	if state := h.policy(ctx); state != "allow" {
+	state := h.policy(ctx)
+	if original != nil {
+		// A pending operation can only register or reconcile. Never fall
+		// through to a fresh read, even if the policy has since changed.
+		if catalog || state != "confirm" || h.register(ctx, *original, q.Ledger, q.Number) != nil {
+			return reply{State: "unavailable"}
+		}
+	}
+	if state != "allow" {
 		return reply{State: state}
 	}
 	if catalog {
