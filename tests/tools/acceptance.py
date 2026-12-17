@@ -94,9 +94,11 @@ def run(tmp, processes, containers):
     config[e]["Keys"] = {}
     directory.write_text(json.dumps(config))
     apply("deploy", ["agent:" + e], 403, mode="private", version="1")
-    http("/sandboxes/" + b, dict(cpus=1, memoryMiB=128), admin, 201)
-    containers.add(docker("inspect", "-f", "{{.Id}}", "zagent-" + b))
-    http("/sandboxes/" + b + "/start", b"", admin, 204)
+    for agent in (b, c):
+        http("/sandboxes/" + agent, dict(cpus=1, memoryMiB=128), admin, 201)
+        containers.add(docker("inspect", "-f", "{{.Id}}", "zagent-" + agent))
+        http("/sandboxes/" + agent + "/start", b"", admin, 204)
+    sandboxes = set(containers)
     group = ["department:sales", "template:read"]
     for target, mode in [("agent:" + a, "private"), ("agent:" + b, "sandbox"), ("template:read", "shared")]:
         apply("deploy", [target], mode=mode, version="1")
@@ -115,6 +117,28 @@ def run(tmp, processes, containers):
     directory.write_text(json.dumps(config))
     for id in ids[:4]:
         call(id)
+    # The client inside each isolated sandbox sends requests on stdout.
+    probe = r"""
+    for op in catalog request call; do
+      echo '{"Action":"'"$op"'","Tool":"receipt","Input":"sample"}'
+      IFS= read -r line
+      echo "$line" >> /workspace/replies
+    done"""
+    for agent in (b, c):
+        command(tmp / "toolhost", "-sandbox", agent, "sh", "-ec", probe)
+        lines = docker("exec", "zagent-" + agent, "cat", "/workspace/replies").splitlines()
+        catalog, request, receipt = [json.loads(line)["data"] for line in lines]
+        assert catalog["receipt"] == ["1", "2"] and request["requested"] == "receipt"
+        assert receipt["agent"] == agent
+        assert receipt["digest"] == hashlib.sha256(b"73616d706c65").hexdigest()
+    print("offline sandbox clients: catalog, request, local and shared calls OK")
+    artifact = "/opt/zagent/receipt/1"
+    sandbox = initial[b]["container"]
+    apply("lock", ["agent:" + b])
+    docker("exec", sandbox, "sh", "-ec", 'cp "$1" /tmp/original; echo "echo 1 fake" > "$1"', "sh", artifact)
+    call(b, want=422)
+    docker("exec", sandbox, "mv", "/tmp/original", artifact)
+    apply("unlock", ["agent:" + b])
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         list(pool.map(lambda n: call((c, d)[n % 2], seq=n), range(18)))
     print("three modes, request, exclusions and 18 concurrent receipts OK")
@@ -122,7 +146,6 @@ def run(tmp, processes, containers):
     apply("upgrade", group, 409, version="2")
     assert status()[a]["locked"]
     apply("unlock", ["agent:" + a])
-    sandbox = initial[b]["container"]
     docker("exec", sandbox, "rm", "/usr/bin/sha512sum")
     before = set(docker("ps", "-aq").splitlines())
     apply("upgrade", group, 422, version="2")
@@ -155,7 +178,7 @@ def run(tmp, processes, containers):
     apply("uninstall", ["department:sales", "agent:" + d])
     assert not status()
     remaining = set(docker("ps", "-aq", "--no-trunc").splitlines())
-    assert remaining & containers == {sandbox}
+    assert remaining & containers == sandboxes
     docker("exec", sandbox, "test", "!", "-e", "/opt/zagent/receipt/1")
     events = http("/tools/history", token=admin)
     assert {"grant", "disable", "enable", "uninstall", "request", "rollback", "revoke"} <= {x["action"] for x in events}

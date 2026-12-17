@@ -20,6 +20,8 @@ func Code(err error) int {
 		return 200
 	case errors.Is(err, invalid), errors.Is(err, pgx.ErrNoRows):
 		return 400
+	case errors.Is(err, unauthenticated):
+		return 401
 	case errors.Is(err, denied):
 		return 403
 	case errors.Is(err, conflict):
@@ -39,43 +41,47 @@ func (l Library) AgentHandler() http.Handler {
 	return mux
 }
 
-func (l Library) agent(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
+const maxInput = 8192
+
+type client struct{ sandbox, tokenHash string }
+
+// A sandbox stream is bound by host-side Docker ownership. HTTP clients
+// authenticate with a unique bearer. Read credentials after any lock wait.
+func (l Library) identify(c client) (string, Principal, error) {
 	d, err := readDirectory(l.DirectoryFile)
 	if err != nil {
-		w.WriteHeader(503)
-		return
+		return "", Principal{}, err
 	}
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	hash := sha256.Sum256([]byte(token))
-	encoded := hex.EncodeToString(hash[:])
-	id := ""
-	for agent, p := range d {
-		if hmac.Equal([]byte(p.TokenSHA256), []byte(encoded)) {
-			id = agent
-			break
+	if c.sandbox != "" {
+		if p, ok := d[c.sandbox]; ok {
+			return c.sandbox, p, nil
+		}
+	} else {
+		for id, p := range d {
+			if hmac.Equal([]byte(p.TokenSHA256), []byte(c.tokenHash)) {
+				return id, p, nil
+			}
 		}
 	}
-	if !ok || token == "" || id == "" {
+	return "", Principal{}, unauthenticated
+}
+
+func (l Library) agent(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" {
 		w.WriteHeader(401)
 		return
 	}
-	var result any
-	if r.Method == "GET" || r.Method == "HEAD" {
-		result, err = l.catalog(r.Context())
-	} else {
-		tool := r.PathValue("tool")
-		if !identifier.MatchString(tool) {
-			w.WriteHeader(400)
-			return
-		}
-		input, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
-		if e != nil {
-			w.WriteHeader(400)
-			return
-		}
-		result, err = l.use(r.Context(), id, tool, d[id], r.Pattern == "POST /request/{tool}", input)
+	hash := sha256.Sum256([]byte(token))
+	c := client{tokenHash: hex.EncodeToString(hash[:])}
+	input, e := io.ReadAll(io.LimitReader(r.Body, maxInput+1))
+	if e != nil {
+		w.WriteHeader(400)
+		return
 	}
+	action, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	result, err := l.use(r.Context(), c, action, r.PathValue("tool"), input)
 	if err != nil {
 		w.WriteHeader(Code(err))
 		return
@@ -108,22 +114,37 @@ type Receipt struct {
 	Signature string `json:"signature"`
 }
 
-func (l Library) use(ctx context.Context, id, tool string, p Principal, request bool, input []byte) (any, error) {
+func (l Library) use(ctx context.Context, c client, action, tool string, input []byte) (any, error) {
+	if len(input) > maxInput {
+		return nil, invalid
+	}
+	if action == "catalog" {
+		if _, _, err := l.identify(c); err != nil {
+			return nil, err
+		}
+		return l.catalog(ctx)
+	}
+	if (action != "call" && action != "request") || !identifier.MatchString(tool) {
+		return nil, invalid
+	}
 	tx, err := l.DB.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(context.Background())
-	var i Install
-	err = tx.QueryRow(ctx, "SELECT coalesce(installs->$2::text,'{}') FROM tool_library WHERE name=$1 FOR SHARE", tool, id).Scan(&i)
+	var state State
+	err = tx.QueryRow(ctx, "SELECT releases,installs FROM tool_library WHERE name=$1 FOR SHARE", tool).Scan(&state.Releases, &state.Installs)
+	id, p, authErr := l.identify(c)
+	if authErr != nil {
+		return nil, authErr
+	}
 	if err != nil {
 		return nil, err
 	}
-	action := "call"
+	i := state.Installs[id]
 	var result any
 	switch {
-	case request:
-		action = "request"
+	case action == "request":
 		result = map[string]string{"requested": tool}
 	case !i.Enabled || !i.Granted || !p.allows(tool):
 		err = denied
@@ -131,7 +152,7 @@ func (l Library) use(ctx context.Context, id, tool string, p Principal, request 
 		// Sign outside the runtime with the authenticated principal’s key. The container
 		// receives one framed payload and never sees the token or signing key.
 		var digest string
-		digest, err = l.Runtime.execute(ctx, tool, i, hex.EncodeToString(input))
+		digest, err = l.Runtime.execute(ctx, tool, i, hex.EncodeToString(input), state.Releases[i.Version])
 		if err == nil {
 			mac := hmac.New(sha256.New, []byte(p.Keys[tool]))
 			mac.Write([]byte(strings.Join([]string{id, tool, i.Version, digest}, "\x00")))

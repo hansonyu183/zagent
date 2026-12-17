@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"net/http"
 	"os"
@@ -21,6 +22,14 @@ func main() {
 	l := toolkit.Library{DB: db, Runtime: toolkit.Runtime{Socket: os.Getenv("ZAGENT_SOCKET")}, DirectoryFile: os.Getenv("ZAGENT_TOOL_DIRECTORY")}
 	if l.Runtime.Socket == "" || l.DirectoryFile == "" {
 		log.Fatal("missing tool configuration")
+	}
+	agent := flag.String("sandbox", "", "run an Agent client via Docker stdio")
+	flag.Parse()
+	if *agent != "" {
+		if l.RunClient(context.Background(), *agent, flag.Args()) != nil {
+			log.Fatal("sandbox client failed")
+		}
+		return
 	}
 	port := os.Getenv("ZAGENT_TOOL_PORT")
 	if port == "" {

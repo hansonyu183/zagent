@@ -16,12 +16,13 @@ import (
 )
 
 var (
-	invalid     = errors.New("invalid request")
-	denied      = errors.New("not authorized")
-	conflict    = errors.New("deployment conflict")
-	unavailable = errors.New("runtime unavailable")
-	dependency  = errors.New("dependency or health check failed")
-	identifier  = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,62}$")
+	unauthenticated = errors.New("invalid identity")
+	invalid         = errors.New("invalid request")
+	denied          = errors.New("not authorized")
+	conflict        = errors.New("deployment conflict")
+	unavailable     = errors.New("runtime unavailable")
+	dependency      = errors.New("dependency or health check failed")
+	identifier      = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,62}$")
 )
 
 // Directory is a read-only projection supplied by the trusted host.
