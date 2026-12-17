@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"time"
 
 	"github.com/hansonyu183/zagent/internal/oit"
 )
@@ -14,10 +15,12 @@ type browserLogin struct {
 	Model string
 	Code  *int
 	Data  struct {
-		Ledger, Operator struct{ ID string }
-		Token            string
-		Routes           map[string]string
-		Application      struct {
+		Ledger, Operator  struct{ ID string }
+		Token, CSRFToken  string
+		AbsoluteExpiresAt time.Time
+		Routes            map[string]string
+		Application       struct {
+			ReportFacts  map[string]struct{ Revision string }
 			VoucherTypes []struct {
 				Type, Group        string
 				Material, Readable bool
@@ -54,7 +57,14 @@ func (h *host) loginCatalog(ctx context.Context, ledger, module string, in *json
 }
 
 func (h *host) forLogin(ctx context.Context, ledger, module string, login browserLogin) loginReply {
-	if h.sync(ctx) != nil || login.Model != h.Model {
+	if h.sync(ctx) != nil {
+		return loginReply{reply: reply{State: "unavailable"}, Gap: "model"}
+	}
+	if module == "rep_ds" {
+		p := h.payableLogin(ledger, login.Data.Operator.ID, login)
+		return loginReply{reply: h.payableCatalog(ctx, p)}
+	}
+	if login.Model != h.Model {
 		return loginReply{reply: reply{State: "unavailable"}, Gap: "model"}
 	}
 	d := login.Data

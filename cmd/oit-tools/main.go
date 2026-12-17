@@ -35,12 +35,16 @@ type reply struct {
 }
 
 func (h *host) policy(ctx context.Context) string {
+	return h.policyFor(ctx, h.operation())
+}
+
+func (h *host) policyFor(ctx context.Context, operation string) string {
 	tx, err := h.db.Begin(ctx)
 	if err != nil {
 		return "unavailable"
 	}
 	defer tx.Rollback(ctx)
-	result, err := governance.CheckPolicy(ctx, tx, governance.Check{Agent: h.agent, Resource: h.operation()})
+	result, err := governance.CheckPolicy(ctx, tx, governance.Check{Agent: h.agent, Resource: operation})
 	if errors.Is(err, governance.Forbidden) {
 		return "denied"
 	}
@@ -138,6 +142,7 @@ func (h *host) freehand(ctx context.Context) error {
 var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 
 func main() {
+	payables := flag.Bool("payables", false, "online payable sign-in and verified filters on private stdin: agent ledger operator")
 	login := flag.Bool("login-catalog", false, "read trusted browser sign-ins on private stdin: agent ledger module")
 	reference := flag.Bool("ab-reference", false, "serve private AB source checks for trusted hosts")
 	deliver := flag.Bool("deliver", false, "consume one approved AB read on private host stdout: agent request-key")
@@ -161,9 +166,9 @@ func main() {
 		return
 	}
 	byKey := *resume || *deliver
-	if *login {
+	if *login || *payables {
 		if flag.NArg() != 3 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" {
-			log.Fatal("expected agent ledger module")
+			log.Fatal("expected agent ledger and module or operator")
 		}
 	} else if *reference {
 		if flag.NArg() != 0 {
@@ -184,6 +189,23 @@ func main() {
 		log.Fatal("invalid database configuration")
 	}
 	defer db.Close()
+	if *payables || (*login && flag.Arg(2) == "rep_ds") {
+		service, err := oit.New(ctx, db, os.Getenv("OIT_URL"), nil, nil)
+		h := host{agent: flag.Arg(0), db: db, service: service}
+		if err != nil {
+			log.Fatal("online database unavailable")
+		}
+		in := json.NewDecoder(os.Stdin)
+		if *login {
+			err = h.loginCatalog(ctx, flag.Arg(1), flag.Arg(2), in, out)
+		} else {
+			err = h.servePayables(ctx, flag.Arg(1), flag.Arg(2), in, out)
+		}
+		if err != nil {
+			log.Fatal("online payables unavailable")
+		}
+		return
+	}
 	key, err := hex.DecodeString(os.Getenv("ZAGENT_OIT_SEAL_KEY"))
 	if err != nil {
 		log.Fatal("invalid encryption key")
