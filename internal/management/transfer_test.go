@@ -198,13 +198,89 @@ func TestTaskTransfer(t *testing.T) {
 		t.Fatal(mode)
 	}
 
+	preview := s.protected(command(s, collaboration.PreviewTransfer))
+	call(preview, "preview", original, q, 403)
+	reject := func(bad collaboration.TransferSpec, status int) {
+		call(preview, "preview", admin, bad, status)
+		call(transfer, "transfer", admin, bad, status)
+	}
+	if mode == "selected" {
+		bad := q
+		bad.To = "audit" // dedicated Agent
+		reject(bad, 403)
+		bad = q
+		bad.Tasks = []string{tasks[0], tasks[0]}
+		reject(bad, 409)
+	}
+	var plan collaboration.TransferPreview
+	check(json.Unmarshal(call(preview, "preview", admin, q, 200), &plan))
+	if plan.Committed {
+		t.Fatal("fresh preview reported as committed")
+	}
+	check(db.QueryRow(ctx, `SELECT 1 WHERE NOT EXISTS (SELECT FROM collaboration_transfers)
+ AND (SELECT count(*) FROM collaboration_current_tasks WHERE id=ANY($1::uuid[]) AND owner='bob'
+      AND NOT paused AND transfer_id IS NULL)=2
+ AND (SELECT count(*) FROM collaboration_requests WHERE id=ANY($2::uuid[]) AND responder='bob'
+      AND state='pending' AND transfer_id IS NULL)=2`, tasks, ids).Scan(nil))
 	call(transfer, "transfer", original, q, 403)
-	call(transfer, "transfer", admin, q, 200) // discard receipt after commit
+	var receipt collaboration.TransferPreview
+	if mode == "selected" {
+		// Hold the authorized transaction open until a second connection
+		// is waiting on it. The preview must see the committed receipt.
+		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		inFlight := func(ctx context.Context, tx pgx.Tx, spec collaboration.TransferSpec) (any, error) {
+			out, e := collaboration.Transfer(ctx, tx, spec)
+			if e != nil {
+				return nil, e
+			}
+			reader, e := db.Begin(bounded)
+			if e != nil {
+				return nil, e
+			}
+			pid := reader.Conn().PgConn().PID()
+			go func() {
+				defer reader.Rollback(ctx)
+				v, err := collaboration.PreviewTransfer(bounded, reader, spec)
+				if err == nil {
+					receipt = *v.(*collaboration.TransferPreview)
+				}
+				done <- err
+			}()
+			for {
+				var blocked bool
+				e = tx.QueryRow(bounded, "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))", pid).Scan(&blocked)
+				if e != nil || blocked {
+					return out, e
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		call(s.protected(command(s, inFlight)), "transfer", admin, q, 200)
+		check(<-done)
+	} else {
+		call(transfer, "transfer", admin, q, 200) // discard receipt after commit
+	}
 	db.Reset()
 	var manifest collaboration.Manifest
 	check(json.Unmarshal(call(transfer, "transfer", admin, q, 200), &manifest))
 	if len(manifest.Tasks) != n || len(manifest.Pending) != n {
 		t.Fatal("wrong manifest")
+	}
+	if !slices.Equal(plan.Tasks, manifest.Tasks) || !slices.Equal(plan.Pending, manifest.Pending) {
+		t.Fatal("preview and actual IDs differ")
+	}
+	if mode == "selected" {
+		if !receipt.Committed || !slices.Equal(receipt.Tasks, manifest.Tasks) || !slices.Equal(receipt.Pending, manifest.Pending) {
+			t.Fatal("committed manifest shown as new work")
+		}
+		changed := q
+		changed.Tasks = tasks[1:]
+		reject(changed, 409)
+		check(db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&changed.ID))
+		changed.Tasks = tasks
+		reject(changed, 409) // stale ownership, no partial transfer
 	}
 	verify := func(i int, owner string, paused bool) {
 		t.Helper()
@@ -245,7 +321,7 @@ func TestTaskTransfer(t *testing.T) {
 			return nil
 		}))
 	}
-	t.Log(mode, n, "pending requests moved, original IDs preserved")
+	t.Log(mode, n, "preview matched transferred tasks and pending requests, original IDs preserved")
 	if n == 0 {
 		return
 	}

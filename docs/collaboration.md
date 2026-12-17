@@ -13,7 +13,11 @@
 
 ## #57 转交与 #52 联验
 
-按 [#20](https://github.com/hansonyu183/zagent/issues/20#issuecomment-7793575300)，仅在新建隔离库验证管理员交接清单中的任务部分。使用本提交的 Schema，不对旧库就地升级。未注册网络路由。管理员鉴权、预览、备份、封锁旧执行端和清单复核由上层负责，不能直接向 Agent 暴露转交入口。
+按 [#20](https://github.com/hansonyu183/zagent/issues/20#issuecomment-7793575300)，仅在新建隔离库验证管理员交接清单中的任务部分。使用本提交的 Schema，不对旧库就地升级。未注册网络路由。管理员鉴权、备份、封锁旧执行端和清单复核由上层负责，不能直接向 Agent 暴露转交入口。
+
+管理员可在受保护的管理事务内用 `collaboration.PreviewTransfer(ctx, tx, spec)` 预览。与 Transfer 使用同一 TransferSpec 和行锁。管理事务按交接 UUID 串行，在默认读已提交隔离级别下等前一事务结束再读回执。返回的 TransferPreview 只含任务 UUID、待批请求 UUID 和 Committed。相同交接 ID 与相同选择已生效时，Committed 为真，展示原回执。换清单、重复选择或任务已不归原用户时整单冲突（409），接收人未启用或任一方为独立 Agent 时禁止转交（403）。不产生部分清单。
+
+预览只读交接数据，管理操作照常审计。事务结束即释放锁，不预留交接 ID，不改变归属、暂停或审批状态。正式提交重新选择并核权。若须保证与先前展示完全一致，上层须在提交事务内对照实际 Manifest，变化时回滚并重新预览。范围仅限已登记的当前任务与相关待批，未检查重复定时计划、配置、附件、文件或记忆，预览不授予续办权。
 
 1. A 可复用 [collabfixture.New](../tests/management/collabfixture/fixture.go)，用 Batch 生成 bob 的 review/first 与 review/second 两次真实等待，Ask 将 buyer 的两个请求分别关联任务 UUID。保留原 BatchRef、任务及请求 ID，在此时取得转交前快照。在包含 A [#120](https://github.com/hansonyu183/zagent/pull/120) 的主线临时组合树，按 docs/recovery.md 将 tests/recovery/testdata/task.go 复制到 internal/scheduler，使用 `-tags collaboration`，在 New 返回后、首次任务登记前安装 scheduler.TaskSchema，确保登记时将任务 UUID 写入原批次。
 2. 由受信管理员调用 [Transfer(ctx, tx, spec)](../internal/collaboration/transfer.go)，失败回滚。TransferSpec.ID 是首次提交前固定的交接 UUID，From=bob，To=alice。Tasks 为空且 All=false 表示没有任务，单选传第一个任务 UUID，All=true 且 Tasks 为空表示原用户全部已登记的当前任务。相同交接 ID 和清单重试回读原 Manifest，不能换清单。任务归属、交接暂停、仍待批请求的处理权及清单在同一事务提交。历史决定不迁移。独立 Agent 不随负责人名下任务转交。
