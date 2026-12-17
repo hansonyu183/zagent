@@ -28,7 +28,7 @@ func TestOnlinePayables(t *testing.T) {
 	must(t, err)
 	b := Binding{"buyer", Identity{"east", "worker"}}
 	must(t, s.Reserve(ctx, b, User, true))
-	login := browserLogin(t, browserModel(t), b.Ledger, b.Operator)
+	login := oittest.BrowserLogin(t, browserModel(t), b.Ledger, b.Operator)
 	d := login["data"].(map[string]any)
 	must(t, s.Connect(ctx, b, d["token"].(string)))
 	if d["routes"].(map[string]any)["report:ds_012"] != "rep_ds/ds_ds_012" {
