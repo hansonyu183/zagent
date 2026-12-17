@@ -39,7 +39,7 @@ func (u session) accept(ctx context.Context, tx pgx.Tx, q acceptance) (any, erro
  JOIN gov_agents dst ON dst.id=t.owner
  JOIN oit_bindings i ON i.agent=dst.id AND i.ledger=dst.ledger AND i.operator=dst.operator
  JOIN oit_agents o ON o.agent=i.agent
- WHERE t.id=$1 AND t.transfer_id=$2 AND t.accepted_at IS NULL AND NOT t.paused
+ WHERE t.id=$1 AND t.transfer_id=$2 AND t.accepted_at IS NULL AND t.withdrawn_at IS NULL AND NOT t.paused
  AND src.ledger=$3 AND i.ledger=$3 AND i.operator=$4 AND i.is_primary AND i.state='active'
  AND dst.owner_id IS NULL AND o.kind='user'
  AND b.resource=$5 AND b.clean_wait

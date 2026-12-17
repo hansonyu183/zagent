@@ -92,6 +92,7 @@ func TestCollaboration(t *testing.T) {
 			t.Log(from, to, "one approval, original scope only")
 		}
 	}
+	testWithdrawal(t, db, users["bob"], f.Scope, f.Run)
 	id, want := ask("buyer", batch("audit", "cancel"))
 	denied(commit(func(tx pgx.Tx) error { return collaboration.Cancel(ctx, tx, id, "alice") }))
 	check(commit(func(tx pgx.Tx) error { return collaboration.Cancel(ctx, tx, id, "buyer") }))

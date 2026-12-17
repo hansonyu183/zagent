@@ -12,8 +12,10 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/hansonyu183/zagent/internal/collaboration"
+	"github.com/hansonyu183/zagent/internal/dispatch"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/tests/management/collabfixture"
 	"github.com/hansonyu183/zagent/tests/oit"
@@ -76,12 +78,37 @@ func TestTaskTransfer(t *testing.T) {
 	admin := login("admin", "", s.password)
 	recipient := login("worker", "trial", "abc123")
 	original := login("manager", "trial", "abc123")
-	refs := []collaboration.BatchRef{f.Batch("bob", "first", ""), f.Batch("bob", "second", "existing-receipt")}
+	refs := []collaboration.BatchRef{f.Batch("bob", "first", "")}
+	var parent string
+	evidence := "existing-receipt"
+	if mode == "withdraw" {
+		root := f.Batch("bob", "parent", "")
+		check(commit(func(tx pgx.Tx) error {
+			task, e := collaboration.RegisterTask(ctx, tx, root)
+			parent = task.ID
+			return e
+		}))
+		evidence = ""
+	}
+	refs = append(refs, f.Batch("bob", "second", evidence))
 	var ids, tasks []string
 	for _, ref := range refs {
-		id, r := f.Ask("buyer", ref)
-		ids = append(ids, id)
-		tasks = append(tasks, r.TaskID)
+		if mode != "withdraw" {
+			id, r := f.Ask("buyer", ref)
+			ids = append(ids, id)
+			tasks = append(tasks, r.TaskID)
+			continue
+		}
+		check(commit(func(tx pgx.Tx) error {
+			task, e := collaboration.RegisterChild(ctx, tx, parent, "bob", ref, nil)
+			if e != nil {
+				return e
+			}
+			id, e := collaboration.Ask(ctx, tx, "buyer", "bob", task.ID, f.Scope)
+			ids = append(ids, id)
+			tasks = append(tasks, task.ID)
+			return e
+		}))
 	}
 	q := collaboration.TransferSpec{From: "bob", To: "alice"}
 	check(db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&q.ID))
@@ -91,6 +118,9 @@ func TestTaskTransfer(t *testing.T) {
 	case "selected":
 		q.Tasks = tasks[:1]
 		n = 1
+	case "withdraw":
+		q.Tasks = slices.Clone(tasks)
+		n = 2
 	case "all":
 		q.All = true
 		n = 2
@@ -168,4 +198,57 @@ func TestTaskTransfer(t *testing.T) {
 	call(s.confirmTransfer, "accept", recipient, accept, 403)
 	call(transfer, "transfer", admin, q, 200)
 	verify(0, "alice", false)
+	if mode != "withdraw" {
+		return
+	}
+
+	// Block only scheduler cancellation. Both child batches are still waiting
+	// when the authority has committed withdrawal.
+	gate, err := db.Begin(ctx)
+	check(err)
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	done := make(chan error, 1)
+	defer cancel()
+	defer gate.Rollback(ctx)
+	_, err = gate.Exec(ctx, "SELECT FROM scheduler_agents WHERE agent='bob' FOR UPDATE")
+	check(err)
+	go func() { done <- dispatch.Withdraw(bounded, db, "bob", parent) }()
+	for {
+		var stopped bool
+		check(db.QueryRow(bounded, "SELECT withdrawn_at IS NOT NULL FROM collaboration_tasks WHERE id=$1", parent).Scan(&stopped))
+		if stopped {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	call(s.confirmTransfer, "accept", recipient, acceptance{Transfer: q.ID, Task: tasks[1]}, 403)
+	call(transfer, "transfer", admin, q, 200)
+	check(commit(func(tx pgx.Tx) error {
+		for _, ref := range refs {
+			if _, e := collaboration.LockTask(ctx, tx, ref); !errors.Is(e, governance.Forbidden) {
+				t.Fatal("withdrawn child admitted")
+			}
+		}
+		for _, actor := range []string{"bob", "alice"} {
+			if e := collaboration.Decide(ctx, tx, ids[1], f.Users[actor], "approved"); !errors.Is(e, governance.Forbidden) {
+				t.Fatal("approval restored")
+			}
+		}
+		if _, e := collaboration.Approved(ctx, tx, ids[0], tasks[0], "alice"); !errors.Is(e, governance.Forbidden) {
+			t.Fatal("release restored")
+		}
+		return nil
+	}))
+	check(gate.Rollback(ctx))
+	check(<-done)
+	call(transfer, "transfer", admin, q, 200)
+	var stopped int
+	check(db.QueryRow(ctx, `SELECT count(*) FROM collaboration_tasks t JOIN scheduler_batches b ON b.id=t.batch_id
+ JOIN collaboration_requests r ON r.task_id=t.id
+ WHERE t.parent_id=$1 AND t.owner='alice' AND r.responder='alice' AND b.state='cancelled'
+ AND ((r.id=$2 AND r.state='revoked' AND t.accepted_at IS NOT NULL)
+ OR (r.id=$3 AND r.state='cancelled' AND t.accepted_at IS NULL))`, parent, ids[0], ids[1]).Scan(&stopped))
+	if stopped != 2 {
+		t.Fatal("lost withdrawal after transfer replay")
+	}
 }

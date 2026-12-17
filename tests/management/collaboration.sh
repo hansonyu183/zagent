@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ ${PGHOST:-} == 127.0.0.1 && -n ${PGPORT:-} ]] || exit 2
 if [[ ${1:-} == transfer ]]; then
-  for mode in files selected all; do ZA57_MODE="$mode" "$0"; done
+  for mode in files selected all withdraw; do ZA57_MODE="$mode" "$0"; done
   exit
 fi
 umask 077
@@ -37,9 +37,10 @@ JSON
 if [[ -n ${ZA57_MODE:-} ]]; then export ZA57_DATABASE=$ZA39_DATABASE; export -n ZA39_DATABASE; fi
 go test -race -count=1 -v "${suite[@]}"
 psql -XAt -v ON_ERROR_STOP=1 -d "$ZA39_DATABASE" <<'SQL'
-SELECT r.requester,r.responder,r.state,r.decided_by,t.owner,t.paused,b.plan,b.occurrence,b.state
+SELECT r.requester,r.responder,r.state,r.decided_by,t.owner,c.paused,b.plan,b.occurrence,b.state
 FROM collaboration_requests r
-JOIN collaboration_current_tasks t ON t.id=r.task_id
+JOIN collaboration_tasks t ON t.id=r.task_id
+LEFT JOIN collaboration_current_tasks c ON c.id=t.id
 JOIN scheduler_batches b ON (b.id,b.agent,b.plan,b.occurrence)=(t.batch_id,t.agent,t.plan,t.occurrence)
 ORDER BY r.created_at;
 SQL

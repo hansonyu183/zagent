@@ -16,6 +16,8 @@ import (
 )
 
 type Fixture struct {
+	Scope      collaboration.Scope
+	Run        func(string, scheduler.Request) any
 	Users      map[string]oit.Identity
 	Identities *oit.Service
 	Batch      func(agent, event, evidence string) collaboration.BatchRef
@@ -103,5 +105,5 @@ func New(t *testing.T, ctx context.Context, db *pgxpool.Pool) Fixture {
 		return id, want
 	}
 
-	return Fixture{users, identities, batch, ask}
+	return Fixture{Users: users, Identities: identities, Batch: batch, Ask: ask, Scope: scope, Run: run}
 }
