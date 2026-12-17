@@ -83,6 +83,9 @@ func (s *currentHost) current(ctx context.Context, key string) (management.Opera
 		if err != nil || fresh != a.evidence {
 			return op, oit.ErrDenied
 		}
+		if _, ok := s.live.Load(key); !ok {
+			return op, oit.ErrDenied
+		}
 		return fresh, nil
 	}
 	h := s.host
@@ -167,6 +170,11 @@ func serveCurrent(h *host, ctx context.Context) error {
 			if err = out.Encode(reply{State: "execution", Result: key}); err != nil {
 				return err
 			}
+			// Require the host to persist this independent key before registration.
+			var saved string
+			if in.Decode(&saved) != nil || saved != key {
+				return oit.ErrDenied
+			}
 		} else if cmd.Mode != "resume" || !strings.HasPrefix(key, "aa:") {
 			return oit.ErrDenied
 		}
@@ -182,6 +190,7 @@ func serveCurrent(h *host, ctx context.Context) error {
 		if initial {
 			receipt, err = store.Wait(ctx, key)
 		} else {
+			s.live.Delete(key)
 			receipt, err = store.Reconcile(ctx, key)
 		}
 		response := reply{State: "unavailable"}
