@@ -33,23 +33,50 @@ def verify(stack):
             }
         ),
     )
-    for phase in ("first", "restart", "lost"):
+    for phase in ("first", "restart", "lost", "cancel"):
         if phase == "restart":
             docker("restart", "-t", "1", box)
+        if phase == "cancel":
+            docker(
+                "exec",
+                "-d",
+                box,
+                "python",
+                "/tmp/capture.py",
+                "--tool",
+                "touch running; sleep 30; touch late",
+            )
+            docker(
+                "exec",
+                box,
+                "sh",
+                "-ec",
+                "for i in $(seq 50); do test ! -f /tmp/ready || exit 0; sleep .1; done; exit 1",
+            )
         subprocess.run(
             ["go", "test", "-count=1", "-run", "^TestInbox$", "./adapters/freehand"],
             env=dict(env, ZA40_INBOX_BOX=box, ZA40_INBOX_PHASE=phase),
             check=True,
         )
         body = docker("exec", box, "cat", "/tmp/request")
+        if phase == "cancel":
+            assert "cancel-marker" in body
+            docker("exec", box, "sh", "-ec", "test -f running; test ! -e late")
+            print("cancel verified, prior marker retained", flush=True)
+            continue
         assert "first-local-marker" in body
         if phase != "first":
             assert "continue-local-marker" in body
         if phase == "lost":
             assert "lost-result-marker" in body
         print(phase, "verified", flush=True)
-    query = "SELECT count(*), count(DISTINCT native_session), count(reply), count(*) FILTER (WHERE message_id='m3' AND reply IS NULL) FROM freehand_messages"
-    assert subprocess.check_output(["psql", "-XAtc", query], env=env, text=True).strip() == "3|1|2|1"
+    query = """
+    SELECT count(*), count(DISTINCT native_session), count(reply),
+      count(*) FILTER (WHERE message_id='m3' AND reply IS NULL AND native_session IS NULL),
+      count(*) FILTER (WHERE message_id='m5' AND reply IS NULL AND native_session IS NOT NULL)
+    FROM freehand_messages
+    """
+    assert subprocess.check_output(["psql", "-XAtc", query], env=env, text=True).strip() == "4|2|2|1|1"
 
 
 if __name__ == "__main__":

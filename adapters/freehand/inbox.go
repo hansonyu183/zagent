@@ -2,7 +2,6 @@
 package freehand
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -10,6 +9,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,6 +54,10 @@ type Inbox struct {
 }
 
 var ErrConflict = errors.New("conflicting delivery")
+
+// ErrCancelled confirms only native interruption, never a business rollback.
+// Keep the conversation fenced by freehand_pending until reconciled.
+var ErrCancelled = errors.New("Freehand turn cancelled")
 var ErrUnknown = errors.New("reconcile by original message ID")
 
 func (b Inbox) scope(ctx context.Context, purpose, id, conversation string) (Scope, error) {
@@ -66,8 +70,20 @@ func (b Inbox) scope(ctx context.Context, purpose, id, conversation string) (Sco
 	return Scope{}, errors.New("unverified scope")
 }
 
-// Deliver returns only execution status. A committed claim without a final
-// reply stays unknown even across a crash. Never re-execute it on timeout.
+// Only a verified terminal event stores native_session. Cancellation has
+// no reply. A claim without either receipt remains unknown after a crash.
+func outcome(terminal, done bool) error {
+	if !terminal {
+		return ErrUnknown
+	}
+	if !done {
+		return ErrCancelled
+	}
+	return nil
+}
+
+// Cancel the delivery context to interrupt a running turn. Reconcile with
+// Read under a fresh authenticated context, never by retrying execution.
 func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	if b.Command == nil || (m.Entry != "chat" && m.Entry != "business") || strings.TrimSpace(m.Text) == "" || len(m.Context) != 0 || m.ReplyTo != "" {
 		return errors.New("unsupported delivery")
@@ -87,19 +103,16 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 		return ErrUnknown
 	}
 	if tag.RowsAffected() == 0 {
-		var matches, done bool
-		err = b.DB.QueryRow(ctx, `SELECT agent=$4 AND conversation=$5 AND fingerprint=$6, reply IS NOT NULL
- FROM freehand_messages WHERE ledger=$1 AND operator_id=$2 AND message_id=$3`, append(key, digest[:])...).Scan(&matches, &done)
+		var matches, terminal, done bool
+		err = b.DB.QueryRow(ctx, `SELECT agent=$4 AND conversation=$5 AND fingerprint=$6, native_session IS NOT NULL, reply IS NOT NULL
+ FROM freehand_messages WHERE ledger=$1 AND operator_id=$2 AND message_id=$3`, append(key, digest[:])...).Scan(&matches, &terminal, &done)
 		if err != nil {
 			return ErrUnknown
 		}
 		if !matches {
 			return ErrConflict
 		}
-		if !done {
-			return ErrUnknown
-		}
-		return nil
+		return outcome(terminal, done)
 	}
 	var sid string
 	err = b.DB.QueryRow(ctx, `SELECT native_session FROM freehand_messages
@@ -113,18 +126,21 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 			b.Observe(s, m.MessageID, m.ConversationID, p)
 		}
 	}
-	result, err := run(b.Command(ctx, s.Agent), m.Text, sid, notify)
+	result, err := run(ctx, b.Command(ctx, s.Agent), m.Text, sid, notify)
 	if err != nil {
 		return ErrUnknown
 	}
-	tag, err = b.DB.Exec(ctx, `UPDATE freehand_messages SET native_session=$6,reply=$7
- WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND reply IS NULL`,
-		append(key, result.Session, *result.Reply)...)
+	// Finish only the receipt write even if cancellation raced completion.
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	tag, err = b.DB.Exec(save, `UPDATE freehand_messages SET native_session=$6,reply=$7
+ WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND native_session IS NULL`,
+		append(key, result.Session, result.Reply)...)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrUnknown
 	}
 	notify(Progress{Type: result.Type, Usage: result.Usage})
-	return nil
+	return outcome(true, result.Reply != nil)
 }
 
 // Read never invokes the runtime. Absence does not establish non-acceptance.
@@ -133,14 +149,17 @@ func (b Inbox) Read(ctx context.Context, id, conversation string) (string, error
 	if err != nil {
 		return "", err
 	}
-	var reply string
+	var reply *string
 	err = b.DB.QueryRow(ctx, `SELECT reply FROM freehand_messages
- WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND reply IS NOT NULL`,
+ WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND native_session IS NOT NULL`,
 		s.Ledger, s.Operator, id, s.Agent, conversation).Scan(&reply)
 	if err != nil {
 		return "", ErrUnknown
 	}
-	return reply, nil
+	if reply == nil {
+		return "", ErrCancelled
+	}
+	return *reply, nil
 }
 
 type event struct {
@@ -150,7 +169,7 @@ type event struct {
 	Reply   *string
 }
 
-func run(cmd *exec.Cmd, text, sid string, notify func(Progress)) (event, error) {
+func run(ctx context.Context, cmd *exec.Cmd, text, sid string, notify func(Progress)) (event, error) {
 	request := map[string]string{"message": text}
 	if sid != "" {
 		request["session"] = sid
@@ -158,11 +177,14 @@ func run(cmd *exec.Cmd, text, sid string, notify func(Progress)) (event, error) 
 	if cmd == nil {
 		return event{}, ErrUnknown
 	}
-	var input bytes.Buffer
-	if err := json.NewEncoder(&input).Encode(request); err != nil {
+	// Keep the private stdin open. Killing docker exec would lose the
+	// receipt without necessarily interrupting the sandbox process.
+	cmd.Cancel = nil
+	cmd.WaitDelay = 8 * time.Second
+	in, err := cmd.StdinPipe()
+	if err != nil {
 		return event{}, err
 	}
-	cmd.Stdin = &input
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return event{}, err
@@ -170,21 +192,34 @@ func run(cmd *exec.Cmd, text, sid string, notify func(Progress)) (event, error) 
 	if err = cmd.Start(); err != nil {
 		return event{}, err
 	}
-	result, err := consume(out, sid, notify)
-	out.Close()
-	if waitErr := cmd.Wait(); waitErr != nil {
-		return event{}, waitErr
+	var result event
+	if err = json.NewEncoder(in).Encode(request); err == nil {
+		result, err = consume(ctx, in, out, sid, notify)
 	}
-	return result, err
+	in.Close()
+	out.Close()
+	waitErr := cmd.Wait()
+	if err != nil {
+		return event{}, err
+	}
+	if result.Type == "cancelled" {
+		if cmd.ProcessState.ExitCode() != 130 {
+			return event{}, ErrUnknown
+		}
+		return result, nil
+	}
+	return result, waitErr
 }
 
-func consume(out io.Reader, sid string, notify func(Progress)) (event, error) {
+func consume(ctx context.Context, in io.Writer, out io.Reader, sid string, notify func(Progress)) (event, error) {
 	stream := json.NewDecoder(out)
 	var start event
 	if stream.Decode(&start) != nil || start.Type != "session" || start.Session == "" ||
 		start.Resumed != (sid != "") || sid != "" && start.Session != sid {
 		return event{}, ErrUnknown
 	}
+	stop := context.AfterFunc(ctx, func() { in.Write([]byte{3}) })
+	defer stop()
 	for {
 		var next event
 		if stream.Decode(&next) != nil {
@@ -193,8 +228,14 @@ func consume(out io.Reader, sid string, notify func(Progress)) (event, error) {
 		switch next.Type {
 		case "model_call", "tool_start", "tool_end", "text":
 			notify(Progress{Type: next.Type, Delta: next.Delta})
-		case "completed":
-			if next.Session != start.Session || next.Reply == nil || next.Usage == nil || stream.Decode(&event{}) != io.EOF {
+		case "completed", "cancelled":
+			if next.Session != start.Session || stream.Decode(&event{}) != io.EOF {
+				return event{}, ErrUnknown
+			}
+			if next.Type == "cancelled" {
+				return event{Progress: Progress{Type: "cancelled"}, Session: start.Session}, nil
+			}
+			if next.Reply == nil || next.Usage == nil {
 				return event{}, ErrUnknown
 			}
 			return next, nil
