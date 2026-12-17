@@ -33,7 +33,8 @@ class LocalModel(BaseHTTPRequestHandler):
                 self.wfile.write(data)
 
 
-with subprocess.Popen(["/app/llama-server", "-m", "/model.gguf", "--alias", "probe",
+with subprocess.Popen(["/app/loader", "--library-path", "/app", "/app/llama-server",
+                       "-m", "/model.gguf", "--alias", "probe", "--port", "8080",
                        "--metrics", "-c", "4096", "-np", "1", "-t", "1", "-tb", "1",
                        "--jinja", "--no-warmup", "--temp", "0", "--seed", "1"]) as model:
     try:

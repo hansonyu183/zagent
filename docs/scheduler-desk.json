@@ -1,0 +1,62 @@
+[
+  {
+    "slot": "load0",
+    "start_ns": 3494000,
+    "FirstReply": 27725612958,
+    "Accepted": 0
+  },
+  {
+    "slot": "load1",
+    "start_ns": 1389000,
+    "FirstReply": 27499892250,
+    "Accepted": 0
+  },
+  {
+    "slot": "load2",
+    "start_ns": 3214000,
+    "FirstReply": 26879365916,
+    "Accepted": 0
+  },
+  {
+    "slot": "load3",
+    "start_ns": 1035000,
+    "FirstReply": 27234014333,
+    "Accepted": 0
+  },
+  {
+    "slot": "load4",
+    "start_ns": 1062000,
+    "FirstReply": 27171948667,
+    "Accepted": 0
+  },
+  {
+    "slot": "load5",
+    "start_ns": 1812000,
+    "FirstReply": 27056993333,
+    "Accepted": 0
+  },
+  {
+    "slot": "load6",
+    "start_ns": 890000,
+    "FirstReply": 27611267791,
+    "Accepted": 0
+  },
+  {
+    "slot": "load7",
+    "start_ns": 0,
+    "FirstReply": 27416900500,
+    "Accepted": 0
+  },
+  {
+    "slot": "load8",
+    "start_ns": 447000,
+    "FirstReply": 27069022041,
+    "Accepted": 0
+  },
+  {
+    "slot": "load9",
+    "start_ns": 4480000,
+    "FirstReply": 27862594250,
+    "Accepted": 0
+  }
+]

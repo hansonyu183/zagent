@@ -61,16 +61,18 @@ def submit(root, host, record, conversation=None, *, resume=False, original=None
                         enter("交办内容", chat or body)
                     sample = enter("其他输入取消", "发送", measure)
                 code = process.wait(timeout=60)
+                assert code == expected_exit, "employee terminal did not complete"
+                if sample is not None:
+                    return sample
                 while select.select([master], [], [], .1)[0]:
                     transcript.extend(os.read(master, 4096))
-                assert code == expected_exit, "employee terminal did not complete"
             finally:
                 if process.poll() is None:
                     process.kill()
     finally:
         os.close(master)
         os.close(slave)
-    return sample if sample is not None else transcript.decode()
+    return transcript.decode()
 
 
 def fixture(stack, reconcile=False):
