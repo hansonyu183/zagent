@@ -3,10 +3,16 @@ package toolkit
 import (
 	"slices"
 	"testing"
+
+	"github.com/hansonyu183/zagent/internal/governance"
 )
 
 func TestTargets(t *testing.T) {
-	d := Directory{"a": {Department: "sales", Templates: []string{"read"}}, "b": {Department: "sales"}, "c": {Templates: []string{"read"}}}
+	d := Directory{
+		"a": {policy: governance.Policy{Department: "sales", Templates: []string{"read"}}},
+		"b": {policy: governance.Policy{Department: "sales"}},
+		"c": {policy: governance.Policy{Templates: []string{"read"}}},
+	}
 	for _, tc := range []struct{ targets, want []string }{
 		{[]string{"agent:a", "agent:b"}, []string{"a", "b"}},
 		{[]string{"department:sales", "agent:a"}, []string{"a", "b"}},

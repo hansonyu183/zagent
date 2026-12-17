@@ -46,7 +46,7 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
 			}
 		}
 	}
-	return nil
+	return s.governance(mux)
 }
 
 func reply(w http.ResponseWriter, v any) {

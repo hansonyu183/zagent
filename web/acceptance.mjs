@@ -1,3 +1,4 @@
+import { verifyGovernance } from "./governance-test.mjs";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
@@ -5,6 +6,7 @@ import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
 
+process.env.ZAGENT_VAULT_KEY = randomBytes(32).toString("hex");
 const base = "http://127.0.0.1:18738";
 const password = randomBytes(24).toString("hex");
 const local = { operator: "admin", password };
@@ -78,10 +80,13 @@ async function verifyOperator({ operator, password, ledger }) {
     operator + "|A|N",
   );
   console.log("oit-go API and ledger agree", operator);
+  return headers.Authorization.slice(7);
 }
 try {
-  await verifyOperator(worker);
-  await verifyOperator(manager);
+  const proofs = {
+    worker: await verifyOperator(worker),
+    manager: await verifyOperator(manager),
+  };
   await start();
   const headers = await login(local);
   const status = await fetch(base + "/status", { headers });
@@ -286,6 +291,7 @@ try {
     );
   }
   assert.equal(new Set(actors.values()).size, cases.length);
+  await verifyGovernance({ base, login, local, manager, worker, sql, proofs });
 } finally {
   await stop();
 }
