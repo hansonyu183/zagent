@@ -16,6 +16,11 @@ case "${1:-identity}" in
     export ZA39_PORT=39433
     suite=(-run '^TestSandboxAB$' ./internal/oit)
     ;;
+  employee-ab)
+    : "${ZA46_EMPLOYEE_BIN:?run tests/oit/employee.sh}"
+    export ZA39_PORT=39494
+    suite=(-run '^TestABEmployeeDelivery$' ./internal/oit)
+    ;;
   wait) export ZA39_PORT=39493 ZA43_WAIT=1; suite=(-run '^TestABWaitRestart$' ./internal/oit) ;;
   recovery) export ZA39_PORT=39552; suite=(-run '^TestOITRecovery$' ./internal/recovery) ;;
   configuration) export ZA39_PORT=39526 ZAGENT_CONFIG_RESTORE_TEST=1; suite=(-run '^TestConfigurationRecovery$' ./internal/recovery) ;;
@@ -59,15 +64,19 @@ psql -XqAt -d "$db" -c 'SELECT version()'
 psql -Xq -d "${db}_east" -v ON_ERROR_STOP=1 -v amount=11.25 -f tests/oit/identity.sql
 psql -Xq -d "${db}_west" -v ON_ERROR_STOP=1 -v amount=22.50 -f tests/oit/identity.sql
 case "${1:-identity}" in
-  identity|sandbox|freehand|contracts|wait)
+  identity|sandbox|freehand|contracts|wait|employee-ab)
     export OIT_RELEASE_REPO="$(cd "${OIT_SRC:-../oit-go}" && pwd)"
-    if [[ ${1:-} == wait ]]; then
+    if [[ ${1:-} == wait || ${1:-} == employee-ab ]]; then
       go build -race -tags oit_wait -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
     else
       go build -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
     fi
     ;;
 esac
+if [[ ${1:-} == employee-ab ]]; then
+  go test -race -c -tags oit_wait -o "$tmp/evidence" ./cmd/oit-tools
+  go test -race -c -o "$tmp/decision" ./internal/management
+fi
 (cd "${OIT_SRC:-../oit-go}" && go build -mod=readonly -o "$tmp/oit" ./cmd/oit)
 build=$(go version -m "$tmp/oit" | grep -E 'go1\.|vcs\.')
 echo "$build"
