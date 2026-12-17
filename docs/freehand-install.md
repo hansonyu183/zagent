@@ -10,6 +10,12 @@
 
 隔离回放使用独占空引擎、256 MiB 的 za-data-bot 新卷、上述镜像设置及 OIT_SRC 指向本地 oit-go，预留 127.0.0.1:18737 后运行 `python3 -B -m tests.runtime.first_install`。
 
+## 首次安装后的私有消息
+
+受信宿主在仓库根目录沿用首次安装的环境，设置 `inbox.Command = freehandhost.Command(platform)`（[实现](../internal/freehandhost/command.go)）。platform 是平台连接池，Inbox.DB 另用私有库。[Current](freehand.md) 每次负责身份、启用、绑定和来源授权。宿主在治理事务核实 appliedVersion，在调度锁内核对归属、镜像、容器 ID、安装版本及摘要，再唤醒并按 ID 执行。正文直接走子进程标准输入。唤醒不代表业务完成，只有 Inbox 提交回复后才有 completed。登记后未就绪或执行失败保留未决，按原消息核实。
+
+定向回放沿用首次安装的隔离条件。仅在一次性引擎内，以 za40:install 为基础，用仓库根目录下的 tests/runtime/host.Dockerfile 构建测试镜像，将 ZAGENT_IMAGE 设为其 ID 后运行 `python3 -B -m tests.runtime.host`。测试镜像内临时自签证书只用于断网回环模拟推理，结束销毁。Current 使用合成范围，不覆盖渠道鉴权或真实推理。
+
 ## 给 D 的调用顺序
 
 1. 先完成唤醒，暂停该目标的新消息并等在途轮次退出。发布事务锁定目标、当前 desiredVersion 和授权，核实本人或负责人、启用状态、框架、#41 有效模型和未撤销的密钥。独立取得部署配置中的 HTTPS 网关、同版受信适配器路径、允许的框架版本和不可变本地镜像 ID。不得从发布对象反推这些值。发布方须审查指令、命令与参数中的秘密，结构校验无法识别自由文本中的密钥。
