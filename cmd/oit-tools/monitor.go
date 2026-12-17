@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"slices"
 
+	"github.com/hansonyu183/zagent/internal/oit"
 	"github.com/hansonyu183/zagent/internal/organization"
 	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/jackc/pgx/v5"
@@ -55,15 +57,40 @@ func (h *host) prepare(ctx context.Context, args []string, q monitorInput) reply
 	if m.Operator != args[2] || r.Operator != args[5] {
 		return reply{State: "denied"}
 	}
+	return h.assess(ctx, m.Binding, r.Binding, q.Batch, func() (bool, error) { return h.service.OnlineOverdue(ctx, m, r, q.Day) })
+}
+
+// One invocation per trusted claim. The secret is supplied by the host, never
+// selected by the schedule, model or an operator's login.
+func (h *host) monitorPlan(ctx context.Context, args []string, in *json.Decoder) reply {
+	var batch scheduler.Batch
+	in.DisallowUnknownFields()
+	if in.Decode(&batch) != nil || in.Decode(new(any)) != io.EOF || batch.Plan != args[3] {
+		return reply{State: "invalid"}
+	}
+	if h.sync(ctx) != nil || h.HostOperations["payable-monitor-v1"] != "service.agent.payable-monitor" {
+		return reply{State: "unavailable"}
+	}
+	if _, err := h.db.Exec(ctx, organization.Schema); err != nil {
+		return reply{State: "unavailable"}
+	}
+	m := oit.Binding{Agent: h.agent, Identity: oit.Identity{Ledger: args[1], Operator: args[2]}}
+	r := oit.Binding{Agent: args[4], Identity: oit.Identity{Ledger: args[1], Operator: args[5]}}
+	return h.assess(ctx, m, r, batch, func() (bool, error) {
+		return h.service.PayableMatch(ctx, m, r, batch.Plan, os.Getenv("OIT_AGENT_KEY"), os.Getenv("ZAGENT_MONITOR_CREDENTIAL"))
+	})
+}
+
+func (h *host) assess(ctx context.Context, m, r oit.Binding, batch scheduler.Batch, match func() (bool, error)) reply {
 	check := func() error {
 		return pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
-			return organization.CheckReminder(ctx, tx, m.Binding, r.Binding, q.Batch, "operation:oit:"+billsTool)
+			return organization.CheckReminder(ctx, tx, m, r, batch, "operation:oit:"+billsTool)
 		})
 	}
 	if err := check(); err != nil {
 		return failure(err)
 	}
-	due, err := h.service.OnlineOverdue(ctx, m, r, q.Day)
+	due, err := match()
 	if err != nil {
 		return failure(err)
 	}
@@ -72,7 +99,7 @@ func (h *host) prepare(ctx context.Context, args []string, q monitorInput) reply
 	}
 	// Retire the lease even on no match. Never persist a business result or
 	// mark offline execution/delivery successful. #47 rejects stale attempts.
-	raw, err := json.Marshal(scheduler.Request{Action: "wait", ID: q.Batch.ID, Attempt: q.Batch.Attempt, Progress: "awaiting authorization"})
+	raw, err := json.Marshal(scheduler.Request{Action: "wait", ID: batch.ID, Attempt: batch.Attempt, Progress: "awaiting authorization"})
 	if err != nil || (scheduler.Queue{DB: h.db}).Handle(ctx, h.agent, false, raw).Code != 200 {
 		return reply{State: "unavailable"}
 	}

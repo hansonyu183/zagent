@@ -5,9 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/hansonyu183/zagent/internal/oit"
@@ -116,94 +114,50 @@ func readOrganization(ctx context.Context, ledger string) (organization.Snapshot
 	if code := u.verify(ctx); code != 200 {
 		return snapshot, oit.ErrUnavailable
 	}
-	// #19 uses the administrator-only, unpaged users directory. The employee
-	// list below may be scoped and must never decide membership or account state.
+	// One complete administrator snapshot. A relationships include indirect
+	// superiors; neither those edges nor selfRelation can establish Top.
 	var out struct {
-		Code *int
-		Data struct {
-			Resource string
-			Rows     []struct {
-				ID       string `json:"user_id"`
-				Employee string `json:"emp_id"`
-				State    string
-			}
-			Next string
+		Ledger string
+		People []struct {
+			Operator, Employment                   string
+			State                                  organization.State
+			EmployeeID, UnitID, Department, PostID *string
+			Superiors                              []string
+			SelfRelation                           *bool
 		}
 	}
 	code := u.request(ctx, "GET", directoryPath, nil, &out)
 	if code == 403 {
 		return snapshot, oit.ErrDenied
 	}
-	if code != 200 || out.Code == nil || *out.Code != 0 || out.Data.Resource != "users" || out.Data.Next != "" {
+	if code != 200 || out.Ledger != ledger {
 		return snapshot, oit.ErrUnavailable
 	}
-	snapshot.Ledger = ledger
-	self, profiles := false, false
-	for _, row := range out.Data.Rows {
-		p := organization.Person{Operator: row.ID, Employee: row.Employee}
-		switch strings.ToUpper(row.State) {
-		case "A":
-			p.State = organization.Active
-			if row.ID == u.operator {
-				self = true
+	snapshot.Ledger = out.Ledger
+	self := false
+	for _, row := range out.People {
+		if row.EmployeeID == nil || row.UnitID == nil || row.Department == nil || row.PostID == nil || row.Superiors == nil || row.SelfRelation == nil {
+			return snapshot, oit.ErrUnavailable
+		}
+		if row.Operator == u.operator && row.State == organization.Active {
+			self = true
+		}
+		p := organization.Person{Operator: row.Operator, State: row.State, Employee: *row.EmployeeID, Department: *row.Department, Post: *row.PostID}
+		switch row.Employment {
+		case "departed", "active":
+			if p.Employee == "" {
+				return snapshot, oit.ErrUnavailable
 			}
-		case "B", "D":
-			p.State = organization.Disabled
+			p.ConfirmedDeparture = row.Employment == "departed"
+		case "unknown":
 		default:
 			return snapshot, oit.ErrUnavailable
 		}
-		profiles = profiles || row.Employee != ""
+		p.EmployeeKnown = row.Employment != "unknown" || p.Department != "" || p.Post != ""
 		snapshot.People = append(snapshot.People, p)
 	}
 	if !self {
 		return snapshot, oit.ErrUnavailable
 	}
-	if profiles {
-		records := u.employees(ctx)
-		if records == nil {
-			log.Print("employee profiles unavailable; department, post and departure unknown")
-		}
-		for i := range snapshot.People {
-			p := &snapshot.People[i]
-			if e, ok := records[p.Employee]; ok {
-				p.EmployeeKnown = true
-				p.Department, p.Post = e.DepartmentID, e.PostID
-				p.ConfirmedDeparture = e.State == "Y"
-			}
-		}
-	}
 	return snapshot, nil
-}
-
-type employee struct {
-	ID, DepartmentID, PostID, State string
-}
-
-// Publish enrichment only after the last authorized page. Missing rows are unknown.
-func (u session) employees(ctx context.Context) map[string]employee {
-	records := make(map[string]employee)
-	const path = "/pdu/app_dept_emp/employees?limit=100"
-	next := path
-	for {
-		var page struct {
-			Items []employee
-			Next  string
-		}
-		if u.request(ctx, "GET", next, nil, &page) != 200 || page.Items == nil {
-			return nil
-		}
-		for _, e := range page.Items {
-			if _, duplicate := records[e.ID]; e.ID == "" || duplicate {
-				return nil
-			}
-			records[e.ID] = e
-		}
-		if page.Next == "" {
-			return records
-		}
-		if len(page.Items) == 0 || page.Items[len(page.Items)-1].ID != page.Next {
-			return nil
-		}
-		next = path + "&after=" + url.QueryEscape(page.Next)
-	}
 }

@@ -106,6 +106,7 @@ paths:
     post:
       security: [{agent: []}]
       summary: Call an authorized package directly via toolhost
+      description: For nextcloud send JSON bytes with target (account:space:folder:file) and content (base64). Conditional create with readback only.
       requestBody:
         content:
           application/octet-stream:

@@ -15,7 +15,11 @@ func CheckReminder(ctx context.Context, tx pgx.Tx, monitor, recipient oit.Bindin
 	err := tx.QueryRow(ctx, available+`SELECT EXISTS(
  SELECT FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
  JOIN gov_agents m ON m.id=b.agent JOIN gov_agents r ON r.id=$4
- WHERE b.agent=$1 AND b.plan=$2 AND b.id=$3 AND b.attempt=$5 AND b.scheduled=$6
+ JOIN oit_bindings mb ON (mb.agent,mb.ledger,mb.operator)=(m.id,m.ledger,m.operator)
+ JOIN oit_bindings rb ON (rb.agent,rb.ledger,rb.operator)=(r.id,r.ledger,r.operator)
+ JOIN oit_agents ma ON ma.agent=m.id AND ma.kind='dedicated'
+ JOIN oit_agents ra ON ra.agent=r.id AND ra.kind='user'
+ WHERE mb.state='active' AND rb.state='active' AND b.agent=$1 AND b.plan=$2 AND b.id=$3 AND b.attempt=$5 AND b.scheduled=$6
  AND b.state='running' AND b.expires>clock_timestamp() AND b.operation_ref=''
  AND p.resource=$7 AND p.trigger_kind='time' AND NOT p.cancelled
  AND m.owner_id IS NOT NULL AND r.owner_id IS NULL

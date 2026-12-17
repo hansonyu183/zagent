@@ -19,7 +19,7 @@ func (s *Service) OnlineOverdue(ctx context.Context, monitor, recipient BrowserS
 	if err != nil {
 		return false, err
 	}
-	due := map[int64]openItem{}
+	due := map[int64]OpenItem{}
 	for _, b := range bills {
 		if b.DueDate == "" {
 			continue
