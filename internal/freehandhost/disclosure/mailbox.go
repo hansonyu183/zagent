@@ -28,9 +28,9 @@ CREATE TABLE IF NOT EXISTS disclosure_outbox (
 // Route identifies one approved history turn. These are locators,
 // never authority. The requester gets its own new session per request.
 type Route struct {
-	RequestID, TaskID, Responder string
-	Conversation, MessageID      string
-	Recipient                    freehand.Scope
+	RequestID, TaskID       string
+	Conversation, MessageID string
+	Responder, Recipient    freehand.Scope
 }
 
 // HistoryRelease is configured by the trusted responder. Source must be its
@@ -70,7 +70,7 @@ func (d *Mailbox) current(ctx context.Context, r Route) (string, error) {
 	current := source.Current
 	source.Current = func(ctx context.Context, op, id, conversation string) (freehand.Scope, error) {
 		owner, e := current(ctx, op, id, conversation)
-		if e != nil || owner.Agent != r.Responder {
+		if e != nil || owner != r.Responder {
 			return freehand.Scope{}, governance.Forbidden
 		}
 		return owner, nil
@@ -91,7 +91,7 @@ func (d *Mailbox) current(ctx context.Context, r Route) (string, error) {
 func (d *Mailbox) Stage(ctx context.Context, r Route) error {
 	var key pgtype.UUID
 	if key.Scan(r.RequestID) != nil || key.String() != r.RequestID || r.TaskID == "" ||
-		r.Responder == "" || r.Responder == r.Recipient.Agent || r.Conversation == "" || r.MessageID == "" {
+		r.Responder.Agent == r.Recipient.Agent || r.Conversation == "" || r.MessageID == "" {
 		return freehand.ErrConflict
 	}
 	text, err := d.current(ctx, r)

@@ -24,7 +24,8 @@ with ExitStack() as stack:
     def phase(name, request="", count=1):
         options = dict(env, ZA49_PHASE=name, ZA49_ID=request, ZA49_CALLS=str(calls), GORACE="atexit_sleep_ms=0")
         jobs = [subprocess.Popen([binary, "-test.run=^TestDisclosure$"], env=options) for _ in range(count)]
-        assert [job.wait() for job in jobs] == [0] * count
+        codes = [job.wait() for job in jobs]
+        assert codes == [0] * count, (name, codes)
 
     phase("stage")
     phase("discover")
@@ -36,6 +37,7 @@ with ExitStack() as stack:
     phase("lost", ids["ok"])
     phase("crash", ids["crash"])
     phase("retry", ids["crash"])
+    phase("changed", ids["revoked"])
     phase("revoke", ids["revoked"])
     assert calls.read_text().splitlines() == [ids["ok"], ids["crash"]]
     assert sql(dict(env, PGDATABASE="mail"), """

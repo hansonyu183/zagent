@@ -64,7 +64,7 @@ func TestDisclosure(t *testing.T) {
 		return nil
 	}}
 	release := HistoryRelease{Source: b, Approved: func(ctx context.Context, tx pgx.Tx, r Route) error {
-		got, e := collaboration.Approved(ctx, tx, r.RequestID, r.TaskID, r.Responder)
+		got, e := collaboration.Approved(ctx, tx, r.RequestID, r.TaskID, r.Responder.Agent)
 		if e != nil {
 			return e
 		}
@@ -105,8 +105,10 @@ print('{"type":"completed","session":"pi","reply":"private","usage":{}}')
 		if q.Handle(ctx, "buyer", false, []byte(`{"action":"plan","plan":"extract","task":"color","kind":"event"}`)).Code != 200 {
 			t.Fatal("plan")
 		}
+		responder, e := freehandhost.ResolveSelf(ctx, platform, employee)
+		check(e)
 		for _, event := range []string{"ok", "crash", "revoked"} {
-			r := Route{Recipient: owner, Responder: "buyer", MessageID: "msg", Conversation: "conv"}
+			r := Route{Recipient: owner, Responder: responder, MessageID: "msg", Conversation: "conv"}
 			check(q.SignalTask(ctx, "buyer", "extract", event, func(tx pgx.Tx) (string, error) {
 				task, e := collaboration.RegisterTask(ctx, tx, collaboration.BatchRef{Agent: "buyer", Plan: "extract", Occurrence: event})
 				if e != nil {
@@ -135,6 +137,15 @@ print('{"type":"completed","session":"pi","reply":"private","usage":{}}')
 	case "crash", "retry":
 		if !errors.Is(d.Deliver(ctx, id), freehand.ErrUnknown) || !errors.Is(d.Receipt(ctx, id), freehand.ErrUnknown) {
 			t.Fatal("missing unknown")
+		}
+	case "changed":
+		// The recipient and approval are still valid, but the approved field drifted.
+		_, err = source.Exec(ctx, `UPDATE freehand_messages SET reply='green-followup' WHERE message_id='msg'`)
+		check(err)
+		var staged Route
+		check(mail.QueryRow(ctx, `SELECT route FROM disclosure_outbox WHERE request_id=$1`, id).Scan(&staged))
+		if !errors.Is(d.Stage(ctx, staged), freehand.ErrConflict) || !errors.Is(d.Deliver(ctx, id), freehand.ErrConflict) {
+			t.Fatal("changed field accepted")
 		}
 	case "revoke":
 		check(pgx.BeginFunc(ctx, platform, func(tx pgx.Tx) error { return collaboration.Revoke(ctx, tx, id, employee) }))
