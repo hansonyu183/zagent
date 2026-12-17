@@ -1,19 +1,7 @@
 #!/usr/bin/env bash
 # Integration only. Use a disposable local PostgreSQL cluster and the pinned #67 tree.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
-[[ ${PGHOST:-} == 127.0.0.1 && -n ${PGPORT:-} && -n ${ZA52_PORT:-} ]]
-umask 077
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/za52.XXXXXXXX")
-trap 'rm -r "$tmp"' EXIT
-export TMPDIR=$tmp
-tree=$(git merge-tree --write-tree HEAD a25612394440bf631de9cebcdcdf8471ac41049c)
-mkdir "$tmp/src"
-git archive "$tree" | tar -xf - -C "$tmp/src"
-git clone -q --shared --no-checkout "${OIT_SRC:-../oit-go}" "$tmp/oit"
-export OIT_SRC="$tmp/oit"
-git -C "$OIT_SRC" checkout -q --detach 29df54019e8692fb668f0454d8875a0deccf6f7d
-cd -P "$tmp/src"
+source "$(dirname "$0")/integration.bash" a25612394440bf631de9cebcdcdf8471ac41049c 29df54019e8692fb668f0454d8875a0deccf6f7d
 cp tests/oit/testdata/employee_test.go internal/management/ab_delivery_test.go
 cp tests/recovery/testdata/consume.go internal/management/old_id_test.go
 cp tests/recovery/testdata/history.go internal/recovery/history_test.go
