@@ -1,5 +1,6 @@
 """Disposable PostgreSQL acceptance only. No platform schema or background writer."""
 
+import argparse
 import json
 import os
 import subprocess
@@ -33,9 +34,56 @@ FROM jsonb_array_elements(:'rows'::jsonb) item;
 """
 
 
-def verify(stack, root):
+def verify_revocation(sql, ask, sync, search, alice):
+    sid = ask("alice", APPROVED[0])
+    assert ask("alice", APPROVED[1], sid) == sid
+    # Trusted fixture provenance, independent of the stored text and any reference supplied.
+    sql(
+        """
+        CREATE TABLE permits (agent text, source text, PRIMARY KEY (agent, source));
+        INSERT INTO permits VALUES ('alice','A'), ('alice','B');
+        CREATE VIEW readable AS
+        SELECT t.* FROM turns t
+        JOIN (VALUES (1,'A'), (2,'B'), (3,'B')) AS origin(n,source) ON t.n=origin.n
+        JOIN permits p ON p.agent=t.agent AND p.source=origin.source
+        WHERE t.agent='alice' AND t.sid=:'sid';
+    """,
+        sid=sid,
+    )
+
+    def cite(n):
+        raw = sql(f"SELECT body FROM readable WHERE {SCOPE} AND n=:'n';", agent="alice", sid=sid, n=n)
+        return json.loads(raw) if raw else None
+
+    assert sync("alice", sid) == 2
+    before = search("alice", sid, "sample")
+    assert [row["user"] for row in before] == APPROVED[:2]
+    assert search("alice", sid, "blue") == before[:1]
+    removed, retained = [row["turn"] for row in before]
+    assert [cite(removed), cite(retained)] == before
+    sql("DELETE FROM permits WHERE agent='alice' AND source='A';")
+
+    def check_visible(texts):
+        assert [row["user"] for row in search("alice", sid, "sample")] == texts
+        assert not search("alice", sid, "blue")
+        assert cite(removed) is None and cite(retained) == before[1]
+
+    check_visible(APPROVED[1:2])
+    assert ask("alice", APPROVED[2], sid) == sid
+    assert sync("alice", sid) == 1
+    check_visible(APPROVED[1:])
+    native, _ = history.delta(alice, sid, approved=APPROVED)
+    stored = sql(f"SELECT json_agg(body ORDER BY n) FROM turns WHERE {SCOPE};", agent="alice", sid=sid)
+    assert json.loads(stored) == native and native[:2] == before
+    print(
+        "synthetic source revoked, search and old references filtered before and after sync, history retained"
+    )
+
+
+def verify(stack, root, revoke):
     ctl = postgres(stack, root)
-    boxes = {name: history.sandbox(stack) for name in ("alice", "bob")}
+    boxes = {"alice": history.sandbox(stack)}
+    relation = "readable" if revoke else "turns"
 
     def sql(statement, **params):
         args = ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"]
@@ -80,7 +128,7 @@ def verify(stack, root):
 
     def search(agent, sid, query):
         raw = sql(
-            f"""SELECT json_agg(body ORDER BY n) FROM turns
+            f"""SELECT json_agg(body ORDER BY n) FROM {relation}
                       WHERE {SCOPE} AND words @@ plainto_tsquery('simple', :'query');""",
             agent=agent,
             sid=sid,
@@ -90,6 +138,9 @@ def verify(stack, root):
 
     sql(SCHEMA)
     alice = boxes["alice"]
+    if revoke:
+        return verify_revocation(sql, ask, sync, search, alice)
+    boxes["bob"] = history.sandbox(stack)
     sid = ask("alice", APPROVED[0])
     upload(alice, "/workspace/.freehand/auth.json", json.dumps({"token": history.CANARY}))
     other = ask("alice", APPROVED[1])
@@ -134,5 +185,10 @@ def verify(stack, root):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("requires assertions")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--revoke", action="store_true")
+    args = parser.parse_args()
     with ExitStack() as stack:
-        verify(stack, Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve())
+        verify(
+            stack, Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve(), args.revoke
+        )
