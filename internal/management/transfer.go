@@ -33,7 +33,8 @@ func (s *service) confirmTransfer(w http.ResponseWriter, r *http.Request) {
 // Anything with external work or evidence requires its own result reconciler.
 func (u session) accept(ctx context.Context, tx pgx.Tx, q acceptance) (any, error) {
 	var owner string
-	err := tx.QueryRow(ctx, `SELECT t.owner FROM collaboration_tasks t
+	var attempt int
+	err := tx.QueryRow(ctx, `SELECT t.owner,b.attempt FROM collaboration_tasks t
  JOIN collaboration_batches b ON (b.id,b.agent,b.plan,b.occurrence)=(t.batch_id,t.agent,t.plan,t.occurrence)
  JOIN gov_agents src ON src.id=t.agent
  JOIN gov_agents dst ON dst.id=t.owner
@@ -43,7 +44,7 @@ func (u session) accept(ctx context.Context, tx pgx.Tx, q acceptance) (any, erro
  AND src.ledger=$3 AND i.ledger=$3 AND i.operator=$4 AND i.is_primary AND i.state='active'
  AND dst.owner_id IS NULL AND o.kind='user'
  AND b.resource=$5 AND b.clean_wait
- FOR UPDATE OF t FOR SHARE OF src,dst,i,o,b`, q.Task, q.Transfer, u.ledger, u.operator, scheduler.Permission).Scan(&owner)
+ FOR UPDATE OF t FOR SHARE OF src,dst,i,o,b`, q.Task, q.Transfer, u.ledger, u.operator, scheduler.Permission).Scan(&owner, &attempt)
 	if err == pgx.ErrNoRows {
 		return nil, governance.Forbidden
 	}
@@ -53,6 +54,6 @@ func (u session) accept(ctx context.Context, tx pgx.Tx, q acceptance) (any, erro
 	if err = scheduler.Allowed(ctx, tx, owner, scheduler.Permission); err != nil {
 		return nil, err
 	}
-	_, err = tx.Exec(ctx, "UPDATE collaboration_tasks SET accepted_at=now() WHERE id=$1", q.Task)
+	_, err = tx.Exec(ctx, "UPDATE collaboration_tasks SET accepted_at=now(),accepted_attempt=$2 WHERE id=$1", q.Task, attempt)
 	return q, err
 }

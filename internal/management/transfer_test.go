@@ -86,13 +86,13 @@ func TestTaskTransfer(t *testing.T) {
 	q := collaboration.TransferSpec{From: "bob", To: "alice"}
 	check(db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&q.ID))
 	transfer := s.protected(command(s, collaboration.Transfer))
+	ref := refs[0]
+	var prior scheduler.Batch
+	check(db.QueryRow(ctx, `SELECT id,attempt FROM collaboration_batches
+ WHERE agent=$1 AND plan=$2 AND occurrence=$3 AND clean_wait`, ref.Agent, ref.Plan, ref.Occurrence).Scan(&prior.ID, &prior.Attempt))
 	if mode == "signed" {
-		ref := refs[0]
 		// Only a synthetic lease, with no external execution. Establish attempt 2
 		// before asking for collaboration or moving the task.
-		var prior scheduler.Batch
-		check(db.QueryRow(ctx, `SELECT id,attempt FROM collaboration_batches
- WHERE agent=$1 AND plan=$2 AND occurrence=$3 AND clean_wait`, ref.Agent, ref.Plan, ref.Occurrence).Scan(&prior.ID, &prior.Attempt))
 		f.Run(ref.Agent, scheduler.Request{Action: "resume", ID: prior.ID, Attempt: prior.Attempt})
 		active := f.Run(ref.Agent, scheduler.Request{Action: "claim"}).(scheduler.Batch)
 		if active.ID != prior.ID || active.Attempt != prior.Attempt+1 {
@@ -264,11 +264,43 @@ func TestTaskTransfer(t *testing.T) {
 		verify(0, "alice", true)
 		return
 	}
+	lock := func(id string, b scheduler.Batch, want error) {
+		t.Helper()
+		err := commit(func(tx pgx.Tx) error {
+			return collaboration.LockAcceptedTransfer(ctx, tx, id, tasks[0], q.To, b.ID, b.Attempt)
+		})
+		if !errors.Is(err, want) {
+			t.Fatalf("transfer lock: got %v, want %v", err, want)
+		}
+	}
+	lock(q.ID, prior, governance.Forbidden)
 	call(s.confirmTransfer, "accept", recipient, accept, 200)
 	call(s.confirmTransfer, "accept", recipient, accept, 403)
 	call(transfer, "transfer", admin, q, 200)
 	verify(0, "alice", false)
-	if mode != "withdraw" {
+	lock(q.ID, prior, nil)
+	lock(q.ID, scheduler.Batch{ID: prior.ID, Attempt: prior.Attempt + 1}, governance.Forbidden)
+	if mode == "selected" {
+		// Return to the same recipient and checkpoint under a different transfer.
+		next := q
+		for _, token := range []string{original, recipient} {
+			next.From, next.To = next.To, next.From
+			check(db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&next.ID))
+			call(transfer, "transfer", admin, next, 200)
+			call(s.confirmTransfer, "accept", token, acceptance{Transfer: next.ID, Task: tasks[0]}, 200)
+		}
+		lock(q.ID, prior, governance.Forbidden)
+		check(commit(func(tx pgx.Tx) error {
+			if e := collaboration.LockAcceptedTransfer(ctx, tx, next.ID, tasks[0], q.To, prior.ID, prior.Attempt); e != nil {
+				return e
+			}
+			// A concurrent transfer or withdrawal needs this exclusive task lock.
+			if e := db.QueryRow(ctx, "SELECT 1 FROM collaboration_tasks WHERE id=$1 FOR UPDATE SKIP LOCKED", tasks[0]).Scan(nil); e != pgx.ErrNoRows {
+				t.Fatal("accepted task not pinned", e)
+			}
+			return nil
+		}))
+		t.Log("same owner and attempt, only newest acceptance admitted and locked")
 		return
 	}
 
@@ -291,6 +323,8 @@ func TestTaskTransfer(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	lock(q.ID, prior, governance.Forbidden)
+	t.Log("withdrawal fenced accepted transfer before queue cancellation")
 	call(s.confirmTransfer, "accept", recipient, acceptance{Transfer: q.ID, Task: tasks[1]}, 403)
 	call(transfer, "transfer", admin, q, 200)
 	check(commit(func(tx pgx.Tx) error {

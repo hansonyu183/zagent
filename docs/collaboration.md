@@ -22,6 +22,12 @@
 
 按下方环境设置执行 `tests/management/collaboration.sh transfer`，回环端口 39557。四个独立库用实际管理登录、管理员保护及审计事务，进程内发起请求。仅文件的空任务清单、单任务、全部任务分别迁移 0、1、2 条待批。丢回执后重连按原 ID 复查。另用 `ZA57_MODE=withdraw tests/management/collaboration.sh` 单测两项子任务转交。一项批准并接收，一项仍待批。原派发方撤回父任务，登记提交即排除两项任务，即使队列尚未取消也拒绝接收确认、旧新审批人决定及先前批准的回送。原清单重放只读历史，不能恢复当前任务。独立 psql 回读有效暂停以 collaboration_current_tasks 为准。未复制文件、记忆，未执行原用户归档、正式人员渠道、业务核验、调度放行或历史快照恢复。
 
+### A 侧续办事务核验
+
+A 在权威库事务内先按原 Agent、计划、occurrence 和批次锁定调度记录（FOR UPDATE），核对批次绑定的任务 UUID。用受信接收方身份和本次交接 ID 调用 `collaboration.LockAcceptedTransfer(ctx, tx, transferID, taskID, owner, batchID, attempt)`。传原批次 ID（int64）及原等待轮次（int）。该调用已锁定当前任务、计划与批次，无需再调用 LockTask。仅当前交接已接收、归属匹配、未暂停或撤回且仍为确认时的干净等待轮次才通过。交接被替代即失效，即使再转回同一人也不可复用。任何错误都回滚。
+
+通过只证明交接与等待点。A 仍需在同一事务复核接收人现权、结果和去重，负责租约及新轮次绑定。不要把本调用用作领取、业务授权或一次性消费。独立库运行 `ZA57_MODE=selected tests/management/collaboration.sh` 验同人再次接收和并发锁，`ZA57_MODE=withdraw tests/management/collaboration.sh` 验撤回提交后、队列取消前拒绝。
+
 ### 转交与逐级汇报
 
 在已提交的分支运行 `tests/management/report.sh transfer`，沿用下文汇报验收的隔离数据库及 OIT_SRC，使用回环端口 39562 和 main 998f1e9。合成人员关系下，先用下级本人可读的 AB 验证逐级汇报，再一次转交经理的在途和等待任务。在新执行绑定可核验前，汇报两端只接受从未转交的任务。即使转回原经理并确认接收，旧等待轮次也不能再接收下级汇报。旧经理不能收发，接收方不能借原轮次回送，未转交的直派仍能回送。接收方只能确认无进度、无结果的等待点，确认后仍无该 AB 的平台和来源读权。

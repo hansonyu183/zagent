@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS collaboration_tasks (
  dispatched_by text NOT NULL REFERENCES gov_agents,
  withdrawn_at timestamptz,
  owner text NOT NULL REFERENCES gov_agents,
- transfer_id uuid REFERENCES collaboration_transfers, accepted_at timestamptz,
+ transfer_id uuid REFERENCES collaboration_transfers, accepted_at timestamptz, accepted_attempt integer,
  paused boolean NOT NULL DEFAULT false,
  UNIQUE(agent,plan,occurrence)
 );
@@ -30,7 +30,8 @@ CREATE OR REPLACE VIEW collaboration_batches AS
 CREATE OR REPLACE VIEW collaboration_current_tasks AS
  SELECT t.id,t.agent,t.plan,t.occurrence,t.batch_id,t.owner,t.transfer_id,
         t.paused OR (t.transfer_id IS NOT NULL AND t.accepted_at IS NULL) AS paused,
-        t.parent_id,t.dispatched_by
+        t.parent_id,t.dispatched_by,
+        CASE WHEN b.clean_wait AND b.attempt=t.accepted_attempt THEN b.attempt END AS accepted_attempt
  FROM collaboration_tasks t JOIN collaboration_batches b USING(agent,plan,occurrence)
  WHERE b.id=t.batch_id AND t.withdrawn_at IS NULL;
 

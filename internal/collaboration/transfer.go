@@ -62,7 +62,7 @@ func Transfer(ctx context.Context, tx pgx.Tx, q TransferSpec) (any, error) {
 	if !q.All && len(out.Tasks) != len(q.Tasks) {
 		return nil, governance.Conflict
 	}
-	_, err = tx.Exec(ctx, `UPDATE collaboration_tasks SET owner=$1,transfer_id=$2,accepted_at=NULL
+	_, err = tx.Exec(ctx, `UPDATE collaboration_tasks SET owner=$1,transfer_id=$2,accepted_at=NULL,accepted_attempt=NULL
  WHERE id=ANY($3::uuid[])`, q.To, q.ID, out.Tasks)
 	if err != nil {
 		return nil, err
@@ -78,4 +78,13 @@ func Transfer(ctx context.Context, tx pgx.Tx, q TransferSpec) (any, error) {
 	}
 	_, err = tx.Exec(ctx, "UPDATE collaboration_transfers SET manifest=$2 WHERE id=$1", q.ID, out)
 	return out, err
+}
+
+// LockAcceptedTransfer pins the current handover and its accepted checkpoint.
+// The scheduler locks the original batch for update and checks permissions,
+// results and deduplication in this same transaction before assigning a new turn.
+func LockAcceptedTransfer(ctx context.Context, tx pgx.Tx, transfer, task, owner string, batch int64, attempt int) error {
+	return deniedIfMissing(tx.QueryRow(ctx, `SELECT 1 FROM collaboration_current_tasks
+ WHERE transfer_id=$1 AND id=$2 AND owner=$3 AND batch_id=$4 AND accepted_attempt=$5
+ AND NOT paused FOR SHARE`, transfer, task, owner, batch, attempt).Scan(nil))
 }
