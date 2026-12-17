@@ -21,14 +21,11 @@ OWNERS = {"buyer": "alice", "audit": "bob"}
 
 def verify(stack):
     assert not docker("ps", "-aq")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = str(sock.getsockname()[1])
     settings = dict(ZAGENT_SOCKET=os.environ["ZAGENT_SOCKET"], ZAGENT_RPC_GATEWAY="https://gateway.test/v1",
                     ZAGENT_FREEHAND_GATEWAY="https://gateway.test/v1")
     for name, key in (("freehand", "ZAGENT_IMAGE"), ("codex", "ZAGENT_CODEX_IMAGE"), ("pi", "ZAGENT_PI_IMAGE")):
         settings[key] = docker("image", "inspect", "-f", "{{.Id}}", "za49:host-" + name)
-    root, env = management(stack, directory=None, OIT_URL="http://127.0.0.1:" + port, **settings)
+    root, env = management(stack, directory=None, **settings)
     govern = governance(root, env)
     host = {**settings, **{k: env[k] for k in ("PATH", "PGUSER", "PGDATABASE", "PGHOST")}}
     src = Path(os.environ["OIT_SRC"]).resolve()
@@ -42,6 +39,9 @@ def verify(stack):
         if db != "postgres":
             subprocess.run(["createdb", db], env=host, check=True)
         subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", db, "-f", schema], env=host, check=True)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = str(sock.getsockname()[1])
     (root / "config").write_text(json.dumps({
         "listen": "127.0.0.1:" + port,
         "ledgers": [dict(id="trial", driver="postgres", schema="isolated", dsn="dbname=postgres_ledger sslmode=disable")],
