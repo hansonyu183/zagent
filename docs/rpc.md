@@ -228,4 +228,4 @@ ZA49_TEST_FRAMEWORK="$f" ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:
 
 沿用上方专用引擎和 `za49:host-$f` 测试镜像。每轮只准备 requester 的空白 256 MiB 配额卷（属主 10001:10001），令 DOCKER_HOST 为 `unix://$ZAGENT_SOCKET`，OIT_SRC 指向含 225a0a4 的只读 oit-go 检出。对 codex、pi 分别运行 `python3 -B -m tests.rpc.disclosure --installed "$f"`。仅临时组合 #122 bbba4b1 和 #263 测试签发器，另建合成账套库。
 
-合成员工按 Review 展示签批，ApplySignedIntent 验签后 Stage。生产者退出后，独立进程通过 Ready 和 Deliver 冷启首次安装的请求方。回环端核对唯一用户输入为批准的颜色，检查原文标记未进入请求。再次停机后，另起进程按原 ID 回读和重投，核对容器仍停止、启动代次不变，审批和收件 SQL 仅对应一条有原生会话的完成记录。来源轮次、AB 现权和推理为合成，未验证真实员工渠道、供应商或跨机投递。
+合成员工按 Review 展示签批，ApplySignedIntent 验签后 Stage。生产者退出后，独立进程通过 Ready 和 Deliver 冷启首次安装的请求方。回环端核对唯一业务输入为批准的颜色（Codex 0.177.1 另有原生 user 环境块，逐字核对固定内容及日期格式），检查原文标记未进入请求。再次停机后，另起进程按原 ID 回读和重投，核对容器仍停止、启动代次不变，审批和收件 SQL 仅对应一条有原生会话的完成记录。来源轮次、AB 现权和推理为合成，未验证真实员工渠道、供应商或跨机投递。

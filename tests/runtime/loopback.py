@@ -29,9 +29,23 @@ class Gateway(Chat, Responses):
             history = json.loads(data)["input" if codex else "messages"]
             turns = [(m["role"], m["content"]) for m in history if m.get("role") in ("user", "assistant")]
             block = {"type": "input_text" if codex else "text", "text": "violet"}
+            expected = [("user", [block])]
+            if codex:
+                # Codex 0.177.1 prepends a user-role environment block. Only its date varies.
+                environment = """<environment_context>
+  <cwd>/workspace</cwd>
+  <shell>sh</shell>
+  <current_date>DATE</current_date>
+  <timezone>Etc/UTC</timezone>
+  <filesystem><workspace_roots><root>/workspace</root></workspace_roots><permission_profile type="external"><file_system type="external" /></permission_profile></filesystem>
+</environment_context>"""
+                expected.insert(0, ("user", [{"type": "input_text", "text": environment}]))
+                text = turns[0][1][0]["text"]
+                turns[0][1][0]["text"] = re.sub(r"<current_date>[0-9]{4}-[0-9]{2}-[0-9]{2}</current_date>",
+                                                "<current_date>DATE</current_date>", text)
             clean = not any(mark in data for mark in (b"AB-1", b"followup", b"buyer", b"green"))
             with open("/workspace/disclosure.calls", "a") as log:
-                print("color" if clean and turns == [("user", [block])] else "unexpected", file=log)
+                print("color" if clean and turns == expected else "unexpected", file=log)
             if codex:
                 return self.respond(None, "received", 1)
             return self.stream(None, "received")
