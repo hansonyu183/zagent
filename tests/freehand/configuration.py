@@ -44,6 +44,22 @@ def offline_sandbox(stack, image):
     return name
 
 
+def configuration_fixture(stack):
+    root, env = management(stack, OIT_URL=OIT)
+    govern = governance(root, env)
+    bind(stack, root, env, govern)
+    govern("department", agent="alice", department="sales")
+    govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
+    profiles = {row["id"]: row for row in govern("agents")}
+    assert profiles["alice"]["department"] == "sales" and profiles["bot"]["department"] == "company"
+    return govern, profiles
+
+
+def assert_instructions(snapshot, prompt):
+    assert "\n\n".join(snapshot[k] for k in ("enterprise", "department", "agent")) in prompt
+    assert prompt.count("部门指令-") == prompt.count("个人指令-") == 1
+
+
 def verify(stack, govern, profile, limit):
     agent = profile["id"]
     name = offline_sandbox(stack, "za40:config")
@@ -67,10 +83,8 @@ def verify(stack, govern, profile, limit):
         body = json.loads(docker("exec", name, "cat", "/tmp/request"))
         assert body["model"] == model
         assert body["max_tokens"] == snapshot["native"]["max_output_tokens"]
-        instructions = "\n\n".join(snapshot[k] for k in ("enterprise", "department", "agent"))
         prompt = "\n".join(m["content"] for m in body["messages"] if isinstance(m["content"], str))
-        assert instructions in prompt
-        assert prompt.count("部门指令-") == prompt.count("个人指令-") == 1
+        assert_instructions(snapshot, prompt)
         return result["session"]
 
     session = check("probe-" + agent)
@@ -88,14 +102,8 @@ def verify(stack, govern, profile, limit):
 
 if __name__ == "__main__":
     with ExitStack() as stack:
-        root, env = management(stack, OIT_URL=OIT)
-        govern = governance(root, env)
-        bind(stack, root, env, govern)
-        govern("department", agent="alice", department="sales")
-        govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
+        govern, profiles = configuration_fixture(stack)
         for agent in AGENTS:
             govern("model", agent=agent, model="probe-" + agent, key="local", rate=2)
-        profiles = {row["id"]: row for row in govern("agents")}
-        assert profiles["alice"]["department"] == "sales" and profiles["bot"]["department"] == "company"
         verify(stack, govern, profiles["alice"], 256)
         verify(stack, govern, profiles["bot"], 512)
