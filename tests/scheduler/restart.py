@@ -73,6 +73,7 @@ def restart(stack, initial, root, env, box, control, status, before_stop=None):
                           probe_id=int(probe), management_ms=round(management_ms, 3),
                           restored_ms=round(elapsed, 3), within_120s=elapsed <= 120000)), flush=True)
     assert elapsed <= 120000
+    return batch, probe
 
 
 if __name__ == "__main__":
