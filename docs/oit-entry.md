@@ -45,7 +45,7 @@ oit-go 为不同受众和用途分别签发独立短期证明。D、C 各自验�
 
 ### 业务页 AB 单张及有序多选 · 临时集成验收
 
-沿用上节隔离条件，使用空白专用卷和全新临时检出。仅在临时检出叠加下列候选文件并执行 [AB 验收](../tests/management/channel_ab.py)。不将依赖草稿合入 D。单张沿用 oit-go #251 的验收，见 [f659671](https://github.com/hansonyu183/zagent/blob/f6596719acc9c1fa1b64de7be93864dbe56ef0e8/docs/oit-entry.md)。本轮只运行有序多选，固定 [oit-go #252](https://github.com/hansonyu183/oit-go/blob/8d8cb06a8a677a3dfe3c07b5178816d651c9881c/docs/message-proof.md)。
+沿用上节的隔离引擎，使用空白专用卷和全新临时检出。AB 夹具使用独立动态回环端口，无需占用 18737。仅在临时检出叠加下列候选文件并执行 [AB 验收](../tests/management/channel_ab.py)。不将依赖草稿合入 D。单张沿用 oit-go #251 的验收，见 [f659671](https://github.com/hansonyu183/zagent/blob/f6596719acc9c1fa1b64de7be93864dbe56ef0e8/docs/oit-entry.md)。本轮只运行有序多选，固定 [oit-go #252](https://github.com/hansonyu183/oit-go/blob/8d8cb06a8a677a3dfe3c07b5178816d651c9881c/docs/message-proof.md)。
 
 ```sh
 git archive a3b6430540df57a093bdfda164db5a4152700aad cmd/oit-tools internal/oit/read.go internal/oit/reference.go | tar -xf -

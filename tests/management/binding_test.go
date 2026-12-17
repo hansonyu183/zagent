@@ -3,6 +3,7 @@ package management_test
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -66,7 +67,15 @@ func toolService(t *testing.T) *oit.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := oit.NewToolService(context.Background(), bindingDB(t), "http://127.0.0.1:18737", key, strings.TrimSpace(string(caller)))
+	endpoint := "http://127.0.0.1:18737"
+	if value, ok := os.LookupEnv("ZA46_OIT_PORT"); ok {
+		port, err := strconv.ParseUint(value, 10, 16)
+		if err != nil || port == 0 {
+			t.Fatal("invalid AB fixture port")
+		}
+		endpoint = "http://127.0.0.1:" + value
+	}
+	service, err := oit.NewToolService(context.Background(), bindingDB(t), endpoint, key, strings.TrimSpace(string(caller)))
 	if err != nil {
 		t.Fatal(err)
 	}

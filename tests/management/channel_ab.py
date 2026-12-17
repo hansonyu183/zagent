@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from tests.freehand.linked import OIT, OIT_ADDR, sql, start
+from tests.freehand.linked import sql, start
 from tests.freehand.quota import governance, management
 from tests.management.channel import REV, build, install
 from tests.tools.acceptance import docker
@@ -24,7 +24,11 @@ def verify(stack, selection):
     root, src = build(stack, "ab", SELECTION_REV if selection else REV)
     settings = {k: os.environ[k] for k in ("ZAGENT_SOCKET", "ZAGENT_IMAGE")}
     settings["ZAGENT_FREEHAND_GATEWAY"] = "https://gateway.test/v1"
-    home, env = management(stack, OIT_URL=OIT, **settings)
+    port = stack.enter_context(socket.socket())
+    port.bind(("127.0.0.1", 0))
+    address = port.getsockname()
+    oit = f"http://127.0.0.1:{address[1]}"
+    home, env = management(stack, OIT_URL=oit, **settings)
     host = {**settings, **{k: env[k] for k in ("PATH", "PGUSER", "PGDATABASE", "PGHOST")}}
     for name, files in (("ledger", ["tests/oit/identity.sql", "tests/management/directory.sql"]),
                         ("grants", [src / "internal/agentgrant/schema.sql"])):
@@ -35,34 +39,34 @@ def verify(stack, selection):
     subprocess.run(["go", "build", "-o", root / "oit", "./cmd/oit"], cwd=src, check=True)
     subprocess.run(["go", "build", "-o", str(root) + "/", "./cmd/oit-tools", "./cmd/zagent-first-install"], check=True)
     config = home / "config"
-    config.write_text(json.dumps({"listen": OIT.removeprefix("http://"), "ledgers": [
+    config.write_text(json.dumps({"listen": oit.removeprefix("http://"), "ledgers": [
         dict(id="trial", driver="postgres", schema="isolated", dsn="dbname=ledger")]}))
     caller, seal = secrets.token_hex(32), secrets.token_bytes(32)
     (root / "caller").write_text(caller)
     (root / "seal").write_bytes(seal)
-    with socket.socket() as port:
-        port.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        port.bind(OIT_ADDR)
-        port.listen()
+    port.close()
     upstream = start(stack, dict(host, OIT_AGENT_DSN="dbname=grants", OIT_AGENT_KEY=caller),
                      root / "oit", "-config", config)
     for _ in range(100):
         assert upstream.poll() is None
         with socket.socket() as probe:
-            if probe.connect_ex(OIT_ADDR) == 0:
+            if probe.connect_ex(address) == 0:
                 break
         time.sleep(.05)
+    else:
+        raise TimeoutError("isolated OIT did not start")
     govern = governance(home, env)
     headers = {"X-OIT-Client": "service", "X-OIT-Ledger": "trial", "Content-Type": "application/json"}
     sessions = {}
     for agent, operator in (("alice", "worker"), ("bot", "manager")):
         govern("create", id=agent, kind="user" if agent == "alice" else "dedicated", ledger="trial",
                operator=operator, **({} if agent == "alice" else {"owner": "alice", "department": "test"}))
-        with urlopen(Request(OIT + "/api/v1/_session/signin",
+        with urlopen(Request(oit + "/api/v1/_session/signin",
                              json.dumps(dict(operator=operator, password="abc123")).encode(), headers=headers)) as r:
             sessions[operator] = json.load(r)
     subprocess.run(["go", "test", "-count=1", "-run", "^TestConnect$", "./tests/management"],
-                   env=dict(host, HOME=os.environ["HOME"], BIN=str(root), ZA41_WORKER=sessions["worker"]["token"],
+                   env=dict(host, HOME=os.environ["HOME"], BIN=str(root), ZA46_OIT_PORT=str(address[1]),
+                            ZA41_WORKER=sessions["worker"]["token"],
                             ZA41_MANAGER=sessions["manager"]["token"], ZA46_CSRF=sessions["worker"]["csrfToken"]), check=True)
     govern("activate", agent="alice", enabled=True)
     govern("template", name="reader", rules={"tool:oit": "allow"})
@@ -73,7 +77,7 @@ def verify(stack, selection):
     install(stack, src, host, govern, [root / "zagent-first-install", "-agent", "alice", "-disk", "256", "-version", "1"])
     path = root / "reference.sock"
     host["ZAGENT_AB_REFERENCE_SOCKET"] = str(path)
-    tool = start(stack, dict(host, OIT_URL=OIT, OIT_RELEASE_REPO=str(src), OIT_AGENT_KEY=caller,
+    tool = start(stack, dict(host, OIT_URL=oit, OIT_RELEASE_REPO=str(src), OIT_AGENT_KEY=caller,
                              ZAGENT_OIT_SEAL_KEY=seal.hex()), root / "oit-tools", "-ab-reference")
     for _ in range(100):
         if path.is_socket():
@@ -91,7 +95,7 @@ def verify(stack, selection):
         context = {"selection": [dict(doc, number="AB-2", id="4"), dict(doc, id="1")]}
 
     def check_amount(number, voucher_id):
-        request = Request(OIT + "/api/v1/sup/v_ab/by-number/" + number,
+        request = Request(oit + "/api/v1/sup/v_ab/by-number/" + number,
                           headers={**headers, "Authorization": "Bearer " + sessions["worker"]["token"]})
         with urlopen(request) as res:
             stored = sql(ledger, f"SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id={voucher_id}")
