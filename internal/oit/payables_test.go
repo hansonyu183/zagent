@@ -70,6 +70,7 @@ func TestPayableScope(t *testing.T) {
 		set("A")
 	}
 	c = loginAs(t, "east", "watch")
+	must(t, s.Authorize(ctx, monitor.Binding, c.token, c.csrf))
 	g, err := s.grants.Issue(ctx, monitor.Binding, c.token, c.csrf)
 	must(t, err)
 	a, err := s.grants.Exchange(ctx, monitor.Binding, g)
@@ -77,9 +78,22 @@ func TestPayableScope(t *testing.T) {
 	if !errors.Is(s.get(ctx, "east", a.Token, "ebm/ebm_rep.pay/C/open", &page), ErrDenied) {
 		t.Fatal("AB token used for payables")
 	}
-	must(t, s.grants.Revoke(ctx, monitor.Binding))
-	must(t, s.Stop(ctx, monitor.Binding, Disabled))
+	tx, err := s.db.Begin(ctx)
+	must(t, err)
+	defer tx.Rollback(ctx)
+	must(t, DisableIn(ctx, tx, monitor.Binding))
+	must(t, tx.Commit(ctx))
 	check(monitor, recipient, ErrDenied)
+	status := func(want string) {
+		state, err := s.GrantStatus(ctx, monitor.Binding)
+		must(t, err)
+		if state != want {
+			t.Fatal("unexpected upstream state")
+		}
+	}
+	status("active")
+	must(t, s.RevokeDisabled(ctx, "east"))
+	status("revoked")
 }
 
 // Recheck #19 against the actual administrator directory. A change in

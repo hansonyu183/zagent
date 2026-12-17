@@ -45,8 +45,15 @@ func TestOrganization(t *testing.T) {
 		{Operator: "watch", State: org.Active, Superior: "top"},
 		{Operator: "secondary", State: org.Active, Superior: "lead"},
 	}}
+	top, lead, worker, secondary := &source.People[0], &source.People[1], &source.People[2], &source.People[4]
 	var failure error
-	d, err := org.New(ctx, db, identities, func(context.Context, string) (org.Snapshot, error) { return source, failure })
+	var cancelRead context.CancelFunc
+	d, err := org.New(ctx, db, identities, func(context.Context, string) (org.Snapshot, error) {
+		if cancelRead != nil {
+			cancelRead()
+		}
+		return source, failure
+	})
 	must(err)
 	refresh := func() { t.Helper(); must(d.Refresh(ctx, "east")) }
 	check := func(a, b string, want bool) {
@@ -66,34 +73,43 @@ func TestOrganization(t *testing.T) {
 	}
 	check("boss", "user1", false)
 	source.Ledger = "east"
-	source.People[0].Top = false
+	top.Top = false
 	refresh()
 	check("boss", "user1", false)
-	source.People[0].Top = true
+	top.Top = true
 	refresh()
 	check("boss", "user1", true)
 	check("lead", "robot", false)
 	check("boss", "robot", true)
 	check("lead", "other", false)
 	check("other", "user1", false)
-	source.People[0].Superior = "worker"
-	source.People[0].Top = false
+	top.Superior = "worker"
+	top.Top = false
 	if d.Refresh(ctx, "east") == nil {
 		t.Fatal("cycle accepted")
 	}
 	check("boss", "user1", false)
-	source.People[0].Superior = ""
-	source.People[0].Top = true
-	source.People[1].Superior = "unknown"
+	top.Superior = ""
+	top.Top = true
+	lead.Superior = "unknown"
 	refresh()
 	check("lead", "user1", false)
 	check("boss", "robot", true)
-	source.People[1].Superior = "top"
-	source.People[2].Superior = "top"
-	source.People[2].Department = "b"
+	lead.Superior = "top"
+	worker.Superior = "top"
+	worker.Department = "b"
 	refresh()
 	check("lead", "user1", false)
 	check("boss", "user1", true)
+	readCtx, cancel := context.WithCancel(ctx)
+	cancelRead = cancel
+	if !errors.Is(d.Refresh(readCtx, "east"), oit.ErrUnavailable) {
+		t.Fatal("cancelled read not recorded")
+	}
+	cancel()
+	cancelRead = nil
+	check("boss", "user1", false)
+	refresh()
 	failure = errors.New("source unavailable")
 	if d.Refresh(ctx, "east") == nil {
 		t.Fatal("failed sync accepted")
@@ -115,9 +131,9 @@ func TestOrganization(t *testing.T) {
 	}
 	assert("SELECT enabled FROM gov_agents WHERE id='user1'")
 	source.People = source.People[:5]
-	source.People[2].Superior = "lead"
-	source.People[2].Department = "c"
-	source.People[4].State = org.Disabled
+	worker.Superior = "lead"
+	worker.Department = "c"
+	secondary.State = org.Disabled
 	refresh()
 	check("lead", "user1", true)
 	assert("SELECT enabled FROM gov_agents WHERE id='other'")
@@ -125,17 +141,18 @@ func TestOrganization(t *testing.T) {
 	assert("SELECT state='disabled' FROM oit_bindings WHERE agent='other' AND ledger='east'")
 	exec("UPDATE org_snapshots SET checked_at=now()-interval '5 minutes'")
 	check("boss", "user1", false)
-	source.People[1].EmployeeStopped = true
+	lead.EmployeeStopped = true
 	refresh()
 	assert("SELECT state='active' FROM oit_bindings WHERE agent='lead'")
 	assert("SELECT count(*)=2 FROM gov_agents WHERE id IN ('robot','lead') AND enabled")
-	source.People[1].State = org.Disabled
+	lead.State = org.Disabled
 	refresh()
 	check("boss", "user1", false)
 	assert("SELECT state='disabled' FROM oit_bindings WHERE agent='lead'")
 	assert("SELECT count(*)=2 FROM gov_agents WHERE id IN ('robot','lead') AND enabled")
 	assert("SELECT count(*)=0 FROM org_events WHERE action IN ('handover','owner-left')")
-	source.People[1].ConfirmedDeparture = true
+	exec("UPDATE gov_agents SET enabled=false WHERE id='lead'")
+	lead.ConfirmedDeparture = true
 	refresh()
 	assert("SELECT count(*)=2 FROM gov_agents WHERE id IN ('robot','lead') AND NOT enabled")
 	assert("SELECT count(*)=1 FROM org_events WHERE agent='lead' AND action='handover'")
@@ -143,19 +160,29 @@ func TestOrganization(t *testing.T) {
 	assert("SELECT count(*)=2 FROM org_events WHERE agent='user1' AND action='transfer'")
 	assert("SELECT count(*)>0 FROM org_events WHERE agent='user1' AND action='missing'")
 	assert("SELECT count(*)>0 FROM org_events WHERE action='cycle'")
+	exec("UPDATE gov_agents SET enabled=true WHERE id='robot'")
+	check("boss", "robot", false)
+	proof := func(a, op string) oit.Proof {
+		return oit.Proof{Binding: oit.Binding{Agent: a, Identity: oit.Identity{Ledger: "east", Operator: op}}, Token: "test"}
+	}
+	if _, err = d.PrepareReminder(ctx, proof("robot", "watch"), proof("boss", "top"), "20261217"); !errors.Is(err, oit.ErrDenied) {
+		t.Fatal("former owner still accepted")
+	}
+	exec("UPDATE gov_agents SET owner_id='boss' WHERE id='robot'")
+	check("boss", "robot", true)
 	exec("UPDATE oit_bindings SET grant_requested=true WHERE agent='boss'")
-	source.People[0].State = org.Disabled
-	source.People[2].State = org.Disabled
+	top.State = org.Disabled
+	worker.State = org.Disabled
 	if !errors.Is(d.Refresh(ctx, "east"), oit.ErrOffline) {
 		t.Fatal("unreported revocation failure")
 	}
 	assert("SELECT count(*)=2 FROM oit_bindings WHERE agent IN ('user1','boss') AND state='disabled'")
-	assert("SELECT count(*)=1 FROM org_events WHERE pending_stop AND agent='boss'")
+	assert("SELECT count(*)=1 FROM oit_bindings WHERE grant_requested AND agent='boss'")
 	exec("UPDATE oit_bindings SET grant_requested=false WHERE agent='boss'")
 	refresh()
-	assert("SELECT count(*)=0 FROM org_events WHERE pending_stop")
+	assert("SELECT count(*)=0 FROM oit_bindings WHERE grant_requested")
 	source.People = append(source.People, org.Person{Operator: "new", State: org.Active, Superior: "top"})
 	refresh()
 	assert("SELECT count(*)=1 FROM gov_agents WHERE operator='new' AND NOT enabled")
-	assert("SELECT count(*)=1 FROM gov_agents WHERE operator='watch' AND owner_id='lead'")
+	assert("SELECT count(*)=1 FROM gov_agents WHERE operator='watch' AND owner_id='boss'")
 }

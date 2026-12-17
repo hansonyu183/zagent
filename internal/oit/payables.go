@@ -79,17 +79,11 @@ func (s *Service) overdue(ctx context.Context, p Proof, k Kind, day string, visi
 			if row.Kind != "C" || row.BillID <= cursor {
 				return ErrUnavailable
 			}
-			if row.DueDate == "" {
-				continue
+			due, err := row.overdue(day)
+			if err != nil {
+				return err
 			}
-			if _, err := time.Parse("20060102", row.DueDate); err != nil {
-				return ErrUnavailable
-			}
-			amount, ok := new(big.Rat).SetString(row.Balance)
-			if !ok {
-				return ErrUnavailable
-			}
-			if row.DueDate < day && amount.Sign() > 0 {
+			if due {
 				visit(row.Payable)
 			}
 		}
@@ -101,4 +95,18 @@ func (s *Service) overdue(ctx context.Context, p Proof, k Kind, day string, visi
 		}
 		cursor = page.Next.ID
 	}
+}
+
+func (b Payable) overdue(day string) (bool, error) {
+	if b.DueDate == "" {
+		return false, nil
+	}
+	if _, err := time.Parse("20060102", b.DueDate); err != nil {
+		return false, ErrUnavailable
+	}
+	amount, ok := new(big.Rat).SetString(b.Balance)
+	if !ok {
+		return false, ErrUnavailable
+	}
+	return b.DueDate < day && amount.Sign() > 0, nil
 }
