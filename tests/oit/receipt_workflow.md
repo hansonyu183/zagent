@@ -1,27 +1,33 @@
 # #45 业务 3 · AA 引用 AB 办理前核查
 
-[业务 3](https://github.com/hansonyu183/zagent/issues/29) 要求按分工建单、修改、审核、反审核。[#239 原生在线契约](https://github.com/hansonyu183/oit-go/blob/678d21c5bd1f83690a5b406d5135d59db58b0e52/contracts/README.md#原生在线-aa-引用-ab-办理) 是四项办理的依据。均未映射到 Agent。浏览器读取、原生读单和离线 identity-ab-v1 都不能证明具备办理权。
+[业务 3](https://github.com/hansonyu183/zagent/issues/29) 要求按分工建单、修改、审核、反审核。[oit-go #242](https://github.com/hansonyu183/oit-go/blob/03f20a68f0d34adf2f23158650865d0606558f47/contracts/README.md#原生在线-aa-引用-ab-办理) 已补齐送审、撤回。六项均为原生在线操作且 unmapped，不能使用浏览器表示或 identity-ab-v1 离线授权。
 
-## 本轮停止条件
+## 独立复跑
 
-- [#91 合成身份](sample.sql) 中 reader 仅有 v_ab/A，denied 无角色。四项都缺 AA 读取及相应 AB 办理权。[收货样本](receipt_browser.sql) 的 AA-91 是行内引用，库中没有这张 AA 或可核实的可用量。
-- [#35 装配](../../docs/research/oit-go.md#复跑-29-p0) 是一次性只读验收方案，数据库账号只有 SELECT，配置未启用 isolatedReceiptEdits。样本 AB 为审核模式 B，只允许 F 或 G 审核，草稿 A 不能直接审核。不能跳转状态、改审核模式或补权。
-- 另一套 [identity.sql](identity.sql) 在本轮新建、只监听私有 Unix socket 的本地 PostgreSQL 空库装入，独立只读 SQL 核实 worker 仅有 v_ab/A，manager 无角色，AA 为零，缺库存流水、应付账单和单据日志表。该夹具不能充当办理基线。
-
-### 送审单列
-
-[#239 的原生 OpenAPI](https://github.com/hansonyu183/oit-go/blob/678d21c5bd1f83690a5b406d5135d59db58b0e52/contracts/service.openapi.json) 已列出 `POST /api/v1/sup/v_ab/{id}/send`，标记为固定注册、未映射，响应仅说明 Registration only。总控核实 10dfd0f 的 [SendReceipt 注册](https://github.com/hansonyu183/oit-go/blob/10dfd0f/cmd/oit/httpapi/router.go#L274) 和 [A → F 规则](https://github.com/hansonyu183/oit-go/blob/10dfd0f/internal/usecase/approval.go#L47)。#239 四项详述未覆盖送审，待上游补齐。具体实例是否装配、当前操作者能否送审及确认条件均未验证。
-
-未连接既有账套，未装配或调用写服务，未测试实际拒绝、审批、响应截断或业务副作用。没有可验的库存、应付或日志结果。
-
-## 独立契约检查
-
-从上述固定提交的发布资料取同版 manifest.json 和 service.openapi.json 放入专用目录。复用 [收货验收入口](test_receipt.py)，仅选以下测试类，无需数据库和登录。单列送审路由注册，检查文件摘要、四项办理的原生请求头、角色动作、请求字段及成功回执与按号、按 ID 回读结构。通过只说明发布契约具备这些字段，不能证明某个账套的服务装配、当前权限或数据值。
+取上述提交同版 contracts/manifest.json 与 contracts/service.openapi.json 放在同一目录。使用非 root 账号及本地 PostgreSQL 命令行和服务端，在仓库根目录执行。
 
 ```sh
-cd tests/oit
-ZA45_CONTRACTS=/path/to/contracts python3 -B -m unittest -v test_receipt.ReceiptContract
+(cd tests/oit && ZA45_CONTRACTS=/path/to/contracts python3 -B -m unittest -v test_receipt.ReceiptContract)
+tests/oit/receipt_baseline.sh
 ```
+
+[契约检查](test_receipt.py) 核对文件摘要、方法、请求头、角色动作、正文和回执结构。建单返回 Receipt，其余五项以当前单据 posting 的 64 位十六进制 revision 原样传 baseline，返回 PostingResult。另用合成观测值检查同单送审、撤回、再送审的版本衔接，拒绝复用旧输入或回到旧版本。未生成服务端版本，未发送请求。
+
+[建样脚本](receipt_baseline.sh) 每次创建只监听私有 Unix socket 的空集群。将[合成基线](receipt_baseline.sql)提交后另开只读连接核对，结束时关闭并删除集群。复用管理测试的空表和合成身份，按上游[来源](https://github.com/hansonyu183/oit-go/blob/03f20a68f0d34adf2f23158650865d0606558f47/internal/store/purchase.go)、[草稿](https://github.com/hansonyu183/oit-go/blob/03f20a68f0d34adf2f23158650865d0606558f47/internal/store/draft.go)及[过账表结构](https://github.com/hansonyu183/oit-go/tree/03f20a68f0d34adf2f23158650865d0606558f47/internal/store/schema)选取验收列。与业务 1 的 MySQL 只读样本完全独立，不在原库补单。
+
+| 独立 SQL 核对项 | 合成初值 |
+| --- | --- |
+| AA-91 第 1 行 | B 状态，S1、W、P1，单行 10 U，标准量相同，无引用占用或完成标记，剩余 10 U |
+| 金额 | 未税 1000.00，税率 13%，税额 130.00，含税 1130.00 |
+| 库存 | W 的 P1 为 12.5000，辅助量 0 |
+| 应付 | S1 独立期初账单 50.00，已结 10.00，未结与供应商应付余额均为 40.00 |
+| 待办理单据及副作用 | 无 AB，库存、虚拟库存、供应商和应付流水、审核快照及操作日志均为零 |
+
+## 未解条件
+
+- 上述可引用量只由样本配置和 SQL 核对。尚未在完整写服务上按在线身份读取 AA 候选、核对开放期间、编号、物资与成本配置。精简 PostgreSQL 表不满足完整写服务装配要求。
+- 仍需独占合成账套的有效时区、原生路由和采购、单号解析、过账服务。按 ID 办理要求 isolatedDrafts 与 isolatedPosting，修改另需 isolatedReceiptEdits。送审及撤回本身不依赖修改开关。
+- 既有只读样本未提供获权制单和审核身份。六项均要求 AA 读取和范围，AB 动作逐项核对，还需创建人范围、本人或他人修改限制、制审分离和相应确认。本轮未变更账号或权限，未核验实际办理、审批、响应截断或 Agent 链路。
 
 ## 解除阻塞后的取证顺序（未执行）
 
@@ -31,8 +37,9 @@ ZA45_CONTRACTS=/path/to/contracts python3 -B -m unittest -v test_receipt.Receipt
 | --- | --- |
 | AA 引用建 AB | 先核来源行、可用量及下一单号。按号回读 Receipt，核创建人、日期、供应商、仓库、商品、单位、数量、价格、金额和 AA 单行引用。核新增单据、占用及日志。 |
 | 修改 | 用同单 posting 的最新 revision 原样传 baseline。仅 A 状态单行引用草稿，核新数量、金额和引用占用，确认来源、原单价未变。 |
-| 送审（本样本模式 B） | 等待送审契约，独立核实实例装配、权限与确认后方可办理。复核 A → F、操作者、日志及库存和应付变化。未核实不得继续审核。 |
-| 审核 | 另取当前版本并核可审状态。核 B 状态、审核人、库存及应付实际增量和一次操作日志，与同配置单次成功样本比对。 |
+| 送审（模式 B） | A 且最近日志为 A/E/K/H，单行提交当前版本。复核 F、新版本、J 日志及操作者，不得产生过账。 |
+| 撤回待审（分支） | 仅 F 且最近日志为 J，使用 F 的版本。核回 A、K 日志、新版本及未过账。再送审必须用撤回后的新版本。G 不能走此分支。 |
+| 审核 | 送审后用最新 F 版本，另核审核权。模式 B 只允许 F/G。核 B 状态、审核人、库存及应付实际增量和一次操作日志，与同配置单次成功样本比对。 |
 | 反审核 | 重取版本，核结算、下游及会计占用。核 B 回 A、原流水对应的撤回、库存和应付净变化以及独立反审核日志。 |
 
 响应丢失或 commit_unknown 时停止后续动作，不盲重提。先按原号回读，同一 ID 核 posting，再独立核前后日志、操作者、原基线及上述副作用。建单回执没有 revision，当前状态或数量相同也无法证明某次提交。不能唯一归因或无权复核时保持未决。审核成功响应截断的验收需另与一次正常成功的全部副作用对照。
