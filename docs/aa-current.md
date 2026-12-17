@@ -50,3 +50,13 @@ go test -overlay "$PGHOST/overlay.json" -race -count=1 -tags oit_wait -run '^Tes
 通过本人会话、发布、来源、读取策略和动作确认策略检查后，sup 目录只追加本次动作，例如 sup.v_ab.approve。沙箱按原账套 call，不传参数。首次返回 pending，须在员工终端独立确认。后续相同 call 仅查询进度，可得 pending、rejected、snapshot-matched 或 unresolved。工具的 ok 只表示状态可读。未决交回受信宿主，不能当作失败重新发起。模型看不到原件、键、确认 ID 或办理响应。
 
 在上节环境另备独占 ZA43_SOCKET 和 za43:freehand 镜像，执行 `python3 -B tests/oit/purchase_live.py --freehand`。两个断网 Freehand 0.1.5 容器分别代表制单人和审核人，回环模型只驱动工具调用。覆盖原件参数篡改拒绝、六项办理、审核拒绝及另行确认后成功响应截断。逐步复用上节 API 和 SQL 核对，截断后只允许一次审核请求。正常审核对照和越权沿用上节独立验收。合成员工通过正式终端签发，不涉及真人交互或离线办理。
+
+## 办理结果未决时单独核对
+
+已提交或无法确定提交结果时，受信宿主可启动一次 `oit-purchase -verify`。不连接员工终端，不启动新办理。登记阶段的未知结果仍按前文 resume 处理。
+
+1. 为恢复进程准备一对新的私有 Unix 流，一端接 `oit-tools -confirm-current` 的 stdin 和 stdout，另一端交给 `oit-purchase -verify` 的描述符 4，不传描述符 3。沿用原数据库、托管密钥和管理连接，工具监听使用独占私有路径。
+2. 为核对进程设置 ZAGENT_PURCHASE_EXECUTION，指向之前保存的原键文件，使用私有绝对路径，内容为原始键字符串，无 JSON 引号及换行。私有 stdin 提供同一份 Original，含原会话与 permission 请求。不要传新登录、审核决定或确认 ID。会话丢失或失效时保留未决，不落盘保存令牌。
+3. 只发送一次 verify。stdout 仅返回 snapshot-matched 或 unresolved 状态。断流、启动失败、无回执或原件不可核都保留未决。保留原键，禁止重投。快照匹配的含义与前文相同。
+
+按六项真实办理的环境运行 `python3 -B tests/oit/purchase_live.py --verify`。完成建单、修改和送审后，回环代理截断真实审核的成功响应并暂时拒绝 aa-check。确认已消费，首次核对与新进程核对均未决。恢复接口后另一组新进程凭原件和原键核对成功。独立 API 和 SQL 核对审核状态、日志、库存和应付，要求只有一笔审核请求且恢复前后业务记录一致。正常审核对照复用 #166。本项覆盖采购宿主和工具新进程，原会话由受信调用方保留。

@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
+
 	"testing"
 	"time"
 
@@ -42,7 +42,9 @@ func TestLivePurchase(t *testing.T) {
 	db, err := pgxpool.New(ctx, "")
 	must(err)
 	defer db.Close()
-	var approvals, attempts atomic.Int32
+	verify := os.Getenv("ZA45_VERIFY") == "1"
+	var approvals, attempts, blocked atomic.Int32
+	var outage atomic.Bool
 	server, err := url.Parse(oittest.Server)
 	must(err)
 	if server.Hostname() != "127.0.0.1" || server.Port() == "" || server.Path != "" {
@@ -51,6 +53,7 @@ func TestLivePurchase(t *testing.T) {
 	proxy := httputil.NewSingleHostReverseProxy(server)
 	proxy.ModifyResponse = func(r *http.Response) error {
 		if r.Request.Method == "POST" && strings.HasSuffix(r.Request.URL.Path, "/approve") && r.StatusCode == 200 && approvals.Add(1) == 1 {
+			outage.Store(verify)
 			r.Body.Close()
 			panic(http.ErrAbortHandler)
 		}
@@ -59,6 +62,11 @@ func TestLivePurchase(t *testing.T) {
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
 			attempts.Add(1)
+		}
+		if outage.Load() && strings.HasSuffix(r.URL.Path, "/aa-check") {
+			blocked.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
 		}
 		proxy.ServeHTTP(w, r)
 	}))
@@ -81,11 +89,7 @@ func TestLivePurchase(t *testing.T) {
 	cmd.ExtraFiles = []*os.File{file("PARENT_FD"), file("CURRENT_FD")}
 	cmd.Env = []string{}
 	cmd.Stderr = os.Stderr
-	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	must(err)
-	broker, client := os.NewFile(uintptr(pair[0]), "broker"), os.NewFile(uintptr(pair[1]), "client")
-	syscall.CloseOnExec(pair[0])
-	syscall.CloseOnExec(pair[1])
+	broker, client := socketPair(t)
 	cmd.Stdin, cmd.Stdout = broker, broker
 	must(cmd.Start())
 	broker.Close()
@@ -166,6 +170,9 @@ func TestLivePurchase(t *testing.T) {
 		{"send", "worker", "F", "J"},
 		{"approve", "manager", "B", "B"}, {"unapprove", "manager", "A", "E"},
 	} {
+		if verify && i > 2 && step.action != "approve" {
+			continue
+		}
 		t.Log(step.action)
 		q := oit.AACheck{Phase: "permission", Action: step.action, Number: preview.Number, SourceNumber: "AA-91", SourceID: 91, SourceItemID: 1, ID: id}
 		if i == 0 {
@@ -179,28 +186,31 @@ func TestLivePurchase(t *testing.T) {
 				q.Quantity = "3"
 			}
 		}
+		original := func(user string) map[string]any {
+			return map[string]any{"Agent": user, "Ledger": ledger, "Operator": user, "Login": actors[user], "Check": q}
+		}
 		submit := func(user, want string) {
 			t.Helper()
 			var key string
 			if agent {
 				key = agentPurchase(t, ctx, dir, client, user, actors[user], q, want)
 			} else {
-				original := map[string]any{"Agent": user, "Ledger": ledger, "Operator": user, "Login": actors[user], "Check": q}
-				must(in.Encode(original))
+				must(in.Encode(original(user)))
 				key = receive("execution")
 				must(os.WriteFile(filepath.Join(dir, "execution"), []byte(key), 0600))
 				must(in.Encode(key))
 				receive(want)
 			}
-			if want != "unresolved" {
+			if want != "unresolved" || verify {
 				var state string
 				must(db.QueryRow(ctx, "SELECT state FROM management_confirmations WHERE request_key=$1", key).Scan(&state))
-				if (want == "rejected" && state != "rejected") || (want == "snapshot-matched" && state != "consumed") {
+				if (want == "rejected" && state != "rejected") || (want != "rejected" && state != "consumed") {
 					t.Fatal("wrong confirmation state")
 				}
 			}
 		}
-		if step.action == "approve" && attempts.Load() == 0 {
+		recoverApproval := verify && step.action == "approve"
+		if !verify && step.action == "approve" && attempts.Load() == 0 {
 			if !agent {
 				submit("worker", "unresolved")
 			}
@@ -209,7 +219,27 @@ func TestLivePurchase(t *testing.T) {
 				t.Fatal("unauthorized or rejected approval changed receipt")
 			}
 		}
-		submit(step.user, "snapshot-matched")
+		if recoverApproval {
+			submit(step.user, "unresolved")
+			if blocked.Load() != 1 {
+				t.Fatal("missing initial result check")
+			}
+			before := facts()
+			check := func(want string) {
+				verifyPurchase(t, ctx, dir, service.Env, original(step.user), want)
+			}
+			check("unresolved")
+			if blocked.Load() != 2 {
+				t.Fatal("missing recovery result check")
+			}
+			outage.Store(false)
+			check("snapshot-matched")
+			if attempts.Load() != 1 || approvals.Load() != 1 || facts() != before {
+				t.Fatal("recovery changed business state")
+			}
+		} else {
+			submit(step.user, "snapshot-matched")
+		}
 		var current struct {
 			ID            int32
 			Number, State string
@@ -242,6 +272,9 @@ func TestLivePurchase(t *testing.T) {
 		}
 		previous = got
 		t.Log(got)
+		if recoverApproval {
+			return
+		}
 		if agent && step.action == "unapprove" {
 			if attempts.Load() != 1 || approvals.Load() != 1 {
 				t.Fatal("expected one lost approval without retries")

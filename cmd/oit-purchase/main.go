@@ -6,9 +6,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,6 +36,11 @@ func main() {
 }
 
 func run() error {
+	verify := flag.Bool("verify", false, "check a saved purchase result only, without an employee terminal")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		return unavailable
+	}
 	stream := func(fd uintptr) (*net.UnixConn, error) {
 		f := os.NewFile(fd, "private")
 		if f == nil {
@@ -51,11 +58,6 @@ func run() error {
 		}
 		return u, nil
 	}
-	terminal, err := stream(3)
-	if err != nil {
-		return err
-	}
-	defer terminal.Close()
 	current, err := stream(4)
 	if err != nil {
 		return err
@@ -63,6 +65,14 @@ func run() error {
 	defer current.Close()
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
 	in.DisallowUnknownFields()
+	if *verify {
+		return out.Encode(verifySaved(current, in))
+	}
+	terminal, err := stream(3)
+	if err != nil {
+		return err
+	}
+	defer terminal.Close()
 	for {
 		var o original
 		if err = in.Decode(&o); err == io.EOF {
@@ -87,6 +97,31 @@ func run() error {
 			return unavailable
 		}
 	}
+}
+
+type originalRequest struct {
+	Mode, Key string
+	Original  original
+}
+
+// Recovery owns a new tool stream, never the terminal. No registration,
+// consumption or submission can follow a missing or inconclusive receipt.
+func verifySaved(current *net.UnixConn, in *json.Decoder) receipt {
+	pending := receipt{State: "unresolved"}
+	var o original
+	path := os.Getenv("ZAGENT_PURCHASE_EXECUTION")
+	if !filepath.IsAbs(path) || in.Decode(&o) != nil || o.Check.Phase != "permission" {
+		return pending
+	}
+	key, err := os.ReadFile(path)
+	if err != nil || !strings.HasPrefix(string(key), "aa:") {
+		return pending
+	}
+	r, err := exchange(current, originalRequest{"verify", string(key), o}, 45*time.Second)
+	if err != nil || r.State != "snapshot-matched" {
+		return pending
+	}
+	return receipt{State: r.State}
 }
 
 // Read one complete frame. No read-ahead or outstanding request is permitted
@@ -135,11 +170,7 @@ func purchase(current, terminal *net.UnixConn, o original, save func(receipt) er
 		return pending, unavailable
 	}
 	// A recorded rejection has the same transport acknowledgement as approval.
-	got, err := exchange(current, struct {
-		Mode     string
-		Key      string
-		Original original
-	}{"resume", key, o}, timeout)
+	got, err := exchange(current, originalRequest{"resume", key, o}, timeout)
 	if err != nil || got.Result != wait.Result {
 		return pending, err
 	}

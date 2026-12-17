@@ -88,6 +88,9 @@ def exercise(tmp, env):
         seed.write_bytes(private[-32:])
         settings = dict(env, PGDATABASE="za45action", ZAGENT_CONFIRM_SOCKET=str(tmp/"receipts"),
                         ZAGENT_DECISION_SOCKET=str(tmp/"decision"), ZAGENT_CONFIRM_CURRENT_SOCKET=str(tmp/"current"))
+        verify = sys.argv[1:] == ["--verify"]
+        if verify:
+            settings["ZA45_VERIFY"] = "1"
         manager = start("zagent", [], dict(settings, ZAGENT_PORT="0", ZAGENT_PASSWORD=secrets.token_hex(),
                          ZAGENT_CONFIRM_PUBLIC_KEY=urlsafe_b64encode(pub[-32:]).decode().rstrip("=")))
         for _ in range(150):
@@ -148,7 +151,9 @@ def exercise(tmp, env):
             raise TimeoutError("terminal echo enabled")
 
         actions = ("create-from-aa", "edit", "send", "withdraw", "send", "approve", "approve", "unapprove")
-        if not agent:
+        if verify:
+            actions = ("create-from-aa", "edit", "send", "approve")
+        elif not agent:
             actions += ("send", "approve", "unapprove")
         for i, action in enumerate(actions):
             user = "manager" if action in ("approve", "unapprove") else "worker"
