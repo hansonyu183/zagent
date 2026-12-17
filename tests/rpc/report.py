@@ -4,6 +4,7 @@ from contextlib import ExitStack
 
 from tests.freehand.linked import sql
 from tests.rpc.collaboration import calls_log, install, prepare
+from tests.tools.acceptance import docker
 
 FRAMEWORK = {"worker": "freehand", "lead": "pi", "manager": "codex", "peer": "pi"}
 
@@ -21,6 +22,8 @@ def verify(stack):
         line = proc.stdout.readline().strip()
         assert line == "bound", line
         targets = install(stack, root, driver, govern, FRAMEWORK)
+        for cid in targets.values():
+            docker("exec", cid, "touch", "/workspace/check-report")
         print("continue", file=proc.stdin, flush=True)
         line = proc.stdout.readline().strip()
         assert line == "chain", line
