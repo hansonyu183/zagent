@@ -13,6 +13,7 @@ type trialIssuer struct {
 	token               string
 	allowed, failRevoke bool
 	exchanges           int
+	revoked             Binding
 	duringExchange      func()
 }
 
@@ -31,8 +32,9 @@ func (g *trialIssuer) Exchange(_ context.Context, _ Binding, grant []byte) (Acce
 	return Access{g.token, g.allowed}, nil
 }
 
-func (g *trialIssuer) Revoke(_ context.Context, _ Binding, grant []byte) error {
-	if g.failRevoke || string(grant) != "synthetic-grant" {
+func (g *trialIssuer) Revoke(_ context.Context, b Binding) error {
+	g.revoked = b
+	if g.failRevoke {
 		return ErrUnavailable
 	}
 	return nil
@@ -44,7 +46,7 @@ func TestSimulatedIssuer(t *testing.T) {
 	key := make([]byte, 32)
 	_, err := rand.Read(key)
 	must(t, err)
-	token, _ := api(t, "east", "worker")
+	token := loginAs(t, "east", "worker").token
 	issuer := &trialIssuer{token: token, allowed: true}
 	start := func() *Service {
 		s, err := New(ctx, db, server, key, issuer)
@@ -102,9 +104,31 @@ func TestSimulatedIssuer(t *testing.T) {
 	s = start()
 	read(false)
 	issuer.failRevoke = false
+	issuer.revoked = Binding{}
 	must(t, s.Stop(ctx, b, Revoked))
 	must(t, db.QueryRow(ctx, "SELECT sealed FROM oit_bindings WHERE agent='alice'").Scan(&sealed))
-	if sealed != nil {
-		t.Fatal("revoked grant retained")
+	if sealed != nil || issuer.revoked != b {
+		t.Fatal("revocation retry incomplete")
+	}
+}
+
+func TestSimulatedIssueRollback(t *testing.T) {
+	ctx := context.Background()
+	db := database(t, "")
+	issuer := &trialIssuer{}
+	s, err := New(ctx, db, server, make([]byte, 32), issuer)
+	must(t, err)
+	b := Binding{"alice", Identity{"east", "worker"}}
+	token := loginAs(t, "east", "worker").token
+	must(t, s.Reserve(ctx, b, User, true))
+	must(t, s.Connect(ctx, b, token))
+	_, err = db.Exec(ctx, "ALTER TABLE oit_bindings ADD CHECK(sealed IS NULL)")
+	must(t, err)
+	if s.Authorize(ctx, b, token) == nil {
+		t.Fatal("expected failed local write")
+	}
+	must(t, s.Stop(ctx, b, Revoked))
+	if issuer.revoked != b {
+		t.Fatal("orphaned upstream grant")
 	}
 }

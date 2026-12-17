@@ -12,7 +12,7 @@ import (
 type Grants interface {
 	Issue(context.Context, Binding, string) ([]byte, error)
 	Exchange(context.Context, Binding, []byte) (Access, error)
-	Revoke(context.Context, Binding, []byte) error
+	Revoke(context.Context, Binding) error
 }
 
 type Access struct {
@@ -45,6 +45,13 @@ func (s *Service) Authorize(ctx context.Context, b Binding, token string) error 
 	if err := s.verify(ctx, b.Identity, token); err != nil {
 		return err
 	}
+	// Commit intent before issuance. Stop must revoke by binding even when the
+	// issuer reply or the subsequent transaction commit is lost.
+	_, err := s.db.Exec(ctx, `UPDATE oit_bindings SET grant_requested=true
+ WHERE agent=$1 AND ledger=$2 AND operator=$3 AND state='active' AND NOT grant_requested`, b.Agent, b.Ledger, b.Operator)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -52,7 +59,7 @@ func (s *Service) Authorize(ctx context.Context, b Binding, token string) error 
 	defer tx.Rollback(ctx)
 	var exists bool
 	err = tx.QueryRow(ctx, `SELECT sealed IS NOT NULL FROM oit_bindings
- WHERE agent=$1 AND ledger=$2 AND operator=$3 AND state='active' FOR UPDATE`, b.Agent, b.Ledger, b.Operator).Scan(&exists)
+ WHERE agent=$1 AND ledger=$2 AND operator=$3 AND state='active' AND grant_requested FOR UPDATE`, b.Agent, b.Ledger, b.Operator).Scan(&exists)
 	if err != nil {
 		return err
 	}

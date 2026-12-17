@@ -22,12 +22,16 @@ type Receipt struct {
 	Number, NativeAmount string
 }
 
-var client = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+// The tool service contacts only its configured origin. Never proxy or follow
+// a redirect with the operator's proof.
+var direct = &http.Transport{}
 
 func (s *Service) get(ctx context.Context, ledger, token, path string, out any) error {
 	if token == "" {
 		return ErrDenied
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint+"/api/v1/"+path, nil)
 	if err != nil {
 		return ErrUnavailable
@@ -35,7 +39,7 @@ func (s *Service) get(ctx context.Context, ledger, token, path string, out any) 
 	req.Header.Set("X-OIT-Client", "service")
 	req.Header.Set("X-OIT-Ledger", ledger)
 	req.Header.Set("Authorization", "Bearer "+token)
-	res, err := client.Do(req)
+	res, err := direct.RoundTrip(req)
 	if err != nil {
 		return ErrUnavailable
 	}
@@ -84,13 +88,14 @@ func (s *Service) active(ctx context.Context, agent string, ledgers []string) er
 
 func (s *Service) access(ctx context.Context, r Request, ledger string, readAB bool) (Identity, string, error) {
 	id := Identity{Ledger: ledger}
+	token, online := r.Sessions[ledger]
 	var sealed []byte
-	err := s.db.QueryRow(ctx, `SELECT operator,sealed FROM oit_bindings
- WHERE agent=$1 AND ledger=$2 AND state='active'`, r.Agent, ledger).Scan(&id.Operator, &sealed)
+	err := s.db.QueryRow(ctx, `SELECT operator,CASE WHEN $3 THEN sealed END FROM oit_bindings
+ WHERE agent=$1 AND ledger=$2 AND state='active'`, r.Agent, ledger, !online && s.grants != nil).Scan(&id.Operator, &sealed)
 	if err != nil {
 		return Identity{}, "", err
 	}
-	token, online := r.Sessions[id.Ledger]
+
 	if !online {
 		b := Binding{r.Agent, id}
 		grant, err := s.open(b, sealed)
