@@ -44,7 +44,7 @@ func (l Library) AgentHandler() http.Handler {
 
 const maxInput = 8192
 
-type client struct{ sandbox, tokenHash string }
+type client struct{ sandbox, tokenHash, container string }
 
 // A sandbox stream is bound by host-side Docker ownership. HTTP clients
 // authenticate with a unique bearer. Read credentials after any lock wait.
@@ -125,7 +125,8 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		}
 		return l.catalog(ctx)
 	}
-	if (action != "call" && action != "request") || !identifier.MatchString(tool) {
+	probe := action == "inspect" && c.container != "" && tool == DXExcel
+	if (!probe && action != "call" && action != "request") || !identifier.MatchString(tool) {
 		return nil, invalid
 	}
 	tx, err := l.DB.Begin(ctx)
@@ -142,7 +143,7 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 	if err != nil {
 		return nil, err
 	}
-	if action == "call" {
+	if action == "call" || probe {
 		policies, e := governance.Policies(ctx, tx, []string{id})
 		if e != nil {
 			return nil, unavailable
@@ -156,6 +157,10 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		result = map[string]string{"requested": tool}
 	case !i.Enabled || !i.Granted || !p.allows(tool):
 		err = denied
+	case tool == DXExcel && !l.canWriteDX(ctx, tx, id, c.container, i):
+		err = denied
+	case probe:
+		return nil, nil
 	default:
 		// Sign outside the runtime with the authenticated principal’s key. The container
 		// receives one framed payload and never sees the token or signing key.
