@@ -119,7 +119,7 @@ func TestTaskTransfer(t *testing.T) {
 		q.Tasks = tasks[:1]
 		n = 1
 	case "withdraw":
-		q.Tasks = slices.Clone(tasks)
+		q.Tasks = tasks
 		n = 2
 	case "all":
 		q.All = true
