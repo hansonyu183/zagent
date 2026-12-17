@@ -47,7 +47,7 @@ tests/oit/identity.sh restart
 ZA53_REVOKE=west tests/oit/identity.sh restart
 ```
 
-[TestQueuedRestart](../internal/oit/restart_test.go) 通过 [Queue.PlanTask](scheduler.md) 为本人固定两个账套各自的操作员、AB 单号和只读资源。RegisterTime 在生成原批次的事务中调用 RegisterTask。先独立读取登记的任务 UUID、批次 ID 和发生时间键，再在每轮领取时比对 TimeClaim 与固定目标。查询参数取自核对后的目标，任务正文不指定单号。测试，使用 #39 的真实登录、签发与密钥托管，保持同一 #43 工具进程。两账套先核实目录可用。撤权组在首次领取前，仅通过上游撤销 west，保留本地 active。两组均只停止 oit-go。首次调用断连后由调度器按 network 重新排队。故障控制端通过 SQL 观察两批均回队才启动 oit-go，不重新发计划或通知执行器。
+[TestQueuedRestart](../internal/oit/restart_test.go) 通过 [Queue.PlanTask](scheduler.md) 为本人固定两个账套各自的操作员、AB 单号和只读资源。RegisterTime 在生成原批次的事务中调用 RegisterTask。先独立读取登记的任务 UUID、批次 ID 和发生时间键，再在每轮领取时比对 TimeClaim 与固定目标。查询参数取自核对后的目标，任务正文不指定单号。测试使用 #39 的真实登录、签发与密钥托管，保持同一 #43 工具进程。两账套先核实目录可用。撤权组在首次领取前，仅通过上游撤销 west，保留本地 active。两组均只停止 oit-go。首次调用断连后由调度器按 network 重新排队。故障控制端通过 SQL 观察两批均回队才启动 oit-go，不重新发计划或通知执行器。
 
 从重启后首次观测 healthz 200 到第二个原批次状态提交，必须在 60 秒内。验收端持续轮询，按原批次和当前领取次数上报。回环观察器逐账套核对换证、本人身份和唯一一次按号读取。旧短令牌在一分钟寿命内须失效。获权结果与独立登录 API 和 SQL 对照。若上游拒绝换证，工具只返回不可用，原批次暂停待核，不能尝试读取。复查上游撤销状态、本地绑定、批次与重复唤醒。
 
