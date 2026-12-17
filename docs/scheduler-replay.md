@@ -135,3 +135,20 @@ python3 -B tests/scheduler/rated.py > rated.json
 
 - 沿用上文虚拟机重启、沙箱强停、回环链路和平台等待结果。#52 仍待真实转交和审批。真实协作待批跨平台重启、批准后仅执行一次和审批记录需联验。主动故障时段不计入连续稳定性。
 - #29 其余六项 P95 尚无本轮真实端点证据。已接收反馈、普通对话首响、复杂任务首次进度需要实际渠道及框架。简单 OIT 查询完成需真实 oit-go 隔离账套、独立 API 和数据库核对。Agent 间任务送达、审批送达需真实派发和审批链路。合成调度耗时不代填这六项。#55 保持开放。
+
+## 平台重启中的 AB 操作确认（#55 独立联验）
+
+2026-12-17，A 候选 84a261d，基于 main 1933c98（已含 #69）。从仓库根目录运行下列脚本，需可读取 [#67 的 a930410](https://github.com/hansonyu183/zagent/commit/a930410f9c5bbf574eda5ea94466537cbf270d4a)、本地 oit-go 仓库和已缓存依赖。沿用本文的空白专用引擎与 Alpine 镜像，ZAGENT_SOCKET 指向本轮私有 Docker 套接字。脚本创建本机随机回环端口的临时 PostgreSQL，结束后删除数据库和集成目录，另行销毁专用引擎。
+
+```sh
+GOPROXY=off OIT_SRC=../oit-go ZAGENT_IMAGE=za47:alpine tests/scheduler/confirmation.sh
+```
+
+[脚本](../tests/scheduler/confirmation.sh)在临时目录展开合并树，复用 [D 的员工签发夹具](https://github.com/hansonyu183/zagent/blob/a930410/tests/management/employee_recovery.sh)和 TestABEmployeeDelivery，使用已合入的工具代码。管理服务和调度进程共用本轮平台库，重启时保留数据库、oit-go 和沙箱。仅测试代码通过管道交换重启信号和调度报告。macOS arm64、Go 1.26.6、PostgreSQL 18.4、专用 Docker 29.5.2、Alpine 3.22.2，oit-go 29df54019e8692fb668f0454d8875a0deccf6f7d，独立服务构建回读 vcs.modified=false。签发进程在同版临时源码使用员工测试入口，登录合成账号并校验 CSRF、密码和签名。
+
+- 先登记 west/worker 的 AB-1 按号只读请求。由执行键关联原确认 ID，SQL 检查 waiting 且决定、消费时间均空。重启前尝试领取仅返回 unavailable。
+- 从发送重启信号前取单调时间。内层计时从终止两个进程前开始，管理重新登录并核实启动时间变化用时 1158.938 ms，调度探针和账本核对完成用时 2303.882 ms。原调度批次 1 仍为第一轮 waiting、进度 awaiting，仅探针 2 写入账本。该批次与 AB 确认是两个独立对象。
+- 重启后，受信宿主按原执行键对账，收到 confirm，再次尝试领取仍为 unavailable。SQL 回读原确认 ID 与待确认状态不变。至此外层用时 **4.522196 秒**（含内层和未确认领取反例），满足本项两分钟目标。计时不含后续员工决定。
+- 员工签发同意后，相反决定冲突，原记录为 approved。宿主只收到一条匹配独立账套基线的 AB-1 结果，金额 22.50。原记录变为 consumed，重放领取仍为 unavailable。TestABEmployeeDelivery 通过。
+
+本项验证确认前无消费、无结果披露。受信侧仍需只读查询以核对权限和业务基线。未做单据写入、Freehand 结果回送或真实员工界面交互。#51 协作审批和 #52 转交仍待独立验证。
