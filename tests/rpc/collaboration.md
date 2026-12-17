@@ -1,5 +1,14 @@
 # #49 四种组合的宿主联验
 
+## 签名批准与撤销
+
+在 b8b83c2 上仅临时组合 [#122 6d85533](https://github.com/hansonyu183/zagent/blob/6d85533ae1b038b98c00e03bd3a2ff82aaffdf3c/docs/collaboration.md) 和 [oit-go #263 225a0a4](https://github.com/hansonyu183/oit-go/blob/225a0a465a8a6fc81c84e1dda63d3ac1e238560a/tests/collabintent/README.md)。下表四组各取正常回送与执行后撤销两条。用户 Agent 由本人批准，独立 Agent 由负责人批准。
+
+- [宿主测试](testdata/collaboration.go)从平台在线会话核对本人，调用 Review，核对原请求完整展示后结束事务。临时归档复用 D 的管道客户端和签发夹具，分别固定 worker（alice）、manager（bob）登录。每次在发送展示前固定该进程的协作公钥。上游测试签发器复核登录、CSRF 与当次口令，宿主在新事务调用 ApplySignedIntent。
+- 答复产生后撤销的组由原批准人重新调用 ReviewRevocation，另签撤销证明。Approved 同时阻止回送和后续执行。已完成的工作保留。仅检验合成回声的内容和接收方，未涉及业务、记忆或在途强停。
+- 2026-12-17 运行 `--signed`，独立 SQL 及逐容器记录核对通过。8 条待批时零调用。8 次签名批准后各执行一次，4 条仅向原请求方回送匹配的 pong 并完成，4 条签名撤销后零回送，批次均为 denied。前后审批、任务和批次 ID 一致。
+- 使用真实框架、隔离 PostgreSQL、合成员工及断网沙箱内的 TLS 回环模拟推理。未验真实员工界面、渠道、生产信任配置或付费模型。
+
 ## 历史四组合基准 5939fc9
 
 2026-12-17 在 #121 主线 f338ee9 的临时检出组合 [#120 f4bc87c](https://github.com/hansonyu183/zagent/commit/f4bc87ce13e6cac70cbc458ccaed1ba92aa07d3e) 和 [#122 固定候选 7c2cafc](https://github.com/hansonyu183/zagent/commit/7c2cafc5118fc98b41baf72e9e564dc3877b44ce)，按 docs/recovery.md 末节和 docs/collaboration.md 调用内部接口。该基准只带验收代码。单独检出时缺少审批包，不启用 collaboration 构建标签。
@@ -15,7 +24,7 @@
 
 [宿主测试](testdata/collaboration.go)在空库依次加载 scheduler.Schema、collaboration.Schema、scheduler.TaskSchema。每个被请求方用 Queue.Handle 的 plan 和 signal 创建同一计划下四个正文相同的事件批次。RegisterTask 和 Ask 同事务提交。首次 claim 后比对批次绑定的 UUID 与登记结果。后续按原批次 ID 和轮次报告，按原审批 ID、任务 UUID 和被请求方复核 Approved。原事件只标记合成回声。
 
-- 第 1 轮领取后 wait。[独立进程](collaboration.py)用 psql 核对 16 条 pending 对应 waiting，无活动租约，沙箱调用为零。合成员工经真实 oit-go 登录核对身份，测试直接驱动 Decide。复核批准后由宿主 resume，重复恢复返回 409。
+- 第 1 轮领取后 wait。[独立进程](collaboration.py)用 psql 核对 16 条 pending 对应 waiting，无活动租约，沙箱调用为零。该历史基准经 oit-go 登录后直接驱动 Decide，现行夹具走上文签名路径。复核批准后由宿主 resume，重复恢复返回 409。
 - 第 2 轮重新领取。执行前复核范围并用 submit 登记原审批 ID，随后调用 freehandhost.Command。正常组在有效轮次重复提交返回 409。回送前重新核权并通过 progress 核验租约，只向原请求方发送匹配的回声，取得 received 后报告 done。PauseTask 和 Revoke 在已有结果后提交，均阻止回送及后续执行，报告 denied。
 - 过期组保持批准有效，取得答复后将该 Agent 租约配置为一秒，用 progress 续租并等待自然到期。原轮回送被拒。再次领取进入第 3 轮 checking，保留原提交引用。旧轮提交和回送均返回 409。新轮只报告 unresolved，进入 held。
 - 独立回读审批、任务、批次对应关系及轮次、决定人、暂停、提交引用、回执和租约释放。4 条 done、8 条 denied、4 条 held。逐容器核对共 16 次执行，仅 4 次正常回送。框架真实，推理为断网沙箱内 TLS 回环模拟。
@@ -43,9 +52,9 @@
 
 **通知边界。** 已验证受信测试宿主同步消费同进程回调。命中只表明已请求取消，原生结果仍以 Run 的返回为准。跨进程投递、通知丢失或重启恢复、真实人员来源、员工意图和渠道未验。Freehand 迟到对照故意调用无回调的 Withdraw。
 
-## 撤回复验
+## 隔离复验
 
-macOS arm64、Docker 29.5.2、Go 1.26.6（-race）、PostgreSQL 18.4。OIT_SRC 指向只读 oit-go 7c31386。旧版文本标识验收保留在 f2a5266 与 f47fd6e，不迁移旧库。主线合入 #72（549e5fa）后，跨 Agent 登记改用 org.CheckDispatchIn(tx) 在同一事务核权。下方脚本要求本地已有 #122 的 5f80bd3 及 oit-go 的 7c31386。脚本仅在 HEAD 与该 D 候选的临时归档内放入 #120 任务夹具和宿主测试，以 collaboration 标签编译。设置 ZAGENT_SOCKET 和对应 DOCKER_HOST，专用空引擎按 [#121](../../docs/rpc.md#受信宿主安装与唤醒)准备表内四个 Agent 各自全新 256 MiB 配额卷。卷根属主 10001:10001。按该节构建 Codex 0.177.1、Pi 1.10.0 的 za49:install-codex 和 za49:install-pi，按 [Freehand 安装](../../docs/freehand-install.md)构建 0.1.5 的 za40:install。仅验收镜像含临时回环证书。
+macOS arm64、Docker 29.5.2、Go 1.26.6（-race）、PostgreSQL 18.4。OIT_SRC 指向只读 oit-go 仓库。旧版文本标识验收保留在 f2a5266 与 f47fd6e，不迁移旧库。主线合入 #72（549e5fa）后，跨 Agent 登记改用 org.CheckDispatchIn(tx) 在同一事务核权。下方脚本要求本地已有上文两个签名候选提交。脚本仅在 HEAD 与该 D 候选的临时归档内放入 #120 任务夹具和宿主测试，以 collaboration 标签编译。设置 ZAGENT_SOCKET 和对应 DOCKER_HOST，专用空引擎按 [#121](../../docs/rpc.md#受信宿主安装与唤醒)准备表内四个 Agent 各自全新 256 MiB 配额卷。卷根属主 10001:10001。按该节构建 Codex 0.177.1、Pi 1.10.0 的 za49:install-codex 和 za49:install-pi，按 [Freehand 安装](../../docs/freehand-install.md)构建 0.1.5 的 za40:install。仅验收镜像含临时回环证书。
 
 ```sh
 for f in codex pi freehand; do
@@ -53,7 +62,7 @@ for f in codex pi freehand; do
   if [ "$f" = freehand ]; then base=za40:install; fi
   docker build -f tests/runtime/host.Dockerfile --build-arg BASE="$base" -t "za49:host-$f" .
 done
-tests/rpc/collaboration.sh --dispatch
+tests/rpc/collaboration.sh --signed
 ```
 
-原本地撤回用 `--withdraw`，独立更换全新配额卷。结束后回收专用镜像、配额卷及底层测试盘。不得复用已有工作区。
+历史撤回组合固定在 b8b83c2（D 5f80bd3 与 oit-go 7c31386）。跨 Agent 撤回用 `--dispatch`，本地撤回用 `--withdraw`，独立更换全新配额卷。结束后回收专用镜像、配额卷及底层测试盘。不得复用已有工作区。
