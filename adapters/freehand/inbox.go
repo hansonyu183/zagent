@@ -17,7 +17,6 @@ import (
 
 // Install once in private Agent storage, never on the message path.
 const Schema = `
-CREATE SEQUENCE freehand_turn;
 CREATE TABLE freehand_messages (
  ledger text NOT NULL, operator_id text NOT NULL, message_id text NOT NULL,
  agent text NOT NULL, conversation text NOT NULL, fingerprint bytea NOT NULL,
@@ -125,6 +124,7 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	key := []any{s.Ledger, s.Operator, m.MessageID, s.Agent, m.ConversationID}
 	var fresh, terminal, done bool
 	var sid string
+	var turn int64
 	// The pending index fences the conversation while we check the original
 	// sources. A denial rolls back a new claim. Commit before starting Freehand.
 	err = pgx.BeginFunc(ctx, b.DB, func(tx pgx.Tx) error {
@@ -137,10 +137,11 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 		fresh = tag.RowsAffected() == 1
 		var refs []string
 		if fresh {
-			// The only pending row is ours. All completed rows share the same session.
-			err = tx.QueryRow(ctx, `SELECT COALESCE(max(native_session),''),array_remove(array_agg(DISTINCT ab_number),NULL)
+			// The pending index excludes another turn. Retained claims give the
+			// next position, and all completed rows share one native session.
+			err = tx.QueryRow(ctx, `SELECT COALESCE(max(turn),0)+1,COALESCE(max(native_session),''),array_remove(array_agg(DISTINCT ab_number),NULL)
  FROM freehand_messages WHERE ledger=$1 AND operator_id=$2 AND agent=$3 AND conversation=$4`,
-				s.Ledger, s.Operator, s.Agent, m.ConversationID).Scan(&sid, &refs)
+				s.Ledger, s.Operator, s.Agent, m.ConversationID).Scan(&turn, &sid, &refs)
 		} else {
 			var matches bool
 			err = tx.QueryRow(ctx, `SELECT agent=$4 AND conversation=$5 AND fingerprint=$6,
@@ -176,9 +177,9 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	// Finish only the receipt write even if cancellation raced completion.
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	tag, err := b.DB.Exec(save, `UPDATE freehand_messages SET turn=nextval('freehand_turn'),native_session=$6,reply=$7
+	tag, err := b.DB.Exec(save, `UPDATE freehand_messages SET turn=$8,native_session=$6,reply=$7
  WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND native_session IS NULL`,
-		append(key, result.Session, result.Reply)...)
+		append(key, result.Session, result.Reply, turn)...)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrUnknown
 	}

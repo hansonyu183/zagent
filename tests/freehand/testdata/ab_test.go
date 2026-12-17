@@ -80,6 +80,14 @@ func TestAB(t *testing.T) {
 		if r.DeliverPrepared(ctx, changed, first.Deliver) == nil || checks != 0 {
 			t.Fatal("swapped document reached source")
 		}
+		// A host still probing the old columns cannot establish schema readiness.
+		_, err = private.Exec(ctx, "ALTER TABLE freehand_messages DROP COLUMN turn")
+		check(err)
+		if !errors.Is(r.DeliverPrepared(ctx, first.Message, first.Deliver), freehand.ErrUnknown) || calls != 0 {
+			t.Fatal("started with incomplete storage")
+		}
+		_, err = private.Exec(ctx, "ALTER TABLE freehand_messages ADD COLUMN turn bigint")
+		check(err)
 		missing := r
 		missing.CheckABReference = nil
 		if missing.DeliverPrepared(ctx, first.Message, first.Deliver) == nil {
