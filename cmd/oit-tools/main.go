@@ -22,9 +22,10 @@ import (
 
 type host struct {
 	release
-	agent   string
-	db      *pgxpool.Pool
-	service *oit.Service
+	agent    string
+	db       *pgxpool.Pool
+	service  *oit.Service
+	requests *executions
 }
 
 type reply struct {
@@ -51,7 +52,7 @@ func (h *host) policy(ctx context.Context) string {
 
 func (h *host) operation() string { return "operation:oit:" + h.Tool }
 
-func (h *host) dispatch(ctx context.Context, line []byte, original *abRequest) reply {
+func (h *host) dispatch(ctx context.Context, line []byte, started *string) reply {
 	var q struct{ Action, Ledger, Module, Tool, Number string }
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
@@ -69,10 +70,18 @@ func (h *host) dispatch(ctx context.Context, line []byte, original *abRequest) r
 		return reply{State: "invalid"}
 	}
 	state := h.policy(ctx)
-	if original != nil {
-		// A pending operation can only register or reconcile. Never fall
-		// through to a fresh read, even if the policy has since changed.
-		if catalog || state != "confirm" || h.register(ctx, *original, q.Ledger, q.Number) != nil {
+	if started != nil && (catalog || state != "confirm") {
+		return reply{State: "unavailable"}
+	}
+	if state == "confirm" && !catalog && (started != nil || managementWait != nil) {
+		r, err := h.begin(ctx, q.Ledger, q.Number)
+		if err != nil {
+			return reply{State: "unavailable"}
+		}
+		if started != nil {
+			*started = r.key
+		}
+		if h.register(ctx, r) != nil {
 			return reply{State: "unavailable"}
 		}
 	}
@@ -123,6 +132,8 @@ func (h *host) freehand(ctx context.Context) error {
 }
 
 func main() {
+	begin := flag.Bool("begin", false, "start one confirmation on private host stdin and return its execution key")
+	resume := flag.Bool("resume", false, "reconcile one trusted AB execution: agent request-key")
 	freehand := flag.Bool("freehand", false, "serve the Freehand client in this Agent's sandbox")
 	inspect := flag.Bool("contracts", false, "verify the trusted release without credentials")
 	flag.Parse()
@@ -137,7 +148,7 @@ func main() {
 		}
 		return
 	}
-	if flag.NArg() != 1 || flag.Arg(0) == "" {
+	if flag.Arg(0) == "" || (*freehand && (*begin || *resume)) || (*resume && (*begin || flag.NArg() != 2 || flag.Arg(1) == "")) || (!*resume && flag.NArg() != 1) {
 		log.Fatal("host principal required")
 	}
 	db, err := pgxpool.New(ctx, "")
@@ -153,7 +164,17 @@ func main() {
 	if err != nil {
 		log.Fatal("authorization unavailable")
 	}
-	h := host{agent: flag.Arg(0), db: db, service: service}
+	requests, err := newExecutions(ctx, db, key)
+	if err != nil {
+		log.Fatal("execution storage unavailable")
+	}
+	h := host{agent: flag.Arg(0), db: db, service: service, requests: requests}
+	if *resume {
+		if json.NewEncoder(os.Stdout).Encode(h.resume(ctx, flag.Arg(1))) != nil {
+			log.Fatal("output failed")
+		}
+		return
+	}
 	if *freehand {
 		if h.freehand(ctx) != nil {
 			log.Fatal("Freehand client failed")
@@ -163,6 +184,17 @@ func main() {
 	lines := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	for lines.Scan() {
+		if *begin {
+			var receipt struct {
+				State string `json:"state"`
+				Key   string `json:"key,omitempty"`
+			}
+			receipt.State = h.dispatch(ctx, lines.Bytes(), &receipt.Key).State
+			if out.Encode(receipt) != nil {
+				log.Fatal("output failed")
+			}
+			return
+		}
 		if out.Encode(h.dispatch(ctx, lines.Bytes(), nil)) != nil {
 			return
 		}

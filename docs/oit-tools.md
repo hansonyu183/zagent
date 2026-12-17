@@ -40,7 +40,7 @@ contracts 套件使用独立回环端口 39435，核对 oit-go 构建提交和�
 {"action":"call","module":"sup","ledger":"east","tool":"sup.v_ab.by-number","number":"AB-1"}
 ```
 
-目录与执行逐次核平台策略、换取 identity-ab-v1、核 canReadAB 和本人会话。查询另由 oit-go 核当前单据范围。未开放任意路径、SQL、脚本和写入。现有 stdio 和 Freehand 通道没有受信原执行键，confirm 仅暂停，不登记或重放。
+目录与执行逐次核平台策略、换取 identity-ab-v1、核 canReadAB 和本人会话。查询另由 oit-go 核当前单据范围。未开放任意路径、SQL、脚本和写入。stdio 和 Freehand 不接受或返回执行键，confirm 的宿主登记条件见下文。
 
 按 #39 同一环境及前置条件运行 identity.sh。合成平台身份和规则由验收端写入。真实 zagent 进程 /status 未认证返回 401，独立工具进程查 east，停管理进程并核实端口关闭。保持同一管道，重启 oit-go，收回 A 后目录与调用均拒绝，恢复后可发现。west 短令牌实际过期后仍可查询，独立登录 API、SQL 与结果核对金额及来源。平台 confirm、deny 均无数据，恢复 allow 可读，解绑后不可读。浏览器空体请求分别核旧模型 409、跨账套 401、缺失及错误 CSRF 403，正确上下文因未装配写服务返回 503，未验证写成功。
 
@@ -79,13 +79,14 @@ TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工
 
 ## AB 原请求等待（#43 与 #46 分支联验）
 
-[受信宿主](../cmd/oit-tools/wait.go)在单次 dispatch 中从工具报文外传入 abRequest。仅用于本人按号读 AB。宿主必须能按独立、不含业务数据的执行键恢复原 Agent、账套、操作员、单号和稳定的私有摘要密钥。重试沿用原键，同参数的新执行另取键。客户端不能指定这些受信信息。缺少可信执行键和密钥托管时不接入，不能用参数摘要替代执行键。
+[受信宿主](../cmd/oit-tools/executions.go)仅处理本人按号读 AB。宿主私有命令 `oit-tools -begin <agent>` 从标准输入读取一行 call，策略为 confirm 时生成独立 UUID，返回状态和已保存的执行键。相同参数再次发起是新操作。宿主须保留原键，重启后使用 `oit-tools -resume <agent> <key>`，不再提交参数。普通工具通道每次 call 都是新操作，不能指定执行键、Agent 或操作员。
 
+- 宿主在 Wait 前将账套、当前绑定操作员和单号加密存入 oit_ab_requests，认证数据包含 Agent 与执行键。复用 ZAGENT_OIT_SEAL_KEY 分域派生 AES-GCM 和证据摘要密钥。
 - 仅当前策略为 confirm 且调用与原请求相符时进入等待。登记失败返回 unavailable，成功只回 confirm。原请求即使遇到策略变化也不会进入普通查询的披露路径。
 - 联验的受信适配器按 [#67 固定契约](https://github.com/hansonyu183/zagent/blob/f3ecc4b5160389215efb0fa8f4a207b643fb4300/docs/oit-entry.md) 将 wait 接至 management.Confirmations.Wait。Current 传回原键调用 abCurrent，按绑定重新换取离线授权并查当前单据范围。绑定和操作由宿主提供，单号的 HMAC-SHA256 同时用作 Target 和 Parameters，金额的独立域摘要用作 Baseline。只核对该只读投影，不代表凭证版本。等待记录留在管理端。
-- #69 独立构建不引用未合入的 D 包类型。真实执行键来源、跨重启的原请求与摘要密钥托管、可信 Ready 和员工明确批准尚缺。未调用决定或消费，等待结果不能授权披露。
+- 含 #67 的集成树使用 `go build -tags oit_wait ./cmd/oit-tools` 和 `tests/oit/identity.sh wait`。独立 #69 未链接 Wait 时，普通通道仅暂停，-begin 可保存原请求，但登记和续办返回 unavailable。缺少可信 Ready 和员工明确批准，不调用决定或消费，不披露数据。
 
-### 2026-12-17 隔离证据
+### 早期回调联验证据（2026-12-17）
 
 B 单独运行 `OIT_RELEASE_REPO=/path/to/clean/oit-go go test -race -count=1 ./cmd/oit-tools` 检查受信参数、回调键和报文边界。另在 487dc3f 独立工作树叠加本轮 B 改动，取 f3ecc4b 的 management/confirmation.go、management/service.go 和 tests/oit/fixture.go。仅临时联验适配器引用 D 类型，复用 identity.sh 隔离夹具定向运行 TestWaitIntegration（Go 1.26.6，竞态检查）。使用干净 oit-go 678d21c5bd1f83690a5b406d5135d59db58b0e52、回环 39493、私有 PostgreSQL 18.4。原键与独立摘要密钥由验收宿主随机生成。
 
