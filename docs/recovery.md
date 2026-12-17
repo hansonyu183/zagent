@@ -84,6 +84,18 @@ ZAGENT_IMAGE=za52:alpine python3 -B tests/recovery/acceptance.py
 
 同机新库、目录与容器演练不覆盖真实新服务器、独立磁盘故障域、NAS、云存储、生产容量和恢复时限。该轮未联验 OIT、跨人移交、真实审批、框架切换及业务系统撤权，合成待批和取消记录仅验证调度隔离。
 
+### #52 本地仓库与 HTTPS S3 兼容仓库
+
+在仓库根目录使用一次性空白 Docker 引擎，将 ZAGENT_SOCKET 指向该引擎的专用 Unix 套接字。准备私有临时目录 TMPDIR、已缓存的 Go 依赖、Python 3、PostgreSQL 服务端与客户端、OpenSSL 3、restic 和 VersityGW。临时目录所在文件系统须支持扩展属性。仅用普通用户运行。
+
+```sh
+GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/recovery/s3.py
+```
+
+脚本创建私有 PostgreSQL 集群（仅 Unix 套接字）、本机回环随机端口的管理服务和 VersityGW 单账户实例。服务使用临时证书、随机 S3 签名凭证和两个独立仓库口令。restic 通过 RESTIC_CACERT 校验证书，端点固定在回环地址。脚本结束时停止进程并删除临时数据。
+
+2026-12-17 使用 macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2、VersityGW 1.12.0 和 restic 0.20.0 实测。管理接口手动备份后，独立 restic 查询核对两个快照 ID，互换解密口令均被拒绝。修改合成文件后以错误 S3 签名密钥再次备份，本地有两份快照，对象端仅一份，接口与审计返回 503，recovery_log 只保留第一次成功回执。移走本地仓库、删除本地口令、源文件与源库后，zagent-recovery 从目标 1 恢复到新目录和新库，64 KiB 文件 SHA-256 匹配，SQL 核对快照来源及停用隔离状态。此轮仅覆盖平台库和 assets 的本机 S3 协议路径，未验证容器工作区、独立故障域、异机、NAS 或真实云存储。
+
 ### #52 隔离 OIT 绑定撤销后恢复
 
 在专用空白 PostgreSQL 集群上设置 PGHOST 为私有套接字目录，指定 PGPORT、私有 TMPDIR，确认回环端口 39552 空闲。本机 OIT_SRC 指向已有 oit-go 源码，默认 ../oit-go。执行 `GOPROXY=off tests/oit/identity.sh recovery`。脚本复用 [#66 合成账套](oit-identity.md)，生成临时调用密钥，源库和恢复库分别使用随机密封密钥。只运行平台库快照与恢复隔离段，直接使用 pg_dump 文件的 SHA-256 标识本次导入，未经过 restic 仓库。
