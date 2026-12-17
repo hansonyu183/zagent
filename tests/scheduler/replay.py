@@ -38,13 +38,15 @@ def provision(api, size, stack=None, *, receipts=False, owner=None):
     def govern(action, **body):
         api("/governance/" + action, body)
 
-    rules = {"tool:scheduler": "allow"}
-    if receipts:
-        rules["tool:oit"] = "allow"
-    elif owner is None:
-        owner = "owner"
-        govern("create", kind="user", id=owner)
-    govern("template", name="schedule", rules=rules)
+    # A supplied collaboration owner already has the fixture's schedule template.
+    if owner is None:
+        rules = {"tool:scheduler": "allow"}
+        if receipts:
+            rules["tool:oit"] = "allow"
+        else:
+            owner = "owner"
+            govern("create", kind="user", id=owner)
+        govern("template", name="schedule", rules=rules)
     boxes = {}
     for i in range(size):
         agent = f"load{i}"
