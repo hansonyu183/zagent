@@ -10,10 +10,16 @@
 		if b.ID != waiting.ID || b.Attempt != waiting.Attempt+1 {
 			t.Fatal("wrong finance claim")
 		}
-		check(commit(func(tx pgx.Tx) error {
+		authorized := func(tx pgx.Tx) error {
 			active, e := collaboration.Approved(ctx, tx, id, shown.TaskID, shown.Responder)
 			if e != nil || active != shown {
 				return governance.Forbidden
+			}
+			return nil
+		}
+		check(commit(func(tx pgx.Tx) error {
+			if err := authorized(tx); err != nil {
+				return err
 			}
 			return scheduler.Allowed(ctx, tx, shown.Responder, op)
 		}))
@@ -38,6 +44,8 @@
 		// Only consume the committed projection. Never pass report rows to the requester.
 		result := sent[len(sent)-1]
 		run(shown.Responder, scheduler.Request{Action: "progress", ID: b.ID, Attempt: b.Attempt})
+		check(oit.CheckPayables(ctx, oit.Binding{Agent: shown.Responder, Identity: users[shown.Responder]}))
+		check(commit(authorized))
 		reply, e := freehand.RunTask(ctx, freehandhost.Command(db)(ctx, result.To), "ds_012 报表余额合计 "+result.Balance)
 		check(e)
 		if reply != "received" {
@@ -49,3 +57,6 @@
 	if queries != 2 {
 		t.Fatal("expected both scoped reads before release checks")
 	}
+	var nonce [16]byte
+	_, err = rand.Read(nonce[:])
+	check(err)
