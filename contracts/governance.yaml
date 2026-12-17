@@ -291,6 +291,74 @@ paths:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/Alert'}}
         default: {$ref: '#/components/responses/Error'}
+  /governance/instruction:
+    post:
+      summary: 查询范围指令及编辑版本
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Scope'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Instruction'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/instructions:
+    post:
+      summary: 按版本保存完整范围指令
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EditInstruction'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Instruction'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/framework:
+    post:
+      summary: 按目标版本保存 Agent 框架及专属配置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FrameworkEdit'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Configuration'}
+        default: {$ref: '#/components/responses/Error'}
+  /governance/configuration:
+    post:
+      summary: 按当前模型和指令解析待发布配置及版本
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Target'}
+      responses:
+        '200':
+          description: Recorded
+          headers:
+            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Configuration'}
+        default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     session: {type: http, scheme: bearer}
@@ -467,3 +535,42 @@ components:
         id: {type: string}
         reason: {type: string}
         updated: {type: string, format: date-time}
+
+    Instruction:
+      type: object
+      additionalProperties: false
+      required: [scope, content, version]
+      properties:
+        scope: {type: string}
+        content: {type: string}
+        version: {type: integer, format: int64, minimum: 0}
+    EditInstruction:
+      type: object
+      additionalProperties: false
+      required: [scope, content, expectedVersion]
+      properties:
+        scope: {type: string}
+        content: {type: string, description: 空串清除该层指令}
+        expectedVersion: {type: integer, format: int64, minimum: 0}
+    FrameworkEdit:
+      type: object
+      additionalProperties: false
+      required: [agent, framework, native, expectedVersion]
+      properties:
+        agent: {type: string}
+        framework: {type: string, enum: [freehand]}
+        native: {type: object, description: 完整无密钥专属配置，字段由 Freehand 适配器校验}
+        expectedVersion: {type: integer, format: int64, minimum: 0, description: 首次填零，后续使用 desiredVersion}
+    Configuration:
+      type: object
+      additionalProperties: false
+      required: [agent, framework, native, model, instructions, desiredVersion, digest]
+      properties:
+        agent: {type: string}
+        framework: {type: string, enum: [freehand]}
+        native: {type: object}
+        model: {type: string}
+        instructions: {type: array, items: {$ref: '#/components/schemas/Instruction'}}
+        appliedVersion: {type: integer, format: int64, minimum: 1, description: 仅当当前容器和目标版本匹配已确认加载记录时出现}
+        desiredVersion: {type: integer, format: int64, minimum: 1}
+        digest: {type: string, pattern: '^[a-f0-9]{64}$'}
