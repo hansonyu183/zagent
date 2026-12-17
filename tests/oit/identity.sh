@@ -6,15 +6,11 @@ tmp=$(mktemp -d)
 db="za39_$$_$RANDOM"
 created=()
 cleanup() {
-  if [[ -n ${pid:-} ]]; then
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" || true
-  fi
   for name in "${created[@]}"; do dropdb "$name"; done
   rm -r "$tmp"
 }
 trap cleanup EXIT
-for name in "$db" "${db}_east" "${db}_west"; do
+for name in "$db" "${db}_east" "${db}_west" "${db}_grants"; do
   createdb "$name"
   created+=("$name")
 done
@@ -28,11 +24,5 @@ cat >"$tmp/config" <<JSON
 {"id":"east","driver":"postgres","schema":"isolated","dsn":"dbname=${db}_east"},
 {"id":"west","driver":"postgres","schema":"isolated","dsn":"dbname=${db}_west"}]}
 JSON
-"$tmp/oit" -config "$tmp/config" &
-pid=$!
-for i in {1..100}; do
-  if curl --noproxy '*' -fs http://127.0.0.1:39319/healthz >/dev/null; then break; fi
-  sleep .1
-done
-kill -0 "$pid"
-ZA39_DATABASE="$db" go test -count=1 -race -v ./internal/oit
+psql -Xq -d "${db}_grants" -v ON_ERROR_STOP=1 -f "${OIT_SRC:-../oit-go}/internal/agentgrant/schema.sql"
+ZA39_DATABASE="$db" ZA39_BIN="$tmp" go test -count=1 -race -v ./internal/oit

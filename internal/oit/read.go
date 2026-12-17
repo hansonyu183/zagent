@@ -30,16 +30,22 @@ func (s *Service) get(ctx context.Context, ledger, token, path string, out any) 
 	if token == "" {
 		return ErrDenied
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint+"/api/v1/"+path, nil)
 	if err != nil {
 		return ErrUnavailable
 	}
+	return send(req, ledger, token, out)
+}
+
+func send(req *http.Request, ledger, token string, out any) error {
+	ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
+	defer cancel()
 	req.Header.Set("X-OIT-Client", "service")
 	req.Header.Set("X-OIT-Ledger", ledger)
-	req.Header.Set("Authorization", "Bearer "+token)
-	res, err := direct.RoundTrip(req)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	res, err := direct.RoundTrip(req.WithContext(ctx))
 	if err != nil {
 		return ErrUnavailable
 	}
