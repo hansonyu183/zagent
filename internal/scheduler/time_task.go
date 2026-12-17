@@ -41,7 +41,7 @@ func handoff(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	err := tx.QueryRow(ctx, `SELECT b.plan,b.occurrence,b.collaboration_id::text,p.resource,b.state,b.operation_ref,p.time_target
  FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
  WHERE b.agent=$1 AND b.id=$2 AND b.attempt=$3 AND b.state IN ('running','checking')
- AND b.expires>clock_timestamp() AND b.collaboration_id IS NOT NULL AND NOT p.cancelled AND p.time_target IS NOT NULL`,
+ AND b.expires>clock_timestamp() AND b.collaboration_id IS NOT NULL AND p.time_target IS NOT NULL`,
 		agent, q.ID, q.Attempt).Scan(&c.Plan, &c.Occurrence, &c.TaskID, &c.Resource, &c.State, &c.Reference, &c.Target)
 	if err != nil {
 		return err
