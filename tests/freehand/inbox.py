@@ -38,7 +38,7 @@ def upgrade(stack):
     ]
 
 
-def fixture(stack):
+def fixture(stack, model="probe"):
     root, env = private_database(stack, "/tmp")
     box = offline_sandbox(stack, "za40:local")
     print(docker("exec", box, "freehand", "--version"))
@@ -50,7 +50,7 @@ def fixture(stack):
                 "enterprise": "company",
                 "department": "sales",
                 "agent": "trial",
-                "model": "probe",
+                "model": model,
                 "gateway": "http://127.0.0.1:8080/v1",
                 "native": {},
             }

@@ -32,8 +32,12 @@ ALTER TABLE freehand_messages
  ADD COLUMN IF NOT EXISTS ab_number text,
  ADD COLUMN IF NOT EXISTS ab_selection jsonb,
  ADD COLUMN IF NOT EXISTS payable_filters boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS memory_version bigint NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS preferences jsonb,
  ADD COLUMN IF NOT EXISTS turn bigint DEFAULT 0;
 ALTER TABLE freehand_messages ALTER COLUMN turn DROP DEFAULT;
+CREATE UNIQUE INDEX IF NOT EXISTS freehand_revisions ON freehand_messages(ledger,operator_id,agent,memory_version)
+ WHERE preferences IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS freehand_pending ON freehand_messages(ledger,operator_id,agent,conversation)
  WHERE reply IS NULL;`
 
@@ -135,6 +139,8 @@ type Progress struct {
 
 type Inbox struct {
 	DB *pgxpool.Pool
+	// PersonalMemory enables explicit preferences only for verified personal Freehand chats.
+	PersonalMemory bool
 	// Current must verify the present caller, purpose, active target and source
 	// permissions (including prior context or the requested result) on every call.
 	Current func(ctx context.Context, purpose, messageID, conversationID string) (Scope, error)
@@ -170,13 +176,13 @@ func (b Inbox) scope(ctx context.Context, purpose, id, conversation string) (Sco
 // Only a verified terminal event stores native_session. Cancellation has
 // no reply. A claim without either receipt remains unknown after a crash.
 func outcome(terminal, done bool) error {
-	if !terminal {
-		return ErrUnknown
+	if done {
+		return nil
 	}
-	if !done {
+	if terminal {
 		return ErrCancelled
 	}
-	return nil
+	return ErrUnknown
 }
 
 // Cancel the delivery context to interrupt a running turn. Reconcile with
@@ -208,9 +214,9 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	}
 	digest := m.Fingerprint()
 	key := []any{s.Ledger, s.Operator, m.MessageID, s.Agent, m.ConversationID}
-	var fresh, terminal, done bool
+	var fresh, terminal, done, local bool
 	var sid string
-	var turn int64
+	var turn, pinned int64
 	// The pending index fences the conversation while we check the original
 	// sources. A denial rolls back a new claim. Commit before starting Freehand.
 	err = pgx.BeginFunc(ctx, b.DB, func(tx pgx.Tx) error {
@@ -225,10 +231,11 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 		var payable bool
 		if fresh {
 			// The pending index excludes another turn. Retained claims give the
-			// next position, and all completed rows share one native session.
-			err = tx.QueryRow(ctx, `SELECT COALESCE(max(turn),0)+1,COALESCE(max(native_session),''),`+sourceColumns+` `+sourceRows+`
+			// next position, and all native turns share one session.
+			err = tx.QueryRow(ctx, `SELECT COALESCE(max(turn),0)+1,COALESCE(max(native_session),''),
+ COALESCE(max(memory_version) FILTER (WHERE native_session IS NOT NULL),0),`+sourceColumns+` `+sourceRows+`
  WHERE ledger=$1 AND operator_id=$2 AND agent=$3 AND conversation=$4`,
-				s.Ledger, s.Operator, s.Agent, m.ConversationID).Scan(&turn, &sid, &refs, &payable)
+				s.Ledger, s.Operator, s.Agent, m.ConversationID).Scan(&turn, &sid, &pinned, &refs, &payable)
 		} else {
 			var matches bool
 			err = tx.QueryRow(ctx, `SELECT agent=$4 AND conversation=$5 AND fingerprint=$6,
@@ -241,13 +248,24 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 		if err != nil {
 			return err
 		}
-		return b.checkSources(ctx, s, refs, payable)
+		if err = b.checkSources(ctx, s, refs, payable); err != nil || !fresh {
+			return err
+		}
+		if b.PersonalMemory {
+			local, err = memory(ctx, tx, s, m, sid != "", pinned, turn-1, &text)
+		} else if pinned != 0 {
+			return ErrMemoryChanged
+		}
+		return err
 	})
 	if err != nil {
-		if err == ErrConflict || err == errSource {
+		if err == ErrMemoryChanged || err == ErrConflict || err == errSource {
 			return err
 		}
 		return ErrUnknown
+	}
+	if local {
+		return nil
 	}
 	if !fresh {
 		return outcome(terminal, done)
@@ -309,7 +327,7 @@ func (b Inbox) Read(ctx context.Context, id, conversation string) (string, error
 	var refs []string
 	var payable bool
 	err = b.DB.QueryRow(ctx, `SELECT reply,history.numbers,history.payable FROM freehand_messages m `+sources+`
- WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND native_session IS NOT NULL`,
+ WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND (native_session IS NOT NULL OR reply IS NOT NULL)`,
 		s.Ledger, s.Operator, id, s.Agent, conversation).Scan(&reply, &refs, &payable)
 	if err != nil {
 		return "", ErrUnknown
