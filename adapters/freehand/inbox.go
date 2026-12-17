@@ -166,6 +166,9 @@ var ErrUnknown = errors.New("reconcile by original message ID")
 func (b Inbox) scope(ctx context.Context, purpose, id, conversation string) (Scope, error) {
 	if b.Current != nil && strings.TrimSpace(id) != "" && strings.TrimSpace(conversation) != "" {
 		s, err := b.Current(ctx, purpose, id, conversation)
+		if err == errSource {
+			return Scope{}, errSource
+		}
 		if err == nil && s.Ledger != "" && s.Operator != "" && s.Agent != "" {
 			return s, nil
 		}

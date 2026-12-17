@@ -1,7 +1,9 @@
 package ab_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -61,7 +63,12 @@ func history(t *testing.T, r firstsend.Receiver, batch []signed) {
 	}
 	s, err := owner(ctx)
 	check(err)
+	sessions, err := r.Inbox.HistorySessions(ctx, s)
+	check(err)
+	data, err := json.Marshal(sessions)
+	check(err)
 	collect := exec.CommandContext(ctx, "python3", "-B", "-m", "tests.freehand.history_inbox", s.Ledger, s.Operator, s.Agent)
+	collect.Stdin = bytes.NewReader(data)
 	collect.Dir = os.Getenv("ZA44_ROOT")
 	collect.Stderr = os.Stderr
 	check(collect.Run())

@@ -130,11 +130,14 @@ func (b Inbox) ForHistory() Inbox {
 		err = db.QueryRow(ctx, `SELECT 1 FROM freehand_messages m
  JOIN freehand_messages first_turn USING(ledger,operator_id,agent,conversation,native_session)
  WHERE (m.ledger,m.operator_id,m.agent,m.message_id,m.conversation)=($1,$2,$3,$4,$5)
- AND m.reply IS NOT NULL AND first_turn.turn=1
+ AND m.native_session<>'' AND m.reply IS NOT NULL AND first_turn.turn=1
  AND (first_turn.memory_version=0 OR first_turn.memory_version=(
    SELECT max(memory_version) FROM freehand_messages
    WHERE ledger=$1 AND operator_id=$2 AND agent=$3 AND preferences IS NOT NULL
  ))`, s.Ledger, s.Operator, s.Agent, id, conversation).Scan(nil)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Scope{}, errSource
+		}
 		return s, err
 	}
 	return b

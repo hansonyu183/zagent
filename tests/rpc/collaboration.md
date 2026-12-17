@@ -69,7 +69,7 @@ tests/rpc/collaboration.sh --signed
 
 ## #56 同一 Agent 的上下文交接（独立准备）
 
-[正式宿主调用与边界](../../docs/rpc.md#同一-agent-的-ab-上下文交接)。从 46f2034 接续，仅验收时临时组合 #89 d28af43 历史采集及 #140 ef69661 的 Pi 安装准备段。OIT_SRC 指向备有 afb98ec 的只读 oit-go 仓库。准备专用空引擎、ZAGENT_SOCKET、DOCKER_HOST、全新 buyer 配额卷和空闲回环端口 39495。按上节构建同版本镜像，使用下列标签，结束销毁专用镜像及测试卷。
+[正式宿主调用与边界](../../docs/rpc.md#同一-agent-的-ab-上下文交接)。历史采集沿用已组合的 #89，验收时另取 #140 6f7ca7b 的 Pi 安装准备段。OIT_SRC 指向备有 afb98ec 的只读 oit-go 仓库。准备专用空引擎、ZAGENT_SOCKET、DOCKER_HOST、全新 buyer 配额卷和空闲回环端口 39495。按上节构建同版本镜像，使用下列标签，结束销毁专用镜像及测试卷。
 
 ```sh
 docker build -t za40:local adapters/freehand

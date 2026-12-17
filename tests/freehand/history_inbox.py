@@ -1,5 +1,6 @@
 """Private #44 acceptance. Only newly collected, approved turns get Inbox provenance."""
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -35,20 +36,11 @@ def main(ledger, operator, agent):
         );
     """
     )
-    sessions = sql(
-        """
-        SELECT DISTINCT native_session FROM freehand_messages
-        WHERE ledger=:'ledger' AND operator_id=:'operator' AND agent=:'agent' AND turn>0 AND reply IS NOT NULL
-    """,
-        ledger=ledger,
-        operator=operator,
-        agent=agent,
-    )
     approved = [
         f'请归纳此单\ncontext.document: {{"ledger":"west","type":"AB","number":"AB-{n}"}}' for n in (1, 2)
     ]
     approved.extend(["violet-original", "green-original", "history-next", "violet-followup"])
-    for sid in sessions.splitlines():
+    for sid in json.load(sys.stdin):
         if collect(sql, box, agent, sid, approved, LINK, ledger=ledger, operator=operator) is None:
             raise AssertionError("unapproved native history")
 

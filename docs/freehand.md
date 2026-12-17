@@ -207,4 +207,4 @@ c.Probe = func(ctx context.Context, a identity.Actor) (AgentEntry, error) {
 
 每次 Dispatch 用当前员工探测，只有核实休眠才返回空入口。交付使用原签名消息，成功后由 Dispatch 另签 read 回读。重试保持原键。ErrMemoryChanged 需要新会话，渠道已标记 attempted 的旧请求只能按原 ID 对账。此处没有安装上游启动接线、跨进程传输或管理正文接口。按[用户安装验收](freehand-install.md)准备独立引擎、空 za-data-alice 卷、回环 host 镜像及 OIT_SRC，运行 `python3 -B -m tests.freehand.employee`。只在临时归档内运行 oit-go ae86e70 的真实 Dispatch，使用合成员工、策略和模拟推理。
 
-**历史消费**。#89 的 read_delta 对首轮完整原生文本核准，带偏好的输入与签名正文不同。不得去前缀猜原文、扩大许可或把本地命令回执当作原生轮次。枚举会话须限定 native_session 非空。#89 取副本及再次归纳、#143 交接均应将已有可信 Inbox 的 `inbox.ForHistory()` 副本传入消费入口，保留原 Current 和来源核权。逐条回查会话首轮版本，拒绝无首轮、过时版本及控制回执，含失效来源的摘要不可继续投喂。原 Inbox 仍用于本人的签名回读。上述两个草稿仍需在组合时采用该入口，原先直接传 Inbox 不提供版本保护。
+**历史消费**。#89 的 read_delta 对首轮完整原生文本核准，带偏好的输入与签名正文不同。不得去前缀猜原文、扩大许可或把本地命令回执当作原生轮次。受信宿主在静止快照上调用 `Inbox.HistorySessions`，按本人范围选取有完成回执的非空原生会话，复核末轮及其继承的来源。采集、CopyAB 和 SummarizeAB 内部使用 `ForHistory()`，调用方传入原 Inbox。HandoffAB 通过 CopyAB 逐项筛选近期问答及摘要的所有来源，再用 SummarizeAB 复核保留项。控制回执、无首轮或偏好版本过期的内容不进入新执行，原签名 Read 仍按现权回读。

@@ -14,7 +14,6 @@ def overlay(root):
     original = Path("tests/freehand/testdata/history_ab_test.go").resolve()
     code = original.read_text().split("_, err = r.Inbox.SummarizeAB(ctx, mixed)")[0]
     code = code.replace("import (", '''import (
-        "encoding/json"
         "strings"
         "github.com/hansonyu183/zagent/internal/sandbox"
         "github.com/hansonyu183/zagent/internal/governance"''')
