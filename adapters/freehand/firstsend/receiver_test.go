@@ -25,10 +25,11 @@ func TestFirstSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var messages []struct {
+	type signed struct {
 		Message       json.RawMessage
 		Deliver, Read string
 	}
+	var messages []signed
 	if json.Unmarshal(raw, &messages) != nil || len(messages) != 4 {
 		t.Fatal("missing Prepare output")
 	}
@@ -86,13 +87,41 @@ func TestFirstSend(t *testing.T) {
 			b.DeliverPrepared(ctx, bytes.Replace(first.Message, []byte("cold-marker"), []byte("changed"), 1), first.Deliver) == nil {
 			t.Fatal("accepted wrong purpose, IDs or text")
 		}
+	case "updated":
+		var first, next freehand.Message
+		if json.Unmarshal(messages[0].Message, &first) != nil || json.Unmarshal(messages[2].Message, &next) != nil || first.ConversationID != next.ConversationID {
+			t.Fatal("wrong conversation")
+		}
+		read := func() (string, error) { return b.Read(ctx, first.MessageID, first.ConversationID, messages[0].Read) }
+		allowed = false
+		if reply, err := read(); err == nil || reply != "" {
+			t.Fatal("read bypassed current authorization")
+		}
+		allowed = true
+		if reply, err := read(); err != nil || reply != "recorded" || calls != 0 {
+			t.Fatal("completed read invoked model or lost reply", err)
+		}
+		if err := b.DeliverPrepared(ctx, messages[2].Message, messages[2].Deliver); !errors.Is(err, freehand.ErrUnknown) || calls != 0 {
+			t.Fatal("old session continued", err)
+		}
+		raw, err := os.ReadFile(os.Getenv("ZA40_FRESH"))
+		var fresh signed
+		if err != nil || json.Unmarshal(raw, &fresh) != nil {
+			t.Fatal("missing new conversation")
+		}
+		allowed = false
+		if b.DeliverPrepared(ctx, fresh.Message, fresh.Deliver) == nil {
+			t.Fatal("delivery bypassed current authorization")
+		}
+		allowed = true
+		pair, want = []signed{fresh}, "fresh-v2"
 	case "hot":
 		pair, entry, want = messages[2:], "business", "continued"
 	default:
 		t.Fatal("missing delivery phase")
 	}
 	var original freehand.Message
-	if json.Unmarshal(pair[0].Message, &original) != nil || original.Entry != entry || !bytes.Equal(pair[0].Message, pair[1].Message) {
+	if json.Unmarshal(pair[0].Message, &original) != nil || original.Entry != entry || (len(pair) == 2 && !bytes.Equal(pair[0].Message, pair[1].Message)) {
 		t.Fatal("cross-entry retry changed original delivery")
 	}
 	for _, data := range pair {
@@ -103,7 +132,7 @@ func TestFirstSend(t *testing.T) {
 			t.Fatal("unexpected native model call count", calls)
 		}
 	}
-	reply, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[1].Read)
+	reply, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[len(pair)-1].Read)
 	if err != nil || reply != want {
 		t.Fatal("original ID read failed", err)
 	}

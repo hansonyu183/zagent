@@ -22,15 +22,21 @@ def cold_hot(cid, deliver):
     assert docker(*state) == started
 
 
-def verify(stack):
-    host, env, govern, cmd = prepare(stack, "bot")
+def installed(stack, agent):
+    host, env, govern, cmd = prepare(stack, agent)
     cid = json.loads(subprocess.check_output(cmd, env=host))["containerId"]
     stack.callback(docker, "rm", "-fv", cid)
     port = env["ZAGENT_PORT"]
     token = http("/sessions", {"operator": "admin", "password": env["ZAGENT_PASSWORD"]}, port=port)["token"]
 
     def stop():
-        http("/sandboxes/bot/stop", b"", token, 204, port)
+        http(f"/sandboxes/{agent}/stop", b"", token, 204, port)
+
+    return host, govern, cid, stop
+
+
+def verify(stack):
+    host, govern, cid, stop = installed(stack, "bot")
 
     subprocess.run(["createdb", "inbox"], env=host, check=True)
     probe = Path(host["PGHOST"]) / "probe"
@@ -53,10 +59,10 @@ def verify(stack):
     docker("exec", cid, "sh", "-ec", "echo keep > /workspace/marker")
     govern("framework", agent="bot", framework="freehand", native={"max_output_tokens": 256}, expectedVersion=1)
     assert not govern("configuration", agent="bot").get("appliedVersion")
-    update = [cmd[0], "-update-stopped", "-agent", "bot", "-version", "2"]
+    update = [Path(host["PGHOST"]) / "first", "-update-stopped", "-agent", "bot", "-version", "2"]
     state = ("inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
     before = docker(*state)
-    assert subprocess.run(update, env=host, capture_output=True).returncode != 0
+    assert subprocess.run(update, env=host, check=False, capture_output=True).returncode != 0
     assert docker(*state) == before
     stop()
     deliver("pending")
@@ -83,7 +89,7 @@ def verify(stack):
     govern("framework", agent="bot", framework="freehand", native={}, expectedVersion=2)
     docker("exec", cid, "sh", "-ec", "cd /workspace/.freehand && rm config.json && mkdir config.json")
     stop()
-    failed = subprocess.run([*update[:-1], "3"], env=host, capture_output=True)
+    failed = subprocess.run([*update[:-1], "3"], env=host, check=False, capture_output=True)
     assert failed.returncode and b"installation refused" in failed.stderr, failed.stderr
     assert docker("inspect", "-f", "{{.State.Status}}", "zagent-bot") == "exited"
     assert not govern("configuration", agent="bot").get("appliedVersion")

@@ -1,4 +1,5 @@
 """Offline test image only. Terminate the configured HTTPS proxy tunnel locally."""
+import json
 import ssl
 from http.server import HTTPServer
 
@@ -19,7 +20,14 @@ class Loopback(HTTPServer):
 class Gateway(Chat):
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
-        assert self.path == "/v1/chat/completions" and b"cold-marker" in data
+        assert self.path == "/v1/chat/completions"
+        if b"fresh-marker" in data:
+            messages = json.loads(data)["messages"]
+            assert b"cold-marker" not in data and b"hot-marker" not in data
+            block = '<user_instructions path="/workspace/.freehand/AGENTS.md">\nalice-rule-v2\n</user_instructions>'
+            assert any(block in m["content"] for m in messages if isinstance(m["content"], str))
+            return self.stream(None, "fresh-v2")
+        assert b"cold-marker" in data
         self.stream(None, "continued" if b"hot-marker" in data else "recorded")
 
 
