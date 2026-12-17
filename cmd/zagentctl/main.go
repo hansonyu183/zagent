@@ -29,12 +29,14 @@ func main() {
 		path = "/status"
 	case len(args) == 2 && args[0] == "status":
 		path = "/sandboxes/" + url.PathEscape(args[1])
+	case len(args) == 2 && args[0] == "recovery":
+		path = "/recovery/" + url.PathEscape(args[1])
 	case len(args) == 2 && args[0] == "govern":
 		path = "/governance/" + url.PathEscape(args[1])
 	case len(args) == 2 && args[0] == "audit":
 		path = "/operations/" + url.PathEscape(args[1])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: zagentctl status [agent] | audit ID | govern ACTION (password on stdin, then JSON for govern)")
+		fmt.Fprintln(os.Stderr, "usage: zagentctl status [agent] | audit ID | govern ACTION | recovery ACTION (password on stdin, then JSON for govern/recovery)")
 		os.Exit(2)
 	}
 	res := run(path)
@@ -46,6 +48,9 @@ func main() {
 
 func run(path string) result {
 	client := http.Client{Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if strings.HasPrefix(path, "/recovery/") {
+		client.Timeout = 0
+	}
 	token := ""
 	call := func(method, path string, body io.Reader) result {
 		req, err := http.NewRequest(method, "http://"+endpoint.Address()+path, body)
@@ -84,7 +89,7 @@ func run(path string) result {
 	}
 	token = session.Token
 	defer call("DELETE", "/sessions", nil)
-	if strings.HasPrefix(path, "/governance/") {
+	if strings.HasPrefix(path, "/governance/") || strings.HasPrefix(path, "/recovery/") {
 		if !in.Scan() {
 			return result{}
 		}

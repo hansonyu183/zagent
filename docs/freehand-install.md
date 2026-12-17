@@ -1,0 +1,47 @@
+# Freehand 沙箱安装 · #40 A
+
+沿用 [C 的发布对象、摘要和加载判定](freehand.md#受信宿主校验与原生加载回执40)。A 只提供[受信宿主 Go 入口](../internal/sandbox/install.go)，不注册管理路由，不启动沙箱，不持有模型凭证。
+
+## 给 D 的调用顺序
+
+1. 先完成唤醒，暂停该目标的新消息并等在途轮次退出。发布事务锁定目标、当前 desiredVersion 和授权，核实本人或负责人、启用状态、框架、#41 有效模型和未撤销的密钥。独立取得部署配置中的 HTTPS 网关、同版受信适配器路径、允许的框架版本和不可变本地镜像 ID。不得从发布对象反推这些值。发布方须审查指令、命令与参数中的秘密，结构校验无法识别自由文本中的密钥。
+2. 调用以下入口。版本为正整数，按 Agent 单调递增。A 使用同一事务锁定调度行，拒绝隔离、停机、错误归属、非只读根、错误镜像和旧版本。同版本仅允许相同摘要重试。失败返回空回执和错误，调用方回滚事务，保持目标暂停。
+3. D 根据 [C 的判定条件](freehand.md#受信宿主校验与原生加载回执40) 复核当前目标、版本和加载回执，决定是否登记 appliedVersion。A 的 sandbox_installations 只记录最近安装的 agent、container_id、version 和 digest。旧容器记录不适用于新容器。事务提交后才允许恢复业务入口。
+
+```go
+installer := sandbox.FreehandInstaller{
+    Socket: socket, Image: imageID, Adapter: adapterPath,
+    Gateway: gateway, FrameworkVersion: "0.1.5",
+}
+receipt, err := installer.Install(ctx, tx, sandbox.Publication{
+    AgentID: agentID, Framework: "freehand", Version: desiredVersion,
+    Digest: digest, Snapshot: rawSnapshot,
+}, currentModel)
+```
+
+返回 sandbox.Installation，JSON 字段为 agentId、containerId、image、framework、installedVersion、digest、model、frameworkVersion、valid、loaded。主机运行 python3 -I，Docker CLI 仅使用指定的 Unix socket。命令失败或异常回执不作成功确认。
+
+## 存储与失败处理
+
+在 [#42 配额沙箱](runtime.md) 使用下方派生镜像，宿主固定其 ID。镜像保留 C 的 /etc/zagent-freehand.json 入口，链接到 /run/zagent/freehand.json。沙箱以 agent 用户运行，根只读，网络 none。引擎给每个新容器分配独立只读匿名卷，按 Agent 标记归属。只读挂载不涉及宿主目录、Docker socket 或其他 Agent。普通镜像仍只挂载工作区。
+
+一次性写入容器使用同一受信镜像，仅挂载配置卷，不接触目标工作区。以 UID 0 写 root 所有、0444 的普通文件，移除全部 capabilities，禁提权、禁网、根只读。只传 snapshot。卷内加锁、同目录原子替换，内容一致时不改文件。执行目标容器内 --load 并复核容器 ID 和启动时间。确认前拒绝或断开时写入端恢复原文件，首次失败移除候选。原生生成文件属于工作区派生内容，不能作为回执。验证失败须排障并重新加载后才能放行业务。
+
+数据库提交和 Docker 文件替换无法组成同一事务。主机崩溃、提交失败、连接异常时不得推定已安装或已回退，先核实容器与当前授权，再按当前发布重试并取得新回执。重建保留 /workspace，移除旧配置卷，新卷为空。恢复清单及历史工作区均不能授权重发。启停、重建和发布须走同一托管调度锁。
+
+## 定向验收
+
+使用空白独占 Linux Docker 引擎和专用临时 PostgreSQL 集群。设置 ZAGENT_SOCKET、DOCKER_HOST、PGHOST、PGPORT。预先在引擎主机按 [#42](runtime.md) 运行 `tests/runtime/volume.sh a40probe 256`，将该空白 ext4 卷根属主初始化为镜像中的 10001:10001。不要复用已有业务卷。
+
+```sh
+docker build -t za40:base adapters/freehand
+docker build -t za40:install - < internal/sandbox/freehand.Dockerfile
+docker image inspect -f '{{.Id}}' za40:install
+createdb za40test
+PGDATABASE=za40test ZAGENT_INSTALL_TEST=1 go test -count=1 -race -v ./internal/sandbox -run '^TestFreehandInstall$'
+dropdb za40test
+```
+
+2026-12-17，Go 1.26.6、PostgreSQL 18.4、Colima Linux arm64、Docker 29.5.2、Freehand 0.1.5 实测。独立 inspect、文件和 SQL 回读核对只读挂载、属主、模型、摘要和版本。错归属、错镜像、错模型、错摘要、错误框架版本、并发调度锁、隔离标记和旧版本均拒绝。原生 AGENTS.md 被替换为指向 /dev/null 的链接后加载失败，旧快照与安装版本保留。相同内容重排键后 inode 不变。重建后旧卷消失，旧模型不匹配时仍为空，重新提供匹配当前模型的发布后加载成功。
+
+使用合成配置，模型参数由验收端独立提供。未接 D 的管理发布、真实 #41 选模和撤权链、渠道并发准入或 appliedVersion 登记。未发送模型请求，未验证生产、计费或主机断电。#40 保持开放。
