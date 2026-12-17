@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 
+agent = sys.argv[1:] == ["--freehand"]
 root = Path(__file__).resolve().parents[2]
 src = Path(os.environ["OIT_SRC"]).resolve()
 mysql = Path(os.environ["MYSQL_HOME"]).resolve()
@@ -115,14 +116,25 @@ def exercise(tmp, env):
         if not addr:
             raise RuntimeError("OIT startup failed")
         fd = dict(PARENT_FD=str(parent.fileno()), TOOL_FD=str(tool.fileno()), CURRENT_FD=str(current.fileno()))
+        if agent:
+            socket_path = os.environ["ZA43_SOCKET"]
+            engine = ["docker", "-H", "unix://"+socket_path]
+            settings.update(ZAGENT_SOCKET=socket_path, DOCKER_HOST="unix://"+socket_path)
+            for user in ("worker", "manager"):
+                cid = sp.check_output([*engine, "run", "--pull=never", "-d", "--init", "--name", "zagent-"+user,
+                                       "--label", "com.zagent.agent="+user, "--network", "none", "--cap-drop", "ALL",
+                                       "--security-opt", "no-new-privileges", "--memory", "512m", "--pids-limit", "128",
+                                       "za43:freehand"], text=True).strip()
+                stack.callback(sp.run, [*engine, "rm", "-fv", cid], check=True)
+                settings["ZA45_"+user] = cid
         test = start("purchase", ["-test.v", "-test.run=^TestLivePurchase$"],
                      dict(settings, ZA45_ACTION_TEST=str(tmp), ZA39_PORT=addr[1].decode(), OIT_RELEASE_REPO=str(src), **fd),
-                     pass_fds=tuple(map(int, fd.values())))
+                     cwd=root, pass_fds=tuple(map(int, fd.values())))
 
         def prompt(text):
             data = b""
             while text.encode() not in data:
-                if not select.select([master], [], [], 8)[0]:
+                if not select.select([master], [], [], 25 if agent else 8)[0]:
                     raise TimeoutError("missing confirmation prompt")
                 data += os.read(master, 4096)
             return data.decode()
@@ -135,8 +147,10 @@ def exercise(tmp, env):
                 time.sleep(.01)
             raise TimeoutError("terminal echo enabled")
 
-        for i, action in enumerate(("create-from-aa", "edit", "send", "withdraw", "send", "approve",
-                                    "approve", "unapprove", "send", "approve", "unapprove")):
+        actions = ("create-from-aa", "edit", "send", "withdraw", "send", "approve", "approve", "unapprove")
+        if not agent:
+            actions += ("send", "approve", "unapprove")
+        for i, action in enumerate(actions):
             user = "manager" if action in ("approve", "unapprove") else "worker"
             view = prompt("其他输入取消")
             fields = ["aa91", user, "AA-91", "行 1", "AB-", "("+action+")"]

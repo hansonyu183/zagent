@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -80,13 +81,17 @@ func TestLivePurchase(t *testing.T) {
 	cmd.ExtraFiles = []*os.File{file("PARENT_FD"), file("CURRENT_FD")}
 	cmd.Env = []string{}
 	cmd.Stderr = os.Stderr
-	w, err := cmd.StdinPipe()
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	must(err)
-	r, err := cmd.StdoutPipe()
-	must(err)
+	broker, client := os.NewFile(uintptr(pair[0]), "broker"), os.NewFile(uintptr(pair[1]), "client")
+	syscall.CloseOnExec(pair[0])
+	syscall.CloseOnExec(pair[1])
+	cmd.Stdin, cmd.Stdout = broker, broker
 	must(cmd.Start())
-	defer func() { w.Close(); must(cmd.Wait()) }()
-	in, out := json.NewEncoder(w), json.NewDecoder(r)
+	broker.Close()
+	defer func() { client.Close(); must(cmd.Wait()) }()
+	agent := os.Getenv("ZA45_worker") != ""
+	in, out := json.NewEncoder(client), json.NewDecoder(client)
 	receive := func(state string) string {
 		t.Helper()
 		var v struct{ State, Result string }
@@ -176,12 +181,17 @@ func TestLivePurchase(t *testing.T) {
 		}
 		submit := func(user, want string) {
 			t.Helper()
-			original := map[string]any{"Agent": user, "Ledger": ledger, "Operator": user, "Login": actors[user], "Check": q}
-			must(in.Encode(original))
-			key := receive("execution")
-			must(os.WriteFile(filepath.Join(dir, "execution"), []byte(key), 0600))
-			must(in.Encode(key))
-			receive(want)
+			var key string
+			if agent {
+				key = agentPurchase(t, ctx, dir, client, user, actors[user], q, want)
+			} else {
+				original := map[string]any{"Agent": user, "Ledger": ledger, "Operator": user, "Login": actors[user], "Check": q}
+				must(in.Encode(original))
+				key = receive("execution")
+				must(os.WriteFile(filepath.Join(dir, "execution"), []byte(key), 0600))
+				must(in.Encode(key))
+				receive(want)
+			}
 			if want != "unresolved" {
 				var state string
 				must(db.QueryRow(ctx, "SELECT state FROM management_confirmations WHERE request_key=$1", key).Scan(&state))
@@ -191,7 +201,9 @@ func TestLivePurchase(t *testing.T) {
 			}
 		}
 		if step.action == "approve" && attempts.Load() == 0 {
-			submit("worker", "unresolved")
+			if !agent {
+				submit("worker", "unresolved")
+			}
 			submit(step.user, "rejected")
 			if attempts.Load() != 0 || facts() != previous {
 				t.Fatal("unauthorized or rejected approval changed receipt")
@@ -230,6 +242,12 @@ func TestLivePurchase(t *testing.T) {
 		}
 		previous = got
 		t.Log(got)
+		if agent && step.action == "unapprove" {
+			if attempts.Load() != 1 || approvals.Load() != 1 {
+				t.Fatal("expected one lost approval without retries")
+			}
+			return
+		}
 	}
 	if attempts.Load() != 2 || approvals.Load() != 2 {
 		t.Fatal("expected one lost and one normal approval without retries")

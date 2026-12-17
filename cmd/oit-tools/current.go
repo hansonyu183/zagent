@@ -24,13 +24,6 @@ import (
 
 func init() { managementCurrent = serveCurrent }
 
-// Only the private host pipe supplies online originals. Never persist tokens
-// or accept operations, principals or approval IDs on the manager socket.
-type aaOriginal struct {
-	Agent, Ledger, Operator string
-	Login                   browserLogin
-	Check                   oit.AACheck
-}
 type liveAA struct {
 	id       string
 	original aaOriginal
