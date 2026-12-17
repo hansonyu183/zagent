@@ -166,6 +166,12 @@ def launch(config, instructions, sid):
     home = ROOT / (".zagent-" + FRAMEWORK) / digest
     home.mkdir(parents=True, exist_ok=True)
     env = {"HOME": str(home), "PATH": "/opt/runtime/bin:/usr/local/bin:/usr/bin:/bin"}
+    if config["gateway"].startswith("https://"):
+        env["HTTPS_PROXY"] = "http://127.0.0.1:3128"
+        if FRAMEWORK == "pi":
+            env.update(NODE_USE_ENV_PROXY="1", NODE_USE_SYSTEM_CA="1")
+        else:
+            env["CODEX_CA_CERTIFICATE"] = "/etc/ssl/certs/ca-certificates.crt"
     if FRAMEWORK == "codex":
         env["CODEX_HOME"] = str(home)
         (home / "config.toml").write_text(f"""[model_providers.assigned]
