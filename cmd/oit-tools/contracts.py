@@ -236,6 +236,48 @@ def browser_reads(entries, operations, schemas):
         yield dict(tool=tool, module=module, resource=resource, operation=operation)
 
 
+def purchase_reads(entries, operations, schemas):
+    routes = (("sources", "sources", [], "SourcePage"),
+              ("source", "sources/{number}/{item}", ["number", "item"], "Source"),
+              ("definition", "definition", [], "Definition"),
+              ("numbering", "numbering/{date}", ["date"], "NumberPreview"))
+    for name, path, args, response in routes:
+        tool = "sup.v_ab." + name
+        if tool not in entries:
+            continue
+        vouchers = ["AA", "AB"] if name in ("sources", "source") else ["AB"]
+        resources = ["voucher-type-" + v for v in vouchers]
+        entry = dict(tool=tool, module="sup", voucher="AB", routeKey="voucher:AB", readOnly=True,
+                     operationId="service." + tool, arguments=args, session="service-self",
+                     allPermissions=["permissions.resources." + r + ".read" for r in resources])
+        if name == "sources":
+            entry["pagination"] = dict(size="limit", cursor=dict(afterItemId="next.itemId", afterVoucherId="next.voucherId"))
+        require(entries[tool] == entry and entries[tool]["readOnly"] is True)
+        side, method, actual, op = operations[entry["operationId"]]
+        require((side, method, actual) == ("service", "get", "/api/v1/sup/v_ab/" + path) and "requestBody" not in op)
+        policy = dict(action="A", allVouchers=vouchers, creatorFilter="AA" if "AA" in vouchers else None,
+                      objectSource="app_voucher_type.obj_id", checks=["activeOperator", "objectLimit", "creatorScope"])
+        require({k: v for k, v in op["x-online-permissions"].items() if k != "sources"} == policy)
+        require(op["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/" + response})
+        params = {(p["in"], p["name"]): p for p in op["parameters"]}
+        for header in ("X-OIT-Client", "X-OIT-Ledger"):
+            require(params.pop(("header", header))["required"] is True)
+        if name == "sources":
+            for key in ("limit", "afterItemId", "afterVoucherId"):
+                param = params.pop(("query", key))
+                require(not param.get("required") and param["schema"]["maximum"] == (100 if key == "limit" else 2147483647))
+            page = schemas[response]["properties"]
+            require(set(page["next"]["required"]) == {"voucherId", "itemId"} and
+                    page["items"]["items"] == schemas["Source"])
+        for key in args:
+            param = params.pop(("path", key))
+            field, value = {"number": ("maxLength", 20), "item": ("maximum", 2147483647),
+                            "date": ("pattern", "^[0-9]{8}$")}[key]
+            require(param["required"] is True and param["schema"][field] == value)
+        require(not params)
+        yield dict(tool=tool, resources=resources)
+
+
 def verify(index, docs, report):
     version = index.pop("version")
     require(type(index["formatVersion"]) is int and index["formatVersion"] == 1 and index["scope"] == "identity-ab-v1")
@@ -281,9 +323,11 @@ def verify(index, docs, report):
         entries = {e["tool"]: e for e in index["onlineTools"]}
         require(len(entries) == len(index["onlineTools"]))
         summary["reads"] = list(browser_reads(entries, operations, docs["browser"]["components"]["schemas"]))
+        summary["purchase"] = list(purchase_reads(entries, operations, docs["service"]["components"]["schemas"]))
         summary["payables"] = payables(entries["rep_ds.ds_012.query"], operations, docs["browser"])
     if report is not None:
         bound = {"browser." + r["tool"]: r["tool"] for r in summary.get("reads", [])}
+        bound.update({"service." + r["tool"]: r["tool"] for r in summary.get("purchase", [])})
         if "payables" in summary:
             ds = summary["payables"]["tool"]
             for action in ("initialize", "query", "results"):

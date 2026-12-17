@@ -100,6 +100,19 @@ func TestOnlineDX(t *testing.T) {
 			}
 		}
 	}
+	if os.Getenv("ZA43_FREEHAND") != "" {
+		_, turn := agentLogin(t, cmd.Path, b, login)
+		if !slices.Equal(turn("ebm", "", nil, 200).Tools, []string{summary, bills}) {
+			t.Fatal("DX catalog")
+		}
+		for _, tool := range []string{summary, bills} {
+			var rows []row
+			must(t, json.Unmarshal(turn("ebm", tool, map[string]string{"through": "20261216", "partyId": "S3"}, 200).Result, &rows))
+			if tool == summary && (len(rows) != 1 || rows[0].Count != 2 || rows[0].Balance != "0.00") || tool == bills && (len(rows) != 2 || rows[0].BillID != 29 || rows[1].BillID != 30) {
+				t.Fatal("Freehand DX")
+			}
+		}
+	}
 	_, err = east.Exec(ctx, "DELETE FROM isolated.mup_role_priv WHERE role_id='finance'")
 	must(t, err)
 	if r := call(q); r.State == "ok" || r.Result != nil {
