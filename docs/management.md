@@ -57,3 +57,48 @@ ZAGENT_IMAGE=postgres:17-alpine tests/management/run.sh
 | ZAgent 单独授权的 OIT | f080d57b | efd96e58 | ea5a5a25 | 200 running |
 
 两个 OIT 操作员在隔离库均启用且非 OIT 管理员。三端同身份的审计摘要一致。普通用户停机被拒后 Docker 仍为 running，管理员查询 d448247e 与真实容器 ID 一致，停机 6fe5d608 返回 204 后 Docker 为 exited。重启后旧令牌返回 401，12 条记录的 API、事件和数据库结果一致。未调用模型或运行框架。仅验证身份接口，业务账套全量结构、长期授权与业务查询见 [B1](research/oit-go.md) 及后续任务。
+
+## #44 管理进程内的人员身份
+
+[身份解析](../internal/management/person.go)仅供管理包内的受信请求处理代码使用。沿用登录时的服务实例，在每次请求上调用。失败时已写入拒绝响应，立即返回。
+
+```go
+scope, ok := s.person(w, r)
+if !ok {
+    return
+}
+// 仅向同进程的受信调用方传 scope.admin 和 scope.agent。
+```
+
+本地管理员及逐请求通过 OIT 核验的 OIT_ADMIN 得到 `(true, "")`。普通用户按经复核的账套和操作员一次查询当前绑定及治理状态，只能得到 `(false, 本人用户 Agent ID)`。不沿负责人关系查找。预留、非活动绑定、独立 Agent 或已停用用户 Agent 均拒绝。请求参数和头部指定的目标不能改变身份。
+
+管理包保留请求、会话和凭证。不得缓存或从客户端反序列化范围。解析成功只确定身份，不授予内容访问。C 在检索、解析旧引用时仍需独立核验目标和来源现权。未新增路由，既有管理接口仍限管理员。
+
+### 隔离登录复验
+
+在专用本机 PostgreSQL 集群设置 PGUSER、PGPASSWORD。以下端口须空闲。新建三个专用空库，在两个账套分别装入合成数据。仅在该隔离集群执行，测试会变更合成账号状态。
+
+```sh
+export PGHOST=127.0.0.1 PGPORT=5494 PGDATABASE=za44person ZA39_PORT=39444
+createdb za44person
+for ledger in east west; do
+  createdb "za44person_$ledger"
+  psql -Xq -v ON_ERROR_STOP=1 -d "za44person_$ledger" -f tests/management/ledger.sql
+done
+```
+
+用相同 PG 环境启动本机 oit-go，指定以下临时配置，保持进程运行到测试结束。
+
+```json
+{"listen":"127.0.0.1:39444","ledgers":[
+  {"id":"east","driver":"postgres","schema":"isolated","dsn":"dbname=za44person_east"},
+  {"id":"west","driver":"postgres","schema":"isolated","dsn":"dbname=za44person_west"}]}
+```
+
+```sh
+go test -race -count=1 -run '^TestPerson$' -v ./internal/management
+psql -XAtc 'SELECT agent,state,kind,enabled FROM oit_bindings JOIN oit_agents USING(agent) JOIN gov_agents ON id=agent ORDER BY agent'
+psql -XAtc 'SELECT action,code,count(*) FROM management_operations GROUP BY 1,2 ORDER BY 1,2'
+```
+
+2026-12-17，main 968b689、oit-go 10dfd0f、PostgreSQL 18.4。[测试](../internal/management/person_test.go)用随机回环端口登录真实管理处理器，在进程内直接调用解析方法。独立 OIT 会话 API 核对身份后执行绑定。同名 worker 在 east、west 分别得到 alice、bob。预留、独立账号、停用、解绑均为 403。普通用户访问状态和治理列表仍为 403，登录夹带 Agent 为 400。两种管理员可查状态，OIT 员工和配置管理员分别停用后原会话均为 401，本地退出后同样拒绝。独立 SQL 回读 alice 绑定有效但已停用，bob 启用但已解绑，bot 启用且绑定有效、类型为 dedicated。结束后停止临时 oit-go 并清理专用集群。未读取历史或记忆。
