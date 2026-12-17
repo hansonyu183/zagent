@@ -118,6 +118,24 @@ docker image rm za49:inbox-pi za49:inbox-codex
 - 两框架均在执行前从库中读到未决登记，此时同键重试返回 ErrUnknown。首轮完成后重启容器并重新启动接收进程，重投原消息未触发推理。业务入口续聊的实际模型请求含原输入和回复。每轮跨入口重试、按原 ID 回读，解绑后拒绝旧证明。
 - 逐框架对照渠道与收件库的身份、两个 ID 和指纹，各两条登记、两条回复、一个原生会话，回环端各收到两次请求。只验证本人纯文本本地路径。未验外部渠道传输、独立 Agent 派单、Inbox 取消或跨框架切换。
 
+## 本人沙箱冷启动与 AB 来源复核（#49）
+
+沿用上节隔离环境，改用空闲回环端口 39495 和两个独立测试标签。执行[联验程序](../tests/rpc/ab.py)，复用 [#69 的真实核权进程](../internal/oit/reference.go) 和 [#109 的签名交付夹具](../tests/freehand/ab.py)。
+
+```sh
+for framework in pi codex; do
+  docker build --build-arg FRAMEWORK="$framework" -t "za49:ab-$framework" adapters/rpc
+done
+python3 -B -m tests.rpc.ab
+docker image rm za49:ab-pi za49:ab-codex
+```
+
+2026-12-17 在上述版本、oit-go afb98ec 和主线 6eb223d 实测。每个框架独占一次性 PostgreSQL 实例和新建未启动的断网容器。临时平台只有合成本人 buyer，组合 #113 的 shell 测试模板和 #69 的 reader 测试模板。每次交付检查 shell 准入。模型标识和指令来自测试快照，推理为容器内回环模拟。未执行业务工具或修改业务数据。
+
+- 宿主将 Receiver.CheckABReference 接到 oit.CheckABReference。真实签发、验签、本人解析及逐单核权，登记后才进入执行回调。夹具已独立核实目标为 created。首轮用 sandbox.OwnedID 核对固定目标，检查 rpc.Command 尚不可执行，调用 sandbox.Wake 后重新取得命令。热态续聊未改变启动时间。该路径只验证独占目标的本地调度，不能把命令不可用推断为冷态，也不替代 Freehand 专属安装探测或渠道唤醒证明。
+- Codex 与 Pi 各收到有序 AB-2、AB-1 和同会话续聊。回环端检查引用顺序及原回答。两入口同键重试后各两次推理、两条回复、一个原生会话。渠道与收件库按身份、消息 ID、引用及指纹独立比对。
+- 首次允许、改为需确认、恢复允许、限制制单人四阶段，各框架执行次数依次为 2、0、0、0。第二张单据失权时拒绝整组重试、原回复与后续回复回读，预签但尚未交付的另一条消息同样拒绝，收件库未新增登记。独立 API 返回 404，账套 SQL 确认原单及角色仍在。
+
 ## 待联验
 
 - 两类 Agent 由验收端按框架分别部署。生产网关、真实供应商和管理员统一框架选择仍待验证。
