@@ -58,7 +58,6 @@ func fence(ctx context.Context, tx pgx.Tx, actor, id string) ([]target, error) {
 	var root string
 	err := tx.QueryRow(ctx, `SELECT t.id::text FROM collaboration_tasks t
  WHERE t.id=$1 AND t.dispatched_by=$2 AND NOT EXISTS(SELECT FROM recovery_source)
- AND (t.withdrawn_at IS NOT NULL OR EXISTS(SELECT FROM collaboration_current_tasks WHERE id=t.id))
  FOR UPDATE`, id, actor).Scan(&root)
 	if err == pgx.ErrNoRows {
 		return nil, governance.Forbidden
@@ -67,7 +66,8 @@ func fence(ctx context.Context, tx pgx.Tx, actor, id string) ([]target, error) {
 		return nil, err
 	}
 	// Lock each level before looking for children. A concurrent registration
-	// takes a shared lock on its parent. Traverse completed intermediates too.
+	// takes a shared lock on its parent. Traverse even a completed root
+	// so completion racing the first withdrawal cannot block a retry.
 	tree := []string{root}
 	for level := tree; len(level) > 0; {
 		rows, err := tx.Query(ctx, `SELECT id::text FROM collaboration_tasks WHERE parent_id=ANY($1::uuid[]) ORDER BY id FOR UPDATE`, level)
@@ -87,7 +87,7 @@ func fence(ctx context.Context, tx pgx.Tx, actor, id string) ([]target, error) {
 		return nil, err
 	}
 	jobs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[target])
-	if err != nil {
+	if err != nil || len(jobs) == 0 {
 		return nil, err
 	}
 	ids := make([]string, len(jobs))
