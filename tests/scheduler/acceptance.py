@@ -29,6 +29,11 @@ def sql(query):
     return command("psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", query)
 
 
+def client(script):
+    directory = Path(__file__).parent
+    return ["sh", "-ec", (directory / "rpc.sh").read_text() + (directory / script).read_text()]
+
+
 def run(tmp, processes, owned):
     password = secrets.token_hex(32)
     os.environ.update(ZAGENT_PASSWORD=password, ZAGENT_PORT="18838")
@@ -50,8 +55,7 @@ def run(tmp, processes, owned):
     owned.append(cid)
 
     def start():
-        proc = subprocess.Popen([tmp / "zagent-scheduler", "sh", "-ec",
-                                 Path("tests/scheduler/agent.sh").read_text()])
+        proc = subprocess.Popen([tmp / "zagent-scheduler", *client("agent.sh")])
         processes.append(proc)
         wait(lambda: sql("select to_regclass('scheduler_agents')") == "scheduler_agents")
         return proc
