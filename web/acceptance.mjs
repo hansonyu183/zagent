@@ -1,12 +1,13 @@
-import { verifyGovernance } from "./governance-test.mjs";
+import { cli, verifyGovernance } from "./governance-test.mjs";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
 
 process.env.ZAGENT_VAULT_KEY = randomBytes(32).toString("hex");
+const scope = process.argv[2] === "scope";
 const base = "http://127.0.0.1:18738";
 const password = randomBytes(24).toString("hex");
 const local = { operator: "admin", password };
@@ -26,7 +27,7 @@ async function start() {
       ZAGENT_FREEHAND_GATEWAY: "https://gateway.test/v1",
       ZAGENT_PORT: "18738",
       OIT_URL: "http://127.0.0.1:18737",
-      OIT_ADMIN: "trial:manager",
+      OIT_ADMIN: scope ? "trial:auditor" : "trial:manager",
     },
     stdio: "inherit",
   });
@@ -84,13 +85,52 @@ async function verifyOperator({ operator, password, ledger }) {
   console.log("oit-go API and ledger agree", operator);
   return proof;
 }
-try {
+async function openPage(browser, identity, code) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  page.on("pageerror", (e) => console.error(e.message));
+  const index = await page.goto(base);
+  assert.equal(index.status(), 200);
+  await page
+    .getByLabel("登录名")
+    .fill(
+      identity.ledger
+        ? identity.ledger + ":" + identity.operator
+        : identity.operator,
+    );
+  await page.getByLabel("密码", { exact: true }).fill(identity.password);
+  const response = page.waitForResponse(base + "/status");
+  await page.getByRole("button", { name: /登.*录/ }).click();
+  const res = await response;
+  assert.equal(res.status(), code);
+  const id = res.headers()["x-operation-id"];
+  await page
+    .getByText(code === 200 ? "运行中" : "无管理权限")
+    .first()
+    .waitFor();
+  await page.getByText(id, { exact: false }).first().waitFor();
+  return { page, id };
+}
+async function run() {
   const proofs = {
     worker: await verifyOperator(worker),
     manager: await verifyOperator(manager),
   };
   await start();
   const headers = await login(local);
+  if (scope) {
+    const { verifyScope } = await import("./scope-test.mjs");
+    return verifyScope({
+      base,
+      worker,
+      proofs,
+      headers,
+      sql,
+      verifyOperator,
+      openPage,
+      login,
+    });
+  }
   const status = await fetch(base + "/status", { headers });
   assert.equal(status.status, 200);
   assert.equal((await status.json()).status, "running");
@@ -138,17 +178,7 @@ try {
     cases[i][0],
   ]);
   for (const [identity, code] of cases) {
-    const cli = spawnSync(process.env.BIN + "/zagentctl", ["status"], {
-      input: identity.password,
-      env: {
-        ZAGENT_PORT: "18738",
-        ZAGENT_OPERATOR: identity.operator,
-        OIT_LEDGER: identity.ledger || "",
-      },
-    });
-    assert.equal(cli.status, code === 200 ? 0 : 1);
-    const result = JSON.parse(cli.stdout);
-    assert.equal(result.code, code);
+    const result = cli(base, identity, ["status"], code);
     assert.equal(result.data?.status, code === 200 ? "running" : undefined);
     results.push([result.id, code, identity]);
   }
@@ -206,30 +236,8 @@ try {
   const browser = await chromium.launch();
   try {
     for (const [identity, code] of cases) {
-      const page = await browser.newPage();
-      page.setDefaultTimeout(4000);
-      page.on("pageerror", (e) => console.error(e.message));
-      const index = await page.goto(base);
-      assert.equal(index.status(), 200);
-      await page
-        .getByLabel("登录名")
-        .fill(
-          identity.ledger
-            ? identity.ledger + ":" + identity.operator
-            : identity.operator,
-        );
-      await page.getByLabel("密码", { exact: true }).fill(identity.password);
-      const response = page.waitForResponse(base + "/status");
-      await page.getByRole("button", { name: /登.*录/ }).click();
-      const res = await response;
-      assert.equal(res.status(), code);
-      const id = res.headers()["x-operation-id"];
-      await page
-        .getByText(code === 200 ? "运行中" : "无管理权限")
-        .first()
-        .waitFor();
-      await page.getByText(id, { exact: false }).first().waitFor();
-      if (res.ok()) {
+      const { page, id } = await openPage(browser, identity, code);
+      if (code === 200) {
         await page
           .getByLabel("操作编号（回读审计）", { exact: true })
           .last()
@@ -305,6 +313,9 @@ try {
     stop,
     verifyOperator,
   });
+}
+try {
+  await run();
 } finally {
   await stop();
 }

@@ -307,6 +307,17 @@ B 的临时集成检出可用 `tests/management/employee.sh <验收命令及参�
 
 **未接通的消费路径**：[Freehand 入口](../cmd/oit-tools/main.go)调用 `dispatch(ctx, line, nil)`，可登记等待，未向受信宿主交接原执行键。[消费](../cmd/oit-tools/management_wait.go)要求宿主持有该键。需 B 在受信侧关联原调用、执行键和结果回送，D 按原确认记录处理决定。沙箱不能提供键或确认 ID，也不能按参数查库选取请求。上节的签发、停机和一次消费证据来自独立宿主入口，未证明 Freehand 收到批准后的结果。
 
+### #46 两类 Agent 的身份隔离和管理权限
+
+沿用 [#41](governance.md) 的创建、绑定和配置规则。按[管理验收](management.md)构建 Web，设置专用本机 PostgreSQL 的 PGPORT、PGPASSWORD 和 OIT_SRC，确保回环端口 18737、18738 空闲。运行 `tests/management/run.sh scope`。本项只用合成账套、真实 oit-go 和管理服务，不启动沙箱、不签发离线授权。
+
+- 在 oit-go ea08acb 上，四个合成账号的身份、启用状态和非 OIT 管理员标记由独立会话 API 和账套 SQL 核对。worker 和 peer 分别绑定 alice 和 bob，manager 是独立 Agent bot 的专属账号，alice 是其负责人。仅 auditor 获得本次隔离服务的 OIT_ADMIN。
+- [身份验收](../tests/management/binding_test.go)用三份在线会话分别检查三个绑定，六种交叉组合均拒绝。仅向 ResolveSelf 传递验证后的身份，两个用户分别得到本人范围，独立身份被拒。这里验证本人解析，不授予管理权限或会话内容访问。
+- [管理验收](../web/scope-test.mjs)中，两名员工在 Chromium 与 CLI 查询管理状态均为 403。Web 在入口退出，无法进入策略页面。另以各自身份通过 REST 和 CLI 对本人、另一员工和独立 Agent 逐项查询策略，均为 403 且无数据，负责人也无例外。
+- OIT 管理员在 Web 与 CLI 查询同一 `tool:files`，alice 为 200/confirm，bob 为 403 拒绝，bot 为 200/allow。管理员用 CLI 回读三个 Web 操作均与审计 API 一致，普通员工读取这些操作均被拒。
+
+27 个不同操作编号的操作者摘要、动作、状态码和状态字段经 API 与 SQL 核对。策略审计未记录目标和具体决策，allow 与 confirm 均为 200，须结合原请求与两端结果判定。本项未执行工具、访问记忆或验证两类 Agent 的业务协作。
+
 ### #46 整单剩余验收
 
 - 按 #16 验证正式客户端与渠道传输。管理停机热态直达、跨进程重试和回读仅覆盖隔离纯文本，未覆盖 Agent 崩溃或业务结果恢复。

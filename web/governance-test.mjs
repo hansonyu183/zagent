@@ -357,6 +357,40 @@ export async function verifyGovernance({
   );
 }
 
+export function cli(base, user, args, code, input) {
+  const cmd = spawnSync(process.env.BIN + "/zagentctl", args, {
+    env: {
+      ZAGENT_PORT: new URL(base).port,
+      ZAGENT_OPERATOR: user.operator,
+      OIT_LEDGER: user.ledger,
+    },
+    input: user.password + "\n" + (input ? JSON.stringify(input) : ""),
+  });
+  assert.equal(cmd.status, code === 200 ? 0 : 1);
+  const result = JSON.parse(cmd.stdout);
+  assert.equal(result.code, code);
+  if (code === 403) assert.equal(result.data, undefined);
+  return result;
+}
+
+export async function webDecision(page, base, agent, resource, expected) {
+  await page.getByRole("textbox", { name: "Agent 编号" }).fill(agent);
+  await page.getByRole("textbox", { name: "资源或操作" }).fill(resource);
+  const pending = page.waitForResponse(base + "/governance/check");
+  await page.getByRole("button", { name: "查询", exact: true }).click();
+  const web = await pending;
+  assert.equal(web.status(), expected === "deny" ? 403 : 200);
+  const webID = web.headers()["x-operation-id"];
+  await page
+    .getByText(expected === "deny" ? "拒绝" : expected, {
+      exact: expected !== "deny",
+    })
+    .first()
+    .waitFor();
+  await page.getByText(webID, { exact: false }).first().waitFor();
+  return webID;
+}
+
 async function compareClients({ base, local, headers, agent, resources }) {
   const { chromium } = await import("playwright");
   const browser = await chromium.launch();
@@ -370,35 +404,19 @@ async function compareClients({ base, local, headers, agent, resources }) {
     await page.getByRole("button", { name: "登录" }).click();
     await page.getByRole("link", { name: "平台治理" }).click();
     await page.getByText("策略验证", { exact: true }).first().click();
-    await page.getByRole("textbox", { name: "Agent 编号" }).fill(agent);
     await page.getByRole("textbox", { name: "网络目标 IP" }).fill("192.0.2.1");
     for (const [i, resource] of resources.entries()) {
       const expected = ["allow", "allow", "deny", "confirm"][i];
       const args = { agent, resource, ip: "192.0.2.1" };
-      const cli = spawnSync(
-        process.env.BIN + "/zagentctl",
+      const receipt = cli(
+        base,
+        local,
         ["govern", "check"],
-        {
-          env: { ZAGENT_PORT: "18738", ZAGENT_OPERATOR: "admin" },
-          input: local.password + "\n" + JSON.stringify(args),
-        },
+        expected === "deny" ? 403 : 200,
+        args,
       );
-      const receipt = JSON.parse(cli.stdout);
-      assert.equal(receipt.code, expected === "deny" ? 403 : 200);
       assert.equal(receipt.data?.decision || "deny", expected);
-      await page.getByRole("textbox", { name: "资源或操作" }).fill(resource);
-      const pending = page.waitForResponse(base + "/governance/check");
-      await page.getByRole("button", { name: "查询", exact: true }).click();
-      const web = await pending;
-      assert.equal(web.status(), receipt.code);
-      const webID = web.headers()["x-operation-id"];
-      await page
-        .getByText(expected === "deny" ? "拒绝" : expected, {
-          exact: expected !== "deny",
-        })
-        .first()
-        .waitFor();
-      await page.getByText(webID, { exact: false }).first().waitFor();
+      const webID = await webDecision(page, base, agent, resource, expected);
       for (const id of [webID, receipt.id]) {
         const record = await (
           await fetch(base + "/operations/" + id, { headers })
