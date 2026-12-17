@@ -143,7 +143,13 @@ func TestQueuedRestart(t *testing.T) {
 
 	// The fault controller restarts only oit-go. The polling consumer below
 	// receives neither a readiness notification nor a new task.
-	var ready time.Time
+	req, err := http.NewRequestWithContext(ctx, "GET", oittest.Server+"/api/v1/_session", nil)
+	must(err)
+	req.Header.Set("Authorization", old)
+	req.Header.Set("X-OIT-Client", "service")
+	req.Header.Set("X-OIT-Ledger", "east")
+	var ready, probed time.Time
+	var oldStatus int
 	var startErr error
 	restarted := make(chan struct{})
 	go func() {
@@ -162,7 +168,20 @@ func TestQueuedRestart(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 		startErr = oittest.Start()
+		if startErr != nil {
+			return
+		}
 		ready = time.Now()
+		// Probe the old token while the consumer independently waits for
+		// the retry lease. Its lifetime does not limit the recovery clock.
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			startErr = err
+			return
+		}
+		probed = time.Now()
+		oldStatus = res.StatusCode
+		res.Body.Close()
 	}()
 	defer func() { <-restarted }()
 	results := map[string][]oit.Receipt{}
@@ -216,18 +235,10 @@ func TestQueuedRestart(t *testing.T) {
 	if elapsed < 0 || elapsed > 60*time.Second {
 		t.Fatal("outside recovery window")
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", oittest.Server+"/api/v1/_session", nil)
-	must(err)
-	req.Header.Set("Authorization", old)
-	req.Header.Set("X-OIT-Client", "service")
-	req.Header.Set("X-OIT-Ledger", "east")
-	res, err := http.DefaultClient.Do(req)
-	must(err)
-	res.Body.Close()
-	if time.Since(beforeLogin) >= time.Minute {
+	if probed.Sub(beforeLogin) >= time.Minute {
 		t.Fatal("old proof could already have expired")
 	}
-	if res.StatusCode != 401 && res.StatusCode != 403 {
+	if oldStatus != 401 && oldStatus != 403 {
 		t.Fatal("old proof survived")
 	}
 	grants := open("_grants")
@@ -264,5 +275,5 @@ func TestQueuedRestart(t *testing.T) {
 	if queue(scheduler.Request{Action: "claim"}) != nil {
 		t.Fatal("duplicate batch")
 	}
-	t.Logf("healthy to both committed outcomes %s; old proof HTTP %d", elapsed, res.StatusCode)
+	t.Logf("healthy to both committed outcomes %s; old proof HTTP %d", elapsed, oldStatus)
 }
