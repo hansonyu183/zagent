@@ -1,3 +1,5 @@
+//go:build collaboration
+
 package oit_test
 
 import (

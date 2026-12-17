@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ ${1:-} == restart ]]; then
+  export ZA52_PORT=39553
+  source "$(dirname "$0")/../recovery/integration.bash" 3c0ff5d4e804cfce4d8ed3ea3c742b25e6feb133 7c31386c0200c1d895a436dac12e310b9c5b155e
+  cp tests/recovery/testdata/task.go internal/scheduler/task.go
+  go vet -tags collaboration ./internal/oit
+  tests/oit/identity.sh registered | tee "$tmp/result"
+  grep -q '^--- PASS: TestQueuedRestart ' "$tmp/result"
+  exit 0
+fi
 cd "$(dirname "$0")/../.."
 : "${PGHOST:?use an isolated local PostgreSQL instance}"
 case "${1:-identity}" in
@@ -9,7 +18,7 @@ case "${1:-identity}" in
     done
     exit 0
     ;;
-  restart) export ZA39_PORT=39553 ZA53_RESTART=1; suite=(-run '^TestQueuedRestart$' ./internal/oit) ;;
+  registered) export ZA39_PORT="${ZA52_PORT:?run tests/oit/identity.sh restart}" ZA53_RESTART=1; suite=(-tags collaboration -run '^TestQueuedRestart$' ./internal/oit) ;;
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
   payables) export ZA39_PORT=39497 ZA43_PAYABLES=1; suite=(-run '^TestOnlinePayables$' ./internal/oit) ;;
   dispatch) export ZA39_PORT="${ZA52_PORT:?run tests/oit/dispatch.sh}"; suite=(-tags collaboration -run '^TestPersonnelDispatch$' ./internal/organization) ;;
@@ -85,9 +94,9 @@ if [[ "${1:-}" == recovery ]]; then
 fi
 psql -XqAt -d "$db" -c 'SELECT version()'
 case "${1:-identity}" in
-  identity|restart|sandbox|agent|freehand|contracts|dx|login|payables|wait|employee-ab|reference)
+  identity|registered|sandbox|agent|freehand|contracts|dx|login|payables|wait|employee-ab|reference)
     export OIT_RELEASE_REPO="$(cd "${OIT_SRC:-../oit-go}" && pwd)"
-    if [[ ${1:-} == restart ]]; then
+    if [[ ${1:-} == registered ]]; then
       go build -race -o "$tmp/" ./cmd/oit-tools
     elif [[ ${1:-} == wait || ${1:-} == employee-ab ]]; then
       go build -race -tags oit_wait -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
@@ -105,7 +114,7 @@ fi
 (cd "${OIT_SRC:-../oit-go}" && go build -mod=readonly -o "$tmp/oit" ./cmd/oit)
 build=$(go version -m "$tmp/oit" | grep -E 'go1\.|vcs\.')
 echo "$build"
-if [[ ${1:-identity} == restart || ${1:-identity} == agent || ${1:-identity} == contracts || ${1:-} == dx || ${1:-} == login || ${1:-} == payables ]]; then
+if [[ ${1:-identity} == registered || ${1:-identity} == agent || ${1:-identity} == contracts || ${1:-} == dx || ${1:-} == login || ${1:-} == payables ]]; then
   grep -Fq "vcs.revision=$(git -C "$OIT_RELEASE_REPO" rev-parse HEAD)" <<<"$build"
   grep -Fq 'vcs.modified=false' <<<"$build"
 fi
