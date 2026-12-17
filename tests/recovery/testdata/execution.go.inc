@@ -60,6 +60,7 @@ if mode == "execution" {
 			send(scheduler.Request{Action: "done", ID: b.ID, Attempt: b.Attempt, Evidence: "late"}, 409)
 			send(scheduler.Request{Action: "plan", Plan: ref.Plan, Kind: "event", Task: "replay", Resource: scheduler.Permission}, 409)
 			send(scheduler.Request{Action: "signal", Plan: ref.Plan, Kind: "event", Event: ref.Occurrence}, 409)
+			send(scheduler.Request{Action: "plan", Plan: "fresh", Kind: "event", Task: "control", Resource: scheduler.Permission}, 200)
 			send(scheduler.Request{Action: "tick"}, 200)
 			send(scheduler.Request{Action: "claim"}, 200)
 		}
@@ -67,7 +68,7 @@ if mode == "execution" {
 			t.Fatal("transfer replayed")
 		}
 		check(dst.QueryRow(ctx, `SELECT 1 WHERE NOT EXISTS(SELECT FROM scheduler_batches)
- AND NOT EXISTS(SELECT FROM scheduler_plans) AND NOT EXISTS(SELECT FROM recovery_plans WHERE released_at IS NOT NULL)`).Scan(nil))
+ AND NOT EXISTS(SELECT FROM scheduler_plans WHERE plan<>'fresh') AND NOT EXISTS(SELECT FROM recovery_plans WHERE released_at IS NOT NULL)`).Scan(nil))
 		check(db.QueryRow(ctx, `SELECT 1 FROM scheduler_batches WHERE id=$1 AND state=$2 AND executor=$3 AND execution_transfer=$4
  AND operation_ref=$5 AND (SELECT count(*) FROM receipts WHERE ref=$5)=1`, b.ID, state, spec.To, spec.ID, key.TaskID).Scan(nil))
 		t.Log(label, "history isolated, authoritative state", state, "one receipt")

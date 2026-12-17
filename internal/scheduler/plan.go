@@ -74,8 +74,11 @@ func plan(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	if err := Allowed(ctx, tx, agent, q.Resource); err != nil {
 		return err
 	}
+	// A quarantined plan still owns its signal keys. Only Reconcile can restore it.
 	tag, err := tx.Exec(ctx, `INSERT INTO scheduler_plans(agent,plan,task,resource,priority,trigger_kind,next_at,period_seconds,time_target)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`, agent, q.Plan, q.Task, q.Resource, priority, q.Kind, q.At, q.Period, q.target)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+ WHERE NOT EXISTS(SELECT FROM recovery_plans WHERE agent=$1 AND plan=$2 AND released_at IS NULL)
+ ON CONFLICT DO NOTHING`, agent, q.Plan, q.Task, q.Resource, priority, q.Kind, q.At, q.Period, q.target)
 	return changed(tag, err)
 }
 
