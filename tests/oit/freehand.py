@@ -20,10 +20,9 @@ def main(cid, expected):
         upload(cid, "/tmp/chat.py", Path("tests/frameworks/chat.py").read_text())
         upload(cid, "/tmp/model.py", Path("tests/oit/model.py").read_text())
     online = expected in ("online", "first")
-    request = json.load(sys.stdin) if online else dict(action="call", module="sup", ledger="west",
-                                                       tool="sup.v_ab.by-number", number="AB-1")
+    args = [json.dumps(json.load(sys.stdin))] if online else []
     with subprocess.Popen(
-        ["docker", "exec", cid, "python", "-u", "/tmp/model.py", json.dumps(request)],
+        ["docker", "exec", cid, "python", "-u", "/tmp/model.py", *args],
         stdout=subprocess.PIPE, text=True,
     ) as model:
         port = int(model.stdout.readline())
