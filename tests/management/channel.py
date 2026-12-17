@@ -14,11 +14,11 @@ from tests.tools.acceptance import docker
 REV = "a3693f011fc3feaf6fbbdce72f756dbafdf294d8"
 
 
-def build(stack, scenario):
+def build(stack, scenario, revision=REV):
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
     src = root / "oit-go"
     subprocess.run(["git", "clone", "-q", "--shared", "-n", os.getenv("OIT_SRC", "../oit-go"), src], check=True)
-    subprocess.run(["git", "checkout", "-q", "--detach", REV], cwd=src, check=True)
+    subprocess.run(["git", "checkout", "-q", "--detach", revision], cwd=src, check=True)
     api = src / "cmd/oit/httpapi"
     router = api / "router.go"
     anchor = "session := h.routes(deps)"

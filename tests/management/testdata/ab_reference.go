@@ -7,20 +7,19 @@ import (
 	"github.com/hansonyu183/zagent/internal/oit"
 )
 
-type Checks struct{ Allowed, Denied int }
+type Check struct {
+	Number  string
+	Allowed bool
+}
 
-func (h *Host) TrackReference() *Checks {
-	var checks Checks
+func (h *Host) TrackReference() *[]Check {
+	var checks []Check
 	h.local.Receiver.CheckABReference = func(ctx context.Context, b oit.Binding, ledger, number string) error {
-		if number != "AB-1" || ledger != "trial" {
+		if ledger != "trial" {
 			panic("unexpected reference")
 		}
 		err := oit.CheckABReference(ctx, b, ledger, number)
-		if err != nil {
-			checks.Denied++
-		} else {
-			checks.Allowed++
-		}
+		checks = append(checks, Check{number, err == nil})
 		return err
 	}
 	return &checks

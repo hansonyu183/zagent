@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"os"
 
 	"github.com/hansonyu183/oit-go/internal/firstsend"
 	"github.com/hansonyu183/oit-go/internal/usecase"
@@ -11,7 +13,10 @@ import (
 
 func (run *channelRun) scenario() {
 	checks := run.host.TrackReference()
-	input := firstsend.Request{ClientRequestID: "one", Entry: "business", Text: "核对收货 cold-marker", Context: firstsend.Context{Document: &firstsend.Document{Ledger: "trial", Type: "AB", Number: "AB-1"}}}
+	input := firstsend.Request{ClientRequestID: "one", Entry: "business", Text: "核对收货 cold-marker"}
+	if err := json.NewDecoder(os.Stdin).Decode(&input.Context); err != nil {
+		log.Fatal(err)
+	}
 	first := run.send(input, "probe status wake probe deliver read")
 	input.Entry = "chat"
 	if first.State != "completed" || first.Reply != "recorded" || run.send(input, "probe read") != first {
@@ -32,8 +37,11 @@ func (run *channelRun) scenario() {
 	if err != nil || target == nil {
 		log.Fatal("receiver unavailable")
 	}
-	if reply, err := target.Read(ctx, first.MessageID, first.ConversationID, proof); err == nil || reply != "" || checks.Allowed != 3 || checks.Denied != 1 || run.host.Calls != 1 {
+	if reply, err := target.Read(ctx, first.MessageID, first.ConversationID, proof); err == nil || reply != "" || run.host.Calls != 1 {
 		log.Fatal("receiver failed to deny on original reference")
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(checks); err != nil {
+		log.Fatal(err)
 	}
 	log.Print("source restriction denied Dispatch and signed Receiver.Read, one execution")
 }

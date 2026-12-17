@@ -1,5 +1,6 @@
 """AB-only fixture in a disposable integration tree. See docs/oit-entry.md."""
 
+import argparse
 import json
 import os
 import secrets
@@ -12,13 +13,15 @@ from urllib.request import Request, urlopen
 
 from tests.freehand.linked import OIT, OIT_ADDR, sql, start
 from tests.freehand.quota import governance, management
-from tests.management.channel import build, install
+from tests.management.channel import REV, build, install
 from tests.tools.acceptance import docker
 
+SELECTION_REV = "8d8cb06a8a677a3dfe3c07b5178816d651c9881c"
 
-def verify(stack):
+
+def verify(stack, selection):
     assert not docker("ps", "-aq")
-    root, src = build(stack, "ab")
+    root, src = build(stack, "ab", SELECTION_REV if selection else REV)
     settings = {k: os.environ[k] for k in ("ZAGENT_SOCKET", "ZAGENT_IMAGE")}
     settings["ZAGENT_FREEHAND_GATEWAY"] = "https://gateway.test/v1"
     home, env = management(stack, OIT_URL=OIT, **settings)
@@ -78,32 +81,60 @@ def verify(stack):
         assert tool.poll() is None
         time.sleep(.05)
     assert path.is_socket()
-    request = Request(OIT + "/api/v1/sup/v_ab/by-number/AB-1",
-                      headers={**headers, "Authorization": "Bearer " + sessions["worker"]["token"]})
     ledger = dict(host, PGDATABASE="ledger")
-    with urlopen(request) as res:
-        assert [json.load(res)["nativeAmount"]] == sql(ledger, "SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id=1")
+    doc = dict(ledger="trial", type="AB", number="AB-1")
+    context = {"document": doc}
+    if selection:
+        # First row stays visible. The second loses access through the creator scope.
+        sql(ledger, """INSERT INTO isolated.ebs_v VALUES (4,'AB-2','AB','20260102','A','manager');
+                    INSERT INTO isolated.ebs_vr VALUES (4,'S1','W','CNY',15)""")
+        context = {"selection": [dict(doc, number="AB-2", id="4"), dict(doc, id="1")]}
+
+    def check_amount(number, voucher_id):
+        request = Request(OIT + "/api/v1/sup/v_ab/by-number/" + number,
+                          headers={**headers, "Authorization": "Bearer " + sessions["worker"]["token"]})
+        with urlopen(request) as res:
+            stored = sql(ledger, f"SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id={voucher_id}")
+            assert [json.load(res)["nativeAmount"]] == stored
+
+    check_amount("AB-1", 1)
+    if selection:
+        check_amount("AB-2", 4)
     with subprocess.Popen([root / "dispatch", "-config", config], env=host, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as proc:
+        print(json.dumps(context), file=proc.stdin, flush=True)
         assert proc.stdout.readline().strip() == "retry verified"
         sql(ledger, """INSERT INTO isolated.mup_user_limit VALUES(1,'worker','v_ab','visible_create_user_id');
                     INSERT INTO isolated.mup_user_limit_val VALUES(1,'manager')""")
         try:
-            urlopen(request).close()
+            check_amount("AB-1", 1)
             raise AssertionError("AB still visible")
         except HTTPError as exc:
             assert exc.code == 404
-        proc.communicate("restricted\n", timeout=30)
+        if selection:
+            check_amount("AB-2", 4)
+        trace, _ = proc.communicate("restricted\n", timeout=30)
         assert proc.returncode == 0 and tool.poll() is None
     assert sql(ledger, "SELECT create_user_id FROM isolated.ebs_v WHERE voucher_no='AB-1'") == ["worker"]
-    sent = sql(dict(host, PGDATABASE="channel"), """SELECT message_id,conversation_id,fingerprint
-        FROM oit_channel.first_send WHERE attempted AND entry='business' AND ab_number='AB-1'""")
-    got = sql(dict(host, PGDATABASE="inbox"), """SELECT message_id,conversation,fingerprint
-        FROM freehand_messages WHERE agent='alice' AND ab_number='AB-1' AND reply='recorded'""")
+    # Delivery, first read and cross-entry retry each authorize every row in order.
+    allowed = [dict(Number=row["number"], Allowed=True) for row in context.get("selection", [doc])]
+    assert json.loads(trace) == allowed * 3 + allowed[:-1] + [dict(Number="AB-1", Allowed=False)]
+    refs = "ab_selection" if selection else "ab_number"
+    sent = sql(dict(host, PGDATABASE="channel"), f"""SELECT message_id,conversation_id,fingerprint,{refs}
+        FROM oit_channel.first_send WHERE attempted AND entry='business'""")
+    got = sql(dict(host, PGDATABASE="inbox"), f"""SELECT message_id,conversation,fingerprint,{refs}
+        FROM freehand_messages WHERE agent='alice' AND reply='recorded'""")
     assert len(sent) == 1 and sent == got
-    print("one matching AB handoff, retry read only, original access 200 -> 404")
+    stored = sent[0].split("|", 3)[3]
+    if selection:
+        assert json.loads(stored) == context["selection"]
+    else:
+        assert stored == doc["number"]
+    print(len(allowed), "AB references in order, one execution, retry read only, whole reply withheld")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--selection", action="store_true")
     with ExitStack() as stack:
-        verify(stack)
+        verify(stack, parser.parse_args().selection)
