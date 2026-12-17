@@ -1,0 +1,132 @@
+package sandbox
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const Schema = `CREATE TABLE IF NOT EXISTS sandbox_schedule(
+ agent text PRIMARY KEY,idle_seconds integer NOT NULL DEFAULT 1800,
+ resident boolean NOT NULL DEFAULT false,active boolean NOT NULL DEFAULT false,
+ touched timestamptz NOT NULL DEFAULT now());
+ CREATE TABLE IF NOT EXISTS sandbox_events(
+ at timestamptz NOT NULL DEFAULT now(),agent text NOT NULL,action text NOT NULL,code integer NOT NULL);`
+
+func Managed(db *pgxpool.Pool, socket, image string, isAdmin func(*http.Request) bool) http.Handler {
+	m := newManager(socket, image)
+	m.db = db
+	return m.routes(isAdmin)
+}
+
+type policy struct {
+	Idle     int  `json:"idleSeconds"`
+	Resident bool `json:"resident"`
+}
+
+func (m *manager) scheduled(w http.ResponseWriter, r *http.Request, id, action string) {
+	var p policy
+	if action == "policy" && r.Method == "PUT" {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&p) != nil || dec.Decode(new(any)) != io.EOF || p.Idle < 1 || p.Idle > 2147483647 {
+			w.WriteHeader(400)
+			return
+		}
+	}
+	ctx := r.Context()
+	tx, err := m.db.Begin(ctx)
+	if err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	defer tx.Rollback(context.Background())
+	if _, err = tx.Exec(ctx, "INSERT INTO sandbox_schedule(agent) VALUES($1) ON CONFLICT DO NOTHING", id); err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	var current policy
+	if tx.QueryRow(ctx, "SELECT idle_seconds,resident FROM sandbox_schedule WHERE agent=$1 FOR UPDATE", id).Scan(&current.Idle, &current.Resident) != nil {
+		w.WriteHeader(503)
+		return
+	}
+	c, code := m.inspect(ctx, id)
+	if code != 200 {
+		w.WriteHeader(code)
+		return
+	}
+	if action == "policy" {
+		if r.Method != "PUT" {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(current)
+			return
+		}
+		_, err = tx.Exec(ctx, "UPDATE sandbox_schedule SET idle_seconds=$2,resident=$3 WHERE agent=$1", id, p.Idle, p.Resident)
+		code = 204
+	} else {
+		code = m.change(ctx, id, c, action, resources{})
+		if code == 204 {
+			_, err = tx.Exec(ctx, "UPDATE sandbox_schedule SET active=$2,touched=clock_timestamp() WHERE agent=$1", id, action != "stop" && action != "rebuild")
+		}
+	}
+	if err != nil || tx.Commit(ctx) != nil {
+		w.WriteHeader(503)
+		return
+	}
+	w.WriteHeader(code)
+}
+
+const due = "active AND (resident OR touched+idle_seconds*interval '1 second'<=now())"
+
+// Reconcile uses the same row lock as wake and administrative stop. Recheck
+// the deadline after acquiring it so a concurrent heartbeat always wins.
+func Reconcile(ctx context.Context, db *pgxpool.Pool, socket string) error {
+	rows, err := db.Query(ctx, "SELECT agent FROM sandbox_schedule WHERE "+due)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	m := newManager(socket, "")
+	defer m.client.CloseIdleConnections()
+	for _, id := range ids {
+		err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+			var resident bool
+			err := tx.QueryRow(ctx, "SELECT resident FROM sandbox_schedule WHERE agent=$1 AND "+due+" FOR UPDATE", id).Scan(&resident)
+			if err == pgx.ErrNoRows {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			c, code := m.inspect(ctx, id)
+			action := "stop"
+			if resident {
+				action = "wake"
+				if c.State.Status == "running" {
+					return nil
+				}
+			}
+			if code == 200 {
+				code = m.change(ctx, id, c, action, resources{})
+			}
+			if code == 204 && !resident {
+				if _, err = tx.Exec(ctx, "UPDATE sandbox_schedule SET active=false WHERE agent=$1", id); err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec(ctx, "INSERT INTO sandbox_events(agent,action,code) VALUES($1,$2,$3)", id, action, code)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
