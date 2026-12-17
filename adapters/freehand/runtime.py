@@ -100,8 +100,7 @@ def run():
                     result = event
             code = child.wait()
         finally:
-            if child.poll() is None:
-                child.send_signal(signal.SIGINT)
+            interrupt()
     if code in (130, -signal.SIGINT):
         audit("cancelled", session=sid)
         emit("cancelled", session=sid)
