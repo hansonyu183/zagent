@@ -94,7 +94,7 @@ type acceptanceClient struct {
 	ledger, Token, CSRF string
 }
 
-func (c acceptanceClient) call(path string, body *bytes.Buffer, out any) {
+func (c acceptanceClient) expect(path string, body *bytes.Buffer, out any, want int) {
 	t := c.t
 	t.Helper()
 	method := "GET"
@@ -115,10 +115,12 @@ func (c acceptanceClient) call(path string, body *bytes.Buffer, out any) {
 	resp, err := http.DefaultClient.Do(req)
 	must(t, err)
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != want {
 		t.Fatalf("%s: HTTP %d", path, resp.StatusCode)
 	}
-	must(t, json.NewDecoder(resp.Body).Decode(out))
+	if out != nil {
+		must(t, json.NewDecoder(resp.Body).Decode(out))
+	}
 }
 
 func LoginAs(t *testing.T, ledger, operator string) acceptanceClient {
@@ -127,10 +129,10 @@ func LoginAs(t *testing.T, ledger, operator string) acceptanceClient {
 	var body bytes.Buffer
 	must(t, json.NewEncoder(&body).Encode(map[string]string{"operator": operator, "password": "abc123"}))
 	var login struct{ Token, CSRFToken string }
-	c.call("_session/signin", &body, &login)
+	c.expect("_session/signin", &body, &login, 200)
 	c.Token, c.CSRF = login.Token, login.CSRFToken
 	var who struct{ Ledger, Operator string }
-	c.call("_session", &bytes.Buffer{}, &who)
+	c.expect("_session", &bytes.Buffer{}, &who, 200)
 	if who.Ledger != ledger || who.Operator != operator {
 		t.Fatal("unexpected operator")
 	}
@@ -142,7 +144,7 @@ func ReceiptAmount(t *testing.T, ledger string, db *pgxpool.Pool) string {
 	t.Helper()
 	c := LoginAs(t, ledger, "worker")
 	var receipt struct{ NativeAmount string }
-	c.call("sup/v_ab/by-number/AB-1", &bytes.Buffer{}, &receipt)
+	c.expect("sup/v_ab/by-number/AB-1", &bytes.Buffer{}, &receipt, 200)
 	var stored string
 	must(t, db.QueryRow(context.Background(), "SELECT amount::text FROM isolated.ebs_vr WHERE voucher_id=1").Scan(&stored))
 	if receipt.NativeAmount != stored {
@@ -151,13 +153,19 @@ func ReceiptAmount(t *testing.T, ledger string, db *pgxpool.Pool) string {
 	return stored
 }
 
+// ReceiptRefusal uses a fresh employee session independent of the tool grant.
+func ReceiptRefusal(t *testing.T, ledger string, want int) {
+	t.Helper()
+	LoginAs(t, ledger, "worker").expect("sup/v_ab/by-number/AB-1", &bytes.Buffer{}, nil, want)
+}
+
 // RevokeAtIssuer leaves the platform's cached binding untouched.
 func RevokeAtIssuer(t *testing.T, ledger, agent, operator string) {
 	var body bytes.Buffer
 	must(t, json.NewEncoder(&body).Encode(map[string]string{"agent": agent, "operator": operator}))
 	c := acceptanceClient{t: t, ledger: ledger}
 	var reply struct{ State string }
-	c.call("_agent/revoke", &body, &reply)
+	c.expect("_agent/revoke", &body, &reply, 200)
 	if reply.State != "revoked" {
 		t.Fatal("issuer revoke failed")
 	}

@@ -4,6 +4,7 @@ cd "$(dirname "$0")/../.."
 : "${PGHOST:?use an isolated local PostgreSQL instance}"
 case "${1:-identity}" in
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
+  confirmation) export ZA39_PORT=39467; suite=(-run '^TestABConfirmation$' ./internal/management) ;;
   recovery) export ZA39_PORT=39552; suite=(-run '^TestOITRecovery$' ./internal/recovery) ;;
   configuration) export ZA39_PORT=39526 ZAGENT_CONFIG_RESTORE_TEST=1; suite=(-run '^TestConfigurationRecovery$' ./internal/recovery) ;;
   *) exit 2 ;;

@@ -133,4 +133,24 @@ psql -XAtc 'SELECT request_key,state,decided_at IS NOT NULL,consumed_at IS NOT N
 
 2026-12-17，基线 8f5446c、Go 1.26.6、PostgreSQL 18.4。数据库及测试进程重启后，确认 ID 前缀 8022be30 仍为 waiting。并发重复决定和并发重复消费各一次成功、一次冲突。错误处理人、同名跨账套、含糊意图、错误请求键、操作或目标或参数或基线变更均未获准。独立 SQL 回读三条记录分别为 consumed、rejected、approved，拒绝后反向决定无效，停用或撤权后未消费。
 
-身份核验与来源回读由测试提供合成结果，未实现真实员工证明签发验签、来源现权及基线查询。未联验 B 侧执行，未产生业务写入。以上仅为草稿内部能力。
+本节并发测试使用合成的身份与来源证据。下节另验 AB 按号读取的来源现权。真实员工决定证明和写入基线仍缺，未联验 B 侧执行。
+
+### #46 AB 只读确认的来源复核
+
+[确认测试](../internal/management/confirmation_oit_test.go)复用 [#39 受信工具](../internal/oit/read.go) 和 [oit-go #235](https://github.com/hansonyu183/oit-go/pull/235) 发布的 `identity-ab-v1` 本人核验、`sup.v_ab.by-number` 按号读取。使用本机专用 PostgreSQL，设置 PGUSER、PGPASSWORD，确保 39467 端口空闲，默认只读构建相邻的 oit-go 检出。
+
+```sh
+PGHOST=127.0.0.1 PGPORT=5499 tests/oit/identity.sh confirmation
+```
+
+两个合成账套使用同名操作员和同号单据。登记、决定、消费时的 current 回调均调用 [工具测试侧](../tests/oit/abprobe/fixture.go) 的 Receipts，指定单一账套，每次从封存授权重新换取凭证。成功时核对返回身份，并将读取结果与另行登录的本人 API 及账套 SQL 比较。工具和 D 在同一测试进程内按包分工，独立启动真实 oit-go。工具侧保管凭证、原始结果和本轮随机摘要密钥。回调仅返回核对过的绑定与操作、单号和金额的带密钥摘要或错误。单号是唯一查询参数。金额摘要仅在本轮核对此只读结果，不能作为单据版本或写入基线。
+
+2026-12-17，ZAgent d5f9f85 上新增测试，oit-go 723d79c 干净检出，Go 1.26.6、PostgreSQL 18.4、macOS arm64。三条请求先通过合成批准。独立连接回读确认记录、决定时间和仍有效的绑定。两次收窄来源权限后，验收端分别核对角色、创建人范围及原单仍存在。
+
+| 批准后对照 | 独立本人 API 与工具读取 | 确认记录前缀及结果 |
+|---|---|---|
+| east 撤销角色的 AB 读取权 | 403，Receipts 返回 ErrDenied，无数据 | 4a30afd7 保持 approved，无消费时间 |
+| east 已撤权，west 权限不变 | 200，工具结果与 API、SQL 一致 | aee585cc 为 consumed，有消费时间 |
+| west 保留角色读取权，创建人范围排除原单 | 404，Receipts 返回 ErrUnavailable，无数据 | c4b56aa8 保持 approved，无消费时间 |
+
+404 本身不能证明撤权或记录不存在，来源无法核实时不得消费。员工明确意图仍由测试提供，登录只用于身份及读取验证。未新增路由，未接 B 的执行链或验证业务提交，未写业务单据。

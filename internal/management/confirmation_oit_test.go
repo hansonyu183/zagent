@@ -1,0 +1,93 @@
+package management
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"testing"
+
+	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/tests/oit"
+	"github.com/hansonyu183/zagent/tests/oit/abprobe"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestMain(m *testing.M) { oittest.Run(m) }
+
+func TestABConfirmation(t *testing.T) {
+	name := os.Getenv("ZA39_DATABASE")
+	if name == "" {
+		t.Skip("run tests/oit/identity.sh confirmation")
+	}
+	ctx := context.Background()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := pgxpool.New(ctx, "dbname="+name)
+	check(err)
+	defer db.Close()
+	check(Register(http.NewServeMux(), db, ""))
+	const agent = "buyer"
+	tool := abprobe.New(t, db, agent)
+	_, err = db.Exec(ctx, `INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES('buyer','test','east','worker',true);
+ INSERT INTO gov_templates VALUES('read','{"tool:oit":"allow","operation:oit:sup.v_ab.by-number":"confirm"}');
+ INSERT INTO gov_assignments VALUES('agent:buyer','read')`)
+	check(err)
+	requests := map[string]string{"revoked": "east", "control": "west", "hidden": "west"}
+	store := confirmations{db: db, current: func(ctx context.Context, key string) (operationEvidence, error) {
+		b := oit.Binding{Agent: agent, Identity: oit.Identity{Ledger: requests[key], Operator: "worker"}}
+		number, projection, err := tool.Read(ctx, b)
+		if err != nil {
+			return operationEvidence{}, err
+		}
+		// The number is the target and the only parameter. The projection is
+		// evidence for this read only, never a version for a business write.
+		return operationEvidence{Binding: b, Operation: "operation:oit:sup.v_ab.by-number", Target: number, Parameters: number, Baseline: projection}, nil
+	}}
+	approve := func(key string) string {
+		t.Helper()
+		r, err := store.wait(ctx, key)
+		check(err)
+		// Synthetic explicit decision only. No login is treated as intent.
+		store.verify = func(_ context.Context, id, proof string) (oit.Identity, string, error) {
+			if id != r.ID || proof != "fixture-approval" {
+				return oit.Identity{}, "", oit.ErrDenied
+			}
+			return oit.Identity{Ledger: requests[key], Operator: "worker"}, "approved", nil
+		}
+		check(store.decide(ctx, r.ID, "fixture-approval"))
+		return r.ID
+	}
+	revoked := approve("revoked")
+	control := approve("control")
+	hidden := approve("hidden")
+	tool.Restrict("east")
+	if err := store.consume(ctx, revoked, "revoked"); !errors.Is(err, oit.ErrDenied) {
+		t.Fatal("role revocation", err)
+	}
+	check(store.consume(ctx, control, "control"))
+	tool.Restrict("west")
+	if err := store.consume(ctx, hidden, "hidden"); !errors.Is(err, oit.ErrUnavailable) {
+		t.Fatal("creator visibility", err)
+	}
+
+	observer, err := pgx.Connect(ctx, "dbname="+name)
+	check(err)
+	defer observer.Close(ctx)
+	for key, id := range map[string]string{"revoked": revoked, "control": control, "hidden": hidden} {
+		var state string
+		var consumed bool
+		check(observer.QueryRow(ctx, `SELECT c.state,c.consumed_at IS NOT NULL FROM management_confirmations c
+ JOIN oit_bindings b ON b.agent='buyer' AND b.ledger=$3 AND b.operator='worker' AND b.state='active'
+ WHERE c.request_key=$1 AND c.id=$2 AND c.decided_at IS NOT NULL`, key, id, requests[key]).Scan(&state, &consumed))
+		if key == "control" && (state != "consumed" || !consumed) || key != "control" && (state != "approved" || consumed) {
+			t.Fatal(key, state, consumed)
+		}
+		t.Logf("%s %.8s %s consumed=%t", key, id, state, consumed)
+	}
+}
