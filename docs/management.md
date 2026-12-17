@@ -98,7 +98,7 @@ Web 打开“个人偏好”，填写 Agent 编号后查询。CLI 使用相同�
 
 下述隔离环境另建空库 za44access，运行 `PGDATABASE=za44access go test -race -count=1 -run '^TestMemoryAccess$' ./internal/management`。该测试使用真实员工登录和绑定，宿主客户端只核对调用参数并返回合成偏好，未接入私有库。
 
-Web 与 CLI 定向对照使用下述专用环境，另建空库 za44ui，构建 web/dist 与 zagentctl 后设置 ZA44_CLI 为二进制绝对路径。运行 `PGDATABASE=za44ui go test -race -count=1 -run '^TestMemoryClients$' ./internal/management`。Playwright Chromium 和 CLI 各自登录，按两端操作编号回读审计。仅宿主偏好返回使用合成数据。
+Web 与 CLI 的联通验收沿用独立只读宿主的环境。按上文构建 web/dist 并安装 Playwright 对应的 Chromium，运行 `python3 -B -m tests.runtime.preferences --clients`。此模式仅运行两端对照，启动标准 zagent、zagent-preferences 和独立 oit-go。员工与本地管理员分别查阅同一项当前偏好，核对员工越界拒绝、忘记后的空版本和读端停止后的 503。按操作编号配对回读管理审计。写入使用合成身份的 Inbox 命令，未接真实员工写入渠道。
 
 ### 隔离登录复验
 

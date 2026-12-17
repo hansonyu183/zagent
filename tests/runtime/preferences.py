@@ -1,11 +1,13 @@
 """Real manager, OIT login and read-only host. Two isolated PostgreSQL clusters."""
 from contextlib import ExitStack
 from functools import partial
+import argparse
 import json
 import socket
 from pathlib import Path
 import tempfile
 import subprocess
+from uuid import UUID
 
 from tests.freehand.inbox import private_database
 from tests.freehand.linked import OIT, bind, sql, start
@@ -14,7 +16,38 @@ from tests.scheduler.acceptance import wait
 from tests.tools.acceptance import http
 
 
-def verify(stack):
+def clients(root, manager, seed, host):
+    seed("edit")
+    base = "http://127.0.0.1:" + manager["ZAGENT_PORT"]
+    with subprocess.Popen(["node", "web/memory-test.mjs", base, root / "zagentctl"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as runner:
+        def resume(text):
+            print(text, file=runner.stdin, flush=True)
+
+        resume(manager["ZAGENT_PASSWORD"])
+        codes = []
+        for line in runner.stdout:
+            event = json.loads(line)
+            if event == "forget":
+                seed("forget")
+                resume("done")
+            elif event == "stop":
+                host.terminate()
+                host.wait(timeout=10)
+                resume("done")
+            else:
+                web, cli, code = event
+                codes.append(code)
+                assert sql(manager, f"""SELECT code FROM management_operations w
+                    JOIN management_operations c USING(actor, action, code, status)
+                    WHERE w.id='{UUID(web)}' AND c.id='{UUID(cli)}' AND w.id<>c.id
+                      AND action='GET /memory/{{agent}}'""") == [str(code)]
+        assert runner.wait() == 0
+        assert codes == [200, 403, 200, 200, 503]
+        print("Web and CLI audit pairs", codes)
+
+
+def verify(stack, *, use_clients=False):
     private, writer = private_database(stack, "/tmp")
     path = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))) / "preferences"
     root, manager = management(stack, OIT_URL=OIT, ZAGENT_PREFERENCES_SOCKET=str(path))
@@ -34,6 +67,17 @@ def verify(stack):
         GRANT SELECT(agent,kind) ON oit_agents TO lookup;
         GRANT SELECT(id,owner_id,enabled) ON gov_agents TO lookup""")
     assert sql(manager, "SELECT count(*) FROM management_confirmations") == ["0"]
+    def reader():
+        env = dict(PGHOST=str(root), PGDATABASE="postgres", PGUSER="lookup",
+                   ZAGENT_PREFERENCES_SOCKET=str(path),
+                   ZAGENT_PREFERENCES_DSN=f"host={private} user=projection dbname=postgres")
+        host = start(stack, env, root / "reader")
+        wait(path.is_socket)
+        return host
+
+    if use_clients:
+        return clients(root, manager, seed, reader())
+
     api = partial(http, port=manager["ZAGENT_PORT"])
     employee = api("/sessions", dict(ledger="trial", operator="worker", password="abc123"))["token"]
     admin = api("/sessions", dict(operator="admin", password=manager["ZAGENT_PASSWORD"]))["token"]
@@ -43,11 +87,7 @@ def verify(stack):
         assert result == (dict(version=version, preferences=values) if code == 200 else None)
 
     read(admin, 503)
-    env = dict(PGHOST=str(root), PGDATABASE="postgres", PGUSER="lookup",
-               ZAGENT_PREFERENCES_SOCKET=str(path),
-               ZAGENT_PREFERENCES_DSN=f"host={private} user=projection dbname=postgres")
-    host = start(stack, env, root / "reader")
-    wait(path.is_socket)
+    host = reader()
     read(employee)
     seed("edit")
     read(employee, version=2, 格式="列表")
@@ -98,5 +138,7 @@ def verify(stack):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--clients", action="store_true", help="compare Web and CLI on the live host")
     with ExitStack() as stack:
-        verify(stack)
+        verify(stack, use_clients=parser.parse_args().clients)
