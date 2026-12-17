@@ -296,9 +296,9 @@ func TestCollaboration(t *testing.T) {
 	}))
 
 	id, want = ask("bob", batch("alice", "unbind"))
-	unbound := review(id, "alice", want)
+	inspect(id, want.TaskID, "alice", true, want)
 	check(identities.Stop(ctx, oit.Binding{Agent: "alice", Identity: users["alice"]}, oit.Unbound))
-	denied(apply(unbound, &unbound))
+	denied(decide(id, "alice", "approved"))
 	inspect(id, want.TaskID, "alice", true, none)
 	inspect(id, want.TaskID, "alice", false, none)
 }
