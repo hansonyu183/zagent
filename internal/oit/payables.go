@@ -51,7 +51,7 @@ func (s *Service) InitializePayables(ctx context.Context, p BrowserSession) erro
 
 func (f PayableFilters) Valid() bool {
 	day, err := time.Parse(time.DateOnly, f.DueThrough)
-	return err == nil && time.Date(day.Year(), day.Month()-3, 1, 0, 0, 0, 0, time.UTC).Year() > 0 && f.Supplier != "" &&
+	return err == nil && time.Date(day.Year(), day.Month()-3, 1, 0, 0, 0, 0, time.UTC).Year() > 0 &&
 		utf8.ValidString(f.Supplier) && validCode(f.Supplier, 16)
 }
 

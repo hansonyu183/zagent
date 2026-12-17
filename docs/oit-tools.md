@@ -50,7 +50,7 @@ sup 的列表仅传单据日期，按降序游标读完。省略宿主条件 sup
 
 2026-12-17 以 Go 1.26.6 和干净 ea08acb 跑真实处理器与独立工具进程，无模型。复用 #91 的 4f88c2c 合成样本。login 读到 23、22、21 三单，独立浏览器 API 对照日期列表，S1 的两单三行逐行核 SQL，撤权后原管道拒绝，新登录不再列出。专用 PGHOST 下 `tests/oit/identity.sh dx` 使用回环 39498，部门 B，当前和截至 20261216 均为三组、29 笔，分别净额 1322.25 和 1299.99。按原值汇总，保留负余额及零净额组。两种口径逐组逐笔对照独立 API 与 SQL 的标识和余额，撤权拒绝。contracts 复验停管理、61 秒后续接及确认不披露，payables 复验原筛选与撤权。
 
-隔离复跑用 `MYSQL_HOME` 指向本机 MySQL 发行目录，`OIT_SRC` 指向干净的 oit-go 检出，`ZA43_EMPTY_DDL` 指向受信的 [#35 空表](research/oit-go.md#复跑-29-p0) SQL，另含 app_obj_source_list 和 app_obj_source 空表及上游 tests/firstsend/browser_ab.sql 的详情列。只含建表语句，不含选库、数据或权限。沿用 #91 的合成登录和创建人限制，运行 [tests/oit/login_catalog.sh](../tests/oit/login_catalog.sh)。使用私有 socket 新建两种数据库和回环 39496，服务仅有合成业务库 SELECT。2026-12-17 在 oit-go 8d8cb06、MySQL 8.0.41 合成空表和 PostgreSQL 18.4 验证。SQL 独立核 sup/v_ab、AB 和 reader 的 A，重登前在一次性库移除该权限，旧响应和新登录都不能列工具。
+隔离复跑用 `MYSQL_HOME` 指向本机 MySQL 发行目录，`OIT_SRC` 指向干净的 oit-go 检出，`ZA43_EMPTY_DDL` 指向受信的 [#35 空表](research/oit-go.md#复跑-29-p0) SQL，另含 app_obj_source_list 和 app_obj_source 空表及上游 tests/firstsend/browser_ab.sql 的详情列。只含建表语句，不含选库、数据或权限。沿用 #91 的合成登录和创建人限制，运行 [tests/oit/login_catalog.sh](../tests/oit/login_catalog.sh)。使用私有 socket 新建两种数据库和回环 39496，服务仅有合成业务库 SELECT。本轮使用 MySQL 8.0.41 合成空表和 PostgreSQL 18.4。SQL 独立核 sup/v_ab、AB 和 reader 的 A。只接受当次登录投影，不得重放历史登录响应来刷新目录。
 
 ### 在线本人应付明细与来源复核
 
@@ -131,7 +131,7 @@ TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工
 ## 未通过项
 
 1. 发布清单标记 partial。缺动态账套完整组合、服务装配、请求体子操作及全量人员权限投影。脚本与权限管理已有在线描述，仍缺 Agent 映射和离线范围。其他报表和写操作不开放。不得以登录资源、原始角色行、管理员标记或浏览器重叠路径补权。
-2. 独立工具侧只适配上述五项在线工具及原生按号读取。正式员工渠道与同版管理确认集成仍依赖 #67，默认构建无管理适配器时确认操作暂停。此前合成客户端、Freehand 和固定管理候选的证据单列，未计作当前整套员工渠道联验。
+2. 独立工具侧只适配上述五项在线工具及原生按号读取。正式员工渠道与同版管理确认集成仍依赖 #67，默认构建无管理适配器时确认操作暂停。本轮临时组合 #67 c423e8b 与 B 候选，在 ea08acb 运行 wait，管理中断、原键对账、同一等待 ID、未批准不交付通过。此前合成客户端、Freehand 和固定管理候选的证据单列，未计作当前整套员工渠道联验。
 
 ## 单张 AB 引用现权复核（#43、#40）
 
