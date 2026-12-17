@@ -1,4 +1,4 @@
-"""Private #121 + #122 integration tree only. Four fresh 256 MiB quota volumes."""
+"""Private #120 + #121 + #122 integration tree only. Four fresh 256 MiB quota volumes."""
 
 import json
 import os
@@ -70,22 +70,26 @@ def verify(stack):
     def evidence(pending):
         rows, calls = [], {a: [] for a in targets}
         for sender, target in RESPONDER.items():
-            for mode in ("send", "pause", "revoke"):
+            for mode in ("send", "pause", "revoke", "expire"):
                 task = sender + "-" + mode
                 state = "pending" if pending else ("revoked" if mode == "revoke" else "approved")
                 actor = "" if pending else OWNERS.get(target, target)
                 paused = "t" if not pending and mode == "pause" else "f"
-                rows.append("|".join((task, sender, target, state, actor, paused)))
+                batch = "waiting" if pending else {"send": "done", "expire": "held"}.get(mode, "denied")
+                attempt = "1" if pending else ("3" if mode == "expire" else "2")
+                rows.append("|".join((task, sender, target, state, actor, paused, batch, attempt)))
                 if not pending:
                     calls[target].append(f"{task} work ping")
                     if mode == "send":
                         calls[sender].append(f"{task} return pong-{task}")
         records = sql(host, """
-            SELECT r.id,r.task_id,b.id,b.occurrence,r.requester,r.responder,r.state,r.decided_by,t.paused
+            SELECT r.id,r.task_id,b.id,b.occurrence,r.requester,r.responder,r.state,r.decided_by,t.paused,b.state,b.attempt
             FROM collaboration_requests r JOIN collaboration_tasks t ON t.id=r.task_id
             JOIN scheduler_batches b ON (b.id,b.agent,b.plan,b.occurrence)=(t.batch_id,t.agent,t.plan,t.occurrence)
             WHERE t.owner=r.responder AND b.agent=r.responder AND b.plan='echo'
-              AND b.state='queued' AND b.attempt=0
+              AND b.collaboration_id=t.id AND b.expires IS NULL
+              AND b.operation_ref=CASE WHEN r.state='pending' THEN '' ELSE r.id::text END
+              AND (b.evidence='received')=(b.state='done')
               AND (r.decided_at IS NULL)=(r.state='pending') AND (r.stopped_at IS NOT NULL)=(r.state='revoked')
               AND r.scope::text NOT LIKE '%pong-%'
             ORDER BY b.occurrence
