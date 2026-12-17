@@ -29,3 +29,9 @@ CREATE TABLE IF NOT EXISTS scheduler_batches (
  UNIQUE(agent,plan,occurrence)
 );
 CREATE INDEX IF NOT EXISTS scheduler_pending ON scheduler_batches(agent,state,available);
+
+CREATE TABLE IF NOT EXISTS scheduler_host (
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+ capacity integer NOT NULL DEFAULT 10 CHECK(capacity>0)
+);
+INSERT INTO scheduler_host DEFAULT VALUES ON CONFLICT DO NOTHING;
