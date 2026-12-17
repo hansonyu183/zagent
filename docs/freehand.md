@@ -197,17 +197,29 @@ docker image rm za40:native
 
 仅覆盖同一员工共享首发映射的两个入口。#269 固定版 4b1957c 的 Dispatch 对已标记 attempted 的记录只回读。映射缺失或尚未标记时仍可能发起交付，不能用于只读恢复扫描。该版本缺少只按本人和原键、消息及会话 ID 查已有记录的接口。不据此恢复在线发布、重发或清除未决。
 
+### 员工渠道构建（#46）
+
+在本仓库根目录设置 OIT_SRC 指向含 [oit-go #269 的 6bc849f](https://github.com/hansonyu183/oit-go/blob/6bc849f/docs/channel-dispatch.md) 的本地仓库，使用 Go 1.26.6 运行 [`adapters/channel/build.sh "$OUT"`](../adapters/channel/build.sh)，OUT 为受信宿主上的新目录。只读导出固定的 oit-go 源码，在临时 Go 工作区直接编译当前 ZAgent 检出。员工宿主保留 #149 的私库检查及 #170 的启动周期检查。不要用旧测试配方替换 probe.go。仅在命令成功后使用输出。
+
+- `channel.sql` 仅用于初始化独立空渠道库。`inbox.sql` 来自当前 freehand.Schema，沿用停机备份和升级约束。禁止清空原映射、收件或未决记录。构建不连接数据库或安装服务。
+- 按[员工终端契约](https://github.com/hansonyu183/oit-go/blob/6bc849f/docs/employee-desk.md)由受信启动方运行 `"$OUT/oit-desk" -employee "$OUT/employee" -config "$LEDGER" -employee-host "$HOST" -record "$RECORD"`。私有配置的 PresenceBinary 使用输出目录下 zagent-presence 的绝对路径。按[管理宿主约定](management.md)单独配置本人状态与唤醒套接字。禁止将管理凭据、原件目录或密钥挂入沙箱。
+- 该版本的 Input 和 Reconcile 不携带 [#171 采购办理](aa-current.md)的首份登录原件或执行键。业务引用和“发送”均不能代替原件或员工决定。未接入同次登录及专用工具管道时不得开放采购办理。
+
 ### 员工终端双入口与原件恢复（#46）
 
-按[用户安装验收](freehand-install.md)准备独占引擎、空白 256 MiB 的 za-data-alice 卷、断网回环 host 镜像和空闲的 127.0.0.1:18737。OIT_SRC 指向干净的 [oit-go #271 c2c0a1d](https://github.com/hansonyu183/oit-go/blob/c2c0a1d/docs/employee-desk.md) 检出，须同时包含 #269 4b1957c 对象。运行 `python3 -B -m tests.channel.desk`。沿用上述工作区配方和独立私库，使用合成账套、临时密钥与真实员工登录。终端驱动只输入员工按键。管理进程仅持状态唤醒公钥，员工进程不接收管理员凭据。
+按[用户安装验收](freehand-install.md)准备独占引擎、空白 256 MiB 的 za-data-alice 卷、断网回环 host 镜像和空闲的 127.0.0.1:18737。OIT_SRC 指向上节固定版本的干净检出。运行 `python3 -B -m tests.channel.desk`。使用上述构建入口和独立私库，使用合成账套、临时密钥与真实员工登录。终端驱动只输入员工按键。管理进程仅持状态唤醒公钥，员工进程不接收管理员凭据。
 
 以业务文本首次交办，冷启动后从聊天入口在同一会话续聊。再次启动 oit-desk 和 employee，重新登录并用首份原件执行 -resume。对照终端回复、渠道库原键和两个 ID、收件库、Freehand transcript 和管理审计。预期两轮回复、一次 status 与一次 wake。推理由本地回环模拟。本项只验终端两个文本入口，未覆盖浏览器选取、单据和筛选的外部核权进程或跨系统恢复。-resume 沿用 Dispatch，不能用于只读扫描。
 
 ### 只读对账已完成的终端交办（#46）
 
-沿用上节环境，OIT_SRC 改指向 [oit-go #269 的 6bc849f](https://github.com/hansonyu183/oit-go/blob/6bc849f/docs/employee-desk.md)。执行 `python3 -B -m tests.channel.desk --reconcile`，只运行此分支。终端和员工宿主均从该提交构建。先交付一条业务文本取得真实回执。随后每次重启终端、本人重新登录，以 `-reconcile` 从私有原件取得请求键，输入原消息 ID 和会话 ID。只读路径不提交或展示原文，不使用 `-resume`。
+沿用上节环境。执行 `python3 -B -m tests.channel.desk --reconcile`，只运行此分支。终端和员工宿主均从该提交构建。先交付一条业务文本取得真实回执。随后每次重启终端、本人重新登录，以 `-reconcile` 从私有原件取得请求键，输入原消息 ID 和会话 ID。只读路径不提交或展示原文，不使用 `-resume`。
 
 热态须返回原完成回复，原生会话不变。停下同一沙箱后应提示尚未就绪，不披露回复或启动沙箱。逐次比较原件、两库的消息 ID 与 PostgreSQL 行版本、容器状态和启动时间，并核对没有管理状态或唤醒调用。未就绪保留原件，不据此补投、清除未决或放行业务。
+
+### 登记期间重启（#46、#170）
+
+用相同前置单独执行 `python3 -B -m tests.channel.desk --restart`。一轮真实终端交付完成后，在一次性私库用表锁暂停下一轮登记，确认签名交付已等待写入，再重启同一容器并释放表锁。旧入口不能在新启动周期执行。两份原件分别使用 -reconcile 核对，前一回复仍可读，后一条保持未决。核对私库、原生会话和管理审计。此项不证明在线发布已排空或业务操作已回滚。
 
 ### 员工本人入口（#44）
 
@@ -223,6 +235,6 @@ c.Probe = func(ctx context.Context, a identity.Actor) (AgentEntry, error) {
 }
 ```
 
-每次 Dispatch 用当前员工探测，只有核实休眠才返回空入口。交付使用原签名消息。成功或 Freehand 返回 ErrUnknown 时，渠道适配器分别返回空状态或 unknown，由 Dispatch 复核现权并另签一次 read。明确拒绝、冲突和取消原样返回。回读仍未知时保留未决，不推断未接收或业务已完成。重试保持原键。ErrMemoryChanged 需要新会话，渠道已标记 attempted 的旧请求只能按原 ID 对账。此处没有安装上游启动接线、跨进程传输或管理正文接口。按[用户安装验收](freehand-install.md)准备独立引擎、空 za-data-alice 卷、回环 host 镜像及 OIT_SRC，运行 `python3 -B -m tests.freehand.employee`。只在临时归档内运行 oit-go ae86e70 的真实 Dispatch，使用合成员工、策略和模拟推理。
+每次 Dispatch 用当前员工探测，只有核实休眠才返回空入口。交付使用原签名消息。成功或 Freehand 返回 ErrUnknown 时，渠道适配器分别返回空状态或 unknown，由 Dispatch 复核现权并另签一次 read。明确拒绝、冲突和取消原样返回。回读仍未知时保留未决，不推断未接收或业务已完成。重试保持原键。ErrMemoryChanged 需要新会话，渠道已标记 attempted 的旧请求只能按原 ID 对账。员工终端与宿主的私有连接见上文，管理端不接收正文。按[用户安装验收](freehand-install.md)准备独立引擎、空 za-data-alice 卷、回环 host 镜像及 OIT_SRC，运行 `python3 -B -m tests.freehand.employee`。只在临时归档内运行 oit-go ae86e70 的真实 Dispatch，使用合成员工、策略和模拟推理。
 
 **历史消费**。#89 的 read_delta 对首轮完整原生文本核准，带偏好的输入与签名正文不同。不得去前缀猜原文、扩大许可或把本地命令回执当作原生轮次。枚举会话须限定 native_session 非空。#89 取副本及再次归纳、#143 交接均应将已有可信 Inbox 的 `inbox.ForHistory()` 副本传入消费入口，保留原 Current 和来源核权。逐条回查会话首轮版本，拒绝无首轮、过时版本及控制回执，含失效来源的摘要不可继续投喂。原 Inbox 仍用于本人的签名回读。上述两个草稿仍需在组合时采用该入口，原先直接传 Inbox 不提供版本保护。

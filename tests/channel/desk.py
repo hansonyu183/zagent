@@ -6,12 +6,14 @@ import os
 import pty
 import select
 import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
-from tests.channel.reconcile import workspace
 from tests.freehand.inbox import private_database
-from tests.freehand.linked import archive_oit, sql
+from tests.freehand.linked import sql
+from tests.scheduler.acceptance import wait
 from tests.runtime.first_install import prepare
 from tests.runtime.host import cold_hot
 from tests.tools.acceptance import docker
@@ -24,7 +26,7 @@ def keys():
 
 
 def submit(root, host, record, conversation=None, *, resume=False, original=None, expected_exit=0):
-    args = [root / "desk", "-employee", root / "employee", "-config", root / "ledger",
+    args = [root / "oit-desk", "-employee", root / "employee", "-config", root / "ledger",
             "-employee-host", root / "host", "-record", record]
     if original:
         args.append("-reconcile")
@@ -68,21 +70,52 @@ def submit(root, host, record, conversation=None, *, resume=False, original=None
     return transcript.decode()
 
 
-def verify(stack, reconcile):
-    if reconcile:
-        root, upstream = workspace(stack, "6bc849fb1b91ef70029fd9c8af1590bcbbae3c6d")
-        desk = upstream
-    else:
-        root, upstream = workspace(stack)
-        desk = root / "terminal"
-        archive_oit(desk, "c2c0a1db25fe802e7c41b6ccffd7c1d7ab25405c")
-    subprocess.run(["go", "build", "-o", root / "desk", "./cmd/oit-desk"], cwd=desk,
-                   env=dict(os.environ, GOWORK="off", GOPROXY="off"), check=True)
-    subprocess.run(["go", "build", "-o", str(root) + "/", "./employeehost/cmd/employee",
-                    "github.com/hansonyu183/zagent/cmd/zagent-presence"], cwd=upstream,
-                   env=dict(os.environ, GOWORK=str(root / "go.work"), GOPROXY="off"), check=True)
+def check_restart(root, host, manager, mapping, inbox, cid, first):
+    mid, conversation, reply = first
+    sid, = sql(inbox, "SELECT native_session FROM freehand_messages WHERE turn=1")
+    transcript = ("exec", cid, "cat", f"/workspace/.freehand/sessions/{sid}/transcript.json")
+    before = docker(*transcript)
+    started = ("inspect", "-f", "{{.State.StartedAt}}", cid)
+    original_boot = docker(*started)
+    record = root / "interrupted"
+    # SHARE permits Probe's SELECT. The first blocked INSERT has already passed
+    # signed delivery checks. Release it only after restarting the same target.
+    with ThreadPoolExecutor(1) as pool, subprocess.Popen(
+        ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], env=inbox,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as lock:
+        try:
+            print("BEGIN; LOCK freehand_messages IN SHARE MODE; SELECT 1;", file=lock.stdin, flush=True)
+            assert lock.stdout.readline().strip() == "1"
+            turn = pool.submit(submit, root, host, record, conversation, expected_exit=1)
+            wait(lambda: sql(inbox, """SELECT 1 FROM pg_locks WHERE relation='freehand_messages'::regclass
+                AND mode='RowExclusiveLock' AND NOT granted"""))
+            docker("restart", "-t", "1", cid)
+            assert docker(*started) != original_boot
+        finally:
+            lock.communicate("COMMIT;")
+        assert lock.returncode == 0
+        interrupted = turn.result()
+
+    pending, = sql(mapping, """SELECT message_id FROM oit_channel.first_send
+        WHERE attempted AND entry='chat'""")
+    assert sql(inbox, "SELECT message_id,conversation,turn,reply FROM freehand_messages ORDER BY turn") == [
+        f"{mid}|{conversation}|1|{reply}", f"{pending}|{conversation}||"]
+    read = submit(root, host, record, original=(pending, conversation), expected_exit=1)
+    for output in (interrupted, read):
+        assert f'消息 "{pending}"  会话 "{conversation}"' in output
+        assert "回执未确认" in output and "回复" not in output
+    done = submit(root, host, root / "business", original=(mid, conversation))
+    assert f'消息 "{mid}"  会话 "{conversation}"' in done and f'回复 "{reply}"' in done
+    assert docker(*transcript) == before
+    assert not sql(manager, "SELECT 1 FROM management_operations WHERE action LIKE 'presence/%'")
+
+
+def verify(stack, reconcile, restart):
+    root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve() / "channel"
+    subprocess.run(["adapters/channel/build.sh", root], env=dict(os.environ, GOPROXY="off"), check=True)
     private, inbox = private_database(stack, "/tmp")
-    sql(inbox, subprocess.check_output(["go", "run", "tests/channel/testdata/schema.go"], text=True))
+    sql(inbox, (root / "inbox.sql").read_text())
     seed, public = keys()
     socket = str(root / "presence")
     host, manager, _, cmd = prepare(stack, "alice", presence=(socket, base64.urlsafe_b64encode(public).decode().rstrip("=")))
@@ -90,7 +123,7 @@ def verify(stack, reconcile):
     stack.callback(docker, "rm", "-fv", cid)
     subprocess.run(["createdb", "channel"], env=host, check=True)
     mapping = dict(host, PGDATABASE="channel")
-    sql(mapping, (upstream / "internal/firstsend/schema.sql").read_text())
+    sql(mapping, (root / "channel.sql").read_text())
     config = root / "host"
     config.touch(mode=0o600)
     msg, key = keys()
@@ -117,6 +150,11 @@ def verify(stack, reconcile):
         assert f'消息 "{mid}"  会话 "{conversation}"' in text
         assert '状态 "completed"' in text and f'回复 "{expected}"' in text
         receipts.append((mid, conversation, expected))
+
+    if restart:
+        deliver("business")
+        check_restart(root, host, manager, mapping, inbox, cid, receipts[0])
+        return
 
     if reconcile:
         # Create one real receipt on the running Agent. Only -reconcile may follow.
@@ -167,7 +205,9 @@ def verify(stack, reconcile):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--reconcile", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reconcile", action="store_true")
+    mode.add_argument("--restart", action="store_true")
     args = parser.parse_args()
     with ExitStack() as stack:
-        verify(stack, args.reconcile)
+        verify(stack, args.reconcile, args.restart)
