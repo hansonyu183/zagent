@@ -21,7 +21,11 @@ type Reply struct {
 }
 
 func (s Queue) Handle(ctx context.Context, agent string, host bool, line []byte) Reply {
-	var q Request
+	return s.handle(ctx, agent, host, line, execution{})
+}
+
+func (s Queue) handle(ctx context.Context, agent string, host bool, line []byte, source execution) Reply {
+	q := Request{source: source}
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&q) != nil || dec.Decode(new(any)) != io.EOF {
@@ -102,8 +106,13 @@ func (s Queue) Serve(ctx context.Context, socket string, argv []string) {
 					if code != 200 {
 						return
 					}
+					// Inspect after exec has produced a request. A restart between
+					// resolving the ID and attaching must not backdate a new claim.
+					source := sync.OnceValue(func() execution {
+						return execution{id, sandbox.StartedAt(ctx, socket, agent, id)}
+					})
 					err := sandbox.ServeClient(ctx, socket, id, argv, func(line []byte) (any, error) {
-						return s.Handle(ctx, agent, false, line), nil
+						return s.handle(ctx, agent, false, line, source()), nil
 					})
 					if err != nil && ctx.Err() == nil {
 						log.Print("task client unavailable")
