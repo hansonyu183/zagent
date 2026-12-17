@@ -75,7 +75,7 @@ func Load(path string, db *pgxpool.Pool) (*Service, error) {
 
 func under(root, file string) bool {
 	rel, err := filepath.Rel(root, file)
-	return err == nil && (rel == "." || filepath.IsLocal(rel))
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func (t Target) run(ctx context.Context, dir string, args ...string) ([]byte, error) {

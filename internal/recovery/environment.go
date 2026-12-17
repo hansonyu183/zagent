@@ -14,32 +14,8 @@ import (
 	"github.com/hansonyu183/zagent/internal/sandbox"
 )
 
-type Environment struct {
-	ID, Image  string
-	State      struct{ Running, Paused bool }
-	HostConfig struct {
-		NanoCPUs, Memory int64
-		ReadonlyRootfs   bool
-	}
-	Config struct{ Labels map[string]string }
-}
-
 func (s *Service) docker(ctx context.Context, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "docker", append([]string{"-H", "unix://" + s.Socket}, args...)...)
-}
-
-func (s *Service) inspect(ctx context.Context, agent string) (Environment, error) {
-	var env Environment
-	id, code := sandbox.OwnedID(ctx, s.Socket, agent)
-	if code != 200 {
-		return env, Conflict
-	}
-	raw, err := s.docker(ctx, "inspect", "-f", "{{json .}}", id).Output()
-	if err != nil {
-		return env, err
-	}
-	err = json.Unmarshal(raw, &env)
-	return env, err
 }
 
 // Only durable workspace files are exported. Never follow links out of a
@@ -84,8 +60,8 @@ func durable(in io.Reader, out io.Writer) error {
 	}
 }
 
-func (s *Service) workspace(ctx context.Context, e Environment, file string) (err error) {
-	if e.State.Running && !e.State.Paused {
+func (s *Service) workspace(ctx context.Context, e sandbox.Environment, file string) (err error) {
+	if e.Running && !e.Paused {
 		if err = s.docker(ctx, "pause", e.ID).Run(); err != nil {
 			return err
 		}
@@ -95,7 +71,7 @@ func (s *Service) workspace(ctx context.Context, e Environment, file string) (er
 			}
 		}()
 	}
-	if !e.HostConfig.ReadonlyRootfs {
+	if !e.ReadonlyRootfs {
 		changes, err := s.docker(ctx, "diff", e.ID).Output()
 		if err != nil {
 			return err
@@ -139,11 +115,11 @@ func (s *Service) workspace(ctx context.Context, e Environment, file string) (er
 
 type manifest struct {
 	Kind   string
-	Agents map[string]Environment
+	Agents map[string]sandbox.Environment
 }
 
 func (s *Service) capture(ctx context.Context, dir, kind, agent string) error {
-	m := manifest{kind, map[string]Environment{}}
+	m := manifest{kind, map[string]sandbox.Environment{}}
 	agents := []string{agent}
 	if agent == "" {
 		if err := s.dump(ctx, dir); err != nil {
@@ -180,15 +156,18 @@ func (s *Service) capture(ctx context.Context, dir, kind, agent string) error {
 	}
 	images := map[string]bool{}
 	for _, id := range agents {
-		e, err := s.inspect(ctx, id)
-		if err != nil {
-			return err
+		e, code := sandbox.EnvironmentOf(ctx, s.Socket, id)
+		if code == 404 && kind == "archive" {
+			continue
 		}
-		if err = s.workspace(ctx, e, filepath.Join(dir, id+".tar")); err != nil {
+		if code != 200 {
+			return Conflict
+		}
+		if err := s.workspace(ctx, e, filepath.Join(dir, id+".tar")); err != nil {
 			return err
 		}
 		if !images[e.Image] {
-			if err = s.docker(ctx, "image", "save", "-o", filepath.Join(dir, e.Image+".image"), e.Image).Run(); err != nil {
+			if err := s.docker(ctx, "image", "save", "-o", filepath.Join(dir, e.Image+".image"), e.Image).Run(); err != nil {
 				return err
 			}
 			images[e.Image] = true

@@ -27,8 +27,8 @@ func (s *service) sandboxes(socket, image string) endpoint {
 
 		res := httptest.NewRecorder()
 		var backupErr error
-		if s.backup != nil && s.backup.Before["rebuild"] && r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/rebuild") {
-			agent := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/sandboxes/"), "/rebuild")
+		agent, verb, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/sandboxes/"), "/")
+		if s.backup != nil && s.backup.Before["rebuild"] && r.Method == "POST" && verb == "rebuild" && sandbox.ValidAgentID(agent) {
 			_, backupErr = s.backup.Run(r.Context(), "manual", recovery.Request{Agent: agent})
 		}
 		if backupErr != nil {
