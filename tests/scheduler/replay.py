@@ -65,11 +65,15 @@ def setup(stack, size, script):
                                          input="".join(json.dumps(q) + "\n" for q in requests))
         assert [json.loads(line)["code"] for line in result.splitlines()] == [200] * len(requests)
 
-    return boxes, control
+    def services():
+        assert proc.poll() is None
+        return api("/status", token=token)["startedAt"]
+
+    return boxes, control, services
 
 
 def replay(stack):
-    boxes, control = setup(stack, 10, "load.sh")
+    boxes, control, _ = setup(stack, 10, "load.sh")
 
     def schedule(plans):
         # Give the control requests a common release time before any task is due.
@@ -154,8 +158,12 @@ def report(boxes):
                           excess_queue_p95_ms=p95(["first", "next"], "queue_ms"), batches=rows)))
 
 
-if __name__ == "__main__":
+def run(scenario):
     if not __debug__:
         sys.exit("assertions required")
     with ExitStack() as stack:
-        replay(stack)
+        scenario(stack)
+
+
+if __name__ == "__main__":
+    run(replay)

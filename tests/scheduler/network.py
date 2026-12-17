@@ -1,14 +1,12 @@
 """Run only the #55 one-sandbox link recovery replay."""
-from contextlib import ExitStack
 import json
 from pathlib import Path
-import sys
 
-from replay import docker, setup, sql, wait
+from replay import docker, run, setup, sql, wait
 
 
 def replay_network(stack):
-    boxes, control = setup(stack, 1, "network.sh")
+    boxes, control, _ = setup(stack, 1, "network.sh")
     box = boxes["load0"]
     assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", box) == "none"
     control("load0", dict(action="plan", plan="link", task="link"))
@@ -52,7 +50,4 @@ def replay_network(stack):
 
 
 if __name__ == "__main__":
-    if not __debug__:
-        sys.exit("assertions required")
-    with ExitStack() as stack:
-        replay_network(stack)
+    run(replay_network)
