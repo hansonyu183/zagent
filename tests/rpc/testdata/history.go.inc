@@ -38,8 +38,9 @@
 	}
 	deliver := func(hit heldTurn) error {
 		current, err := other.Current(ctx, "read", m.MessageID, m.ConversationID)
-		if err != nil || current != requester {
-			return governance.Forbidden
+		check(err)
+		if current != requester {
+			t.Fatal("requester changed during withdrawal probe")
 		}
 		before := len(sent)
 		if err := release(hit, current.Agent); err != nil {

@@ -12,7 +12,9 @@ export TMPDIR=$tmp
 tree=$(git merge-tree --write-tree HEAD d28af43b4104ada29df31f835c84c91af9cd0831)
 mkdir "$tmp/src"
 git archive "$tree" | tar xf - -C "$tmp/src"
-git archive a821c9f838948c6d7d9b89710898f28b36dcbd5a internal/collaboration tests/management | tar xf - -C "$tmp/src"
+git archive a821c9f838948c6d7d9b89710898f28b36dcbd5a internal/collaboration \
+  tests/management/{history.py,history.sh,signer.bash,testdata/history.go.inc,testdata/collab_overlay.py,testdata/collab_sign.go} |
+  tar xf - -C "$tmp/src"
 # Keep D's upstream pins, signing fixture, overlay and Freehand input assertions.
 sed -n '/^git clone /,/^export ZA51_SIGNER/p' "$tmp/src/tests/management/history.sh" > "$tmp/setup"
 source "$tmp/setup"

@@ -75,6 +75,14 @@ tests/rpc/collaboration.sh --signed
 - 逐级派发时，worker 的 Freehand 输入含单号、11.25 和私有测试标记。lead 的 Pi 仅收单号和金额，单笔汇总后 manager 的 Codex 仅收金额。manager 跨级直派 worker 时，金额直接回到 Codex，lead 无新增调用。旁支 peer 的 Pi 全程零调用。
 - 在两阶段分别读取四个断网容器的回环请求记录，检查阶段、金额与已知明细标记，不保存完整输入或凭证。独立平台 SQL 核四条任务与原批次、派发方和父子关系。限定范围为上述六次真实框架输入和合成字段，回环推理不证明真实模型表现。未验真实员工、外部渠道、持久投递或重启去重。上级直查和撤回等权限对照沿用 D 的证据。
 
+## 指定历史轮次的颜色披露（#8、#14 独立准备）
+
+主线 46f2034，按上文准备专用空引擎、只读 OIT_SRC、za49:host-pi 和 requester 全新 256 MiB 配额卷。按 [Freehand](../../docs/freehand.md) 构建 za40:local。回环端口 39495 空闲时运行 [tests/rpc/history.sh](history.sh)。仅临时组合 #89 d28af43 与 D #122 a821c9f 的 history.sh、审批及测试签发，使用 oit-go afb98ec 和签发夹具 225a0a4。沿用断网 Pi 的合成运行配置。
+
+- west 的 requester 请求 buyer 协助。原审批绑定 AB-1、会话、消息及跟进轮次。只有 buyer 的 Freehand 使用 CopyAB 和 SummarizeAB，三轮原始会话之后仅新增一次指定跟进回复的消费。交付时核对请求方本人、当前签批和原轮次继承来源，从原回复提取颜色，不解包模型摘要。
+- 事务提交后受信宿主经已安装的 Pi 消费本次交付。实际 TLS 回环请求仅有一个非系统文本块 `violet`。另两次独立请求在提取后分别签名撤批和收窄 AB-1 可见范围，三次检查 Pi 均只有首次输入。两沙箱独立断网，互不读取。
+- SQL 核对三条决定（批准、撤销、仍批准但来源失权）、原消息和历史映射。来源 API 在撤权后返回 404，账套原单及角色仍在。仅验合成员工、真实框架和模拟推理。历史副本不计作长期记忆，未验真实签批渠道、供应商模型或跨进程可靠投递。
+
 ## 业务 6 财务本人查询与采购框架消费
 
 在 4dee9d6 上运行 [tests/rpc/balance.sh](balance.sh)，仅临时组合 D #122 c2e7678。复用该版 tests/management/balance.sh 生成器、签批范围、在线工具和交付复核。oit-go ea08acb 为报表来源，#263 225a0a4 只用于私有测试签发。沿用上文隔离引擎、三种回环镜像构建方式和 OIT_SRC 设置，使用 finance、procurement 两个全新卷。
