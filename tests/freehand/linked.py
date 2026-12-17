@@ -34,6 +34,13 @@ def start(stack, env, *args):
     return proc
 
 
+def archive_oit(path, rev):
+    path.mkdir()
+    with subprocess.Popen(["git", "-C", os.environ["OIT_SRC"], "archive", rev], stdout=subprocess.PIPE) as p:
+        subprocess.run(["tar", "xf", "-", "-C", path], stdin=p.stdout, check=True)
+        assert p.wait() == 0
+
+
 def sql(env, query):
     return subprocess.check_output(
         ["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", query], env=env, text=True

@@ -1,13 +1,12 @@
 """Use the isolated user installation and the signed employee channel."""
 
-import os
 import subprocess
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 from shutil import copyfile
 
-from tests.freehand.linked import sql
+from tests.freehand.linked import archive_oit, sql
 from tests.runtime.host import installed
 from tests.tools.acceptance import docker
 
@@ -15,11 +14,7 @@ from tests.tools.acceptance import docker
 def verify(stack):
     root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
     archive = root / "oit"
-    archive.mkdir()
-    rev = "ae86e70acf97da85543a6b2330551ca66b51ce40"
-    with subprocess.Popen(["git", "-C", os.environ["OIT_SRC"], "archive", rev], stdout=subprocess.PIPE) as p:
-        subprocess.run(["tar", "xf", "-", "-C", archive], stdin=p.stdout, check=True)
-        assert p.wait() == 0
+    archive_oit(archive, "ae86e70acf97da85543a6b2330551ca66b51ce40")
     package = archive / "cmd/oit/httpapi"
     copyfile("tests/freehand/testdata/employee_test.go", package / "za44_test.go")
     subprocess.run(["go", "work", "init", Path.cwd(), archive], cwd=root, check=True)

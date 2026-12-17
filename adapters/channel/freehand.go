@@ -58,6 +58,10 @@ func (e entry[M, R]) Deliver(ctx context.Context, m M, proof string) (R, error) 
 	raw, err := json.Marshal(m)
 	if err == nil {
 		err = e.target.DeliverPrepared(ctx, raw, proof)
+		if err == freehand.ErrUnknown {
+			// Dispatch signs one fresh Read. Never retry execution or clear a pending claim.
+			return R{State: "unknown"}, nil
+		}
 	}
 	// Empty state asks Dispatch for a separate signed read under current policy.
 	return R{}, err

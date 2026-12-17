@@ -189,6 +189,12 @@ docker image rm za40:native
 
 扩展选型依据（2026-12-17，发行包静态核对）。Freehand 0.1.5 通过 Bash 调用 MCP stdio（2025-06-18），同一用户能直接读写本地文件。[mcp-memory-service 13.4.0](https://pypi.org/project/mcp-memory-service/13.4.0/) 支持本地 sqlite_vec，需新增 Python 依赖和向量扩展，stdio 没有远程 OAuth 范围。[参考服务 2.2.3](https://www.npmjs.com/package/@modelcontextprotocol/server-memory/v/2.2.3) 需要 Node 24 以上，读写整份 JSONL 图。每 Agent 分库可隔离文件，二者均缺少对本人逐次验签及原来源撤权的强制检查。采用私有宿主存储，未安装第三方服务或同步资料。
 
+### 原消息回执对账（#46、#67）
+
+设置 OIT_SRC 指向含 [oit-go #269](https://github.com/hansonyu183/oit-go/pull/269) 的本地仓库，执行 `python3 -B -m tests.channel.reconcile`。在临时归档里按 4b1957c 的工作区配方装入当前渠道适配器，使用隔离 PostgreSQL、真实 Dispatch 和签名 Receiver。员工目录、绑定、探测与推理为合成。触发器保存实际回复但让外层更新报告零行，核对当次签名回读、业务页转聊天重试只执行一次、无终态仍未决，并按两库原 ID 比对。
+
+仅覆盖同一员工共享首发映射的两个入口。#269 的 Dispatch 对已标记 attempted 的记录只回读。映射缺失或尚未标记时仍可能发起交付，不能用于只读恢复扫描。缺少只按本人和原键、消息及会话 ID 查已有记录的上游接口。不据此恢复在线发布、重发或清除未决。
+
 ### 员工本人入口（#44）
 
 受信的 **同进程** OIT 渠道宿主在安装后配置 [channel.Freehand](../adapters/channel/freehand.go)，替代自行拼装接收器。沿用 #145 的 Channel.Manage 处理 status/wake。仅在负责 Freehand 本人入口的部署显式打开 PersonalMemory，零值关闭。启动前完成上述私有库升级并配套 #149 热态检查。公钥来自独立受信配置，CheckEntry 和 CheckSource 均由部署方提供，不能从报文或测试常量推导。AB 和应付核权沿用宿主私有套接字。下面的类型来自 oit-go 的 httpapi 包及其内部 firstsend 和 identity 包。
@@ -203,6 +209,6 @@ c.Probe = func(ctx context.Context, a identity.Actor) (AgentEntry, error) {
 }
 ```
 
-每次 Dispatch 用当前员工探测，只有核实休眠才返回空入口。交付使用原签名消息，成功后由 Dispatch 另签 read 回读。重试保持原键。ErrMemoryChanged 需要新会话，渠道已标记 attempted 的旧请求只能按原 ID 对账。此处没有安装上游启动接线、跨进程传输或管理正文接口。按[用户安装验收](freehand-install.md)准备独立引擎、空 za-data-alice 卷、回环 host 镜像及 OIT_SRC，运行 `python3 -B -m tests.freehand.employee`。只在临时归档内运行 oit-go ae86e70 的真实 Dispatch，使用合成员工、策略和模拟推理。
+每次 Dispatch 用当前员工探测，只有核实休眠才返回空入口。交付使用原签名消息。成功或 Freehand 返回 ErrUnknown 时，渠道适配器分别返回空状态或 unknown，由 Dispatch 复核现权并另签一次 read。明确拒绝、冲突和取消原样返回。回读仍未知时保留未决，不推断未接收或业务已完成。重试保持原键。ErrMemoryChanged 需要新会话，渠道已标记 attempted 的旧请求只能按原 ID 对账。此处没有安装上游启动接线、跨进程传输或管理正文接口。按[用户安装验收](freehand-install.md)准备独立引擎、空 za-data-alice 卷、回环 host 镜像及 OIT_SRC，运行 `python3 -B -m tests.freehand.employee`。只在临时归档内运行 oit-go ae86e70 的真实 Dispatch，使用合成员工、策略和模拟推理。
 
 **历史消费**。#89 的 read_delta 对首轮完整原生文本核准，带偏好的输入与签名正文不同。不得去前缀猜原文、扩大许可或把本地命令回执当作原生轮次。枚举会话须限定 native_session 非空。#89 取副本及再次归纳、#143 交接均应将已有可信 Inbox 的 `inbox.ForHistory()` 副本传入消费入口，保留原 Current 和来源核权。逐条回查会话首轮版本，拒绝无首轮、过时版本及控制回执，含失效来源的摘要不可继续投喂。原 Inbox 仍用于本人的签名回读。上述两个草稿仍需在组合时采用该入口，原先直接传 Inbox 不提供版本保护。
