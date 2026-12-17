@@ -146,12 +146,12 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 		case "plan":
 			return plan(ctx, tx, agent, q)
 		case "cancel":
-			return cancel(ctx, tx, agent, q)
+			return cancel(ctx, tx, agent, q, host)
 		case "status":
 			var b Batch
 			var resource string
 			err := tx.QueryRow(ctx, `SELECT b.id,b.plan,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence,p.resource
- FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan) WHERE b.agent=$1 AND b.id=$2`, agent, q.ID).Scan(&b.ID, &b.Plan, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence, &resource)
+ FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan) WHERE coalesce(b.executor,b.agent)=$1 AND b.id=$2`, agent, q.ID).Scan(&b.ID, &b.Plan, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence, &resource)
 			if err != nil {
 				return err
 			}
@@ -186,13 +186,13 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 		started = &q.source.started
 	}
 	if _, err := tx.Exec(ctx, `UPDATE scheduler_batches SET state='verify',expires=NULL
- WHERE agent=$1 AND state IN ('running','checking') AND
+ WHERE coalesce(executor,agent)=$1 AND state IN ('running','checking') AND
  (expires<=clock_timestamp() OR (container_id=$2 AND container_started<$3))`, agent, q.source.container, started); err != nil {
 		return nil, err
 	}
 	// Do not hold the global slot lock during external permission checks.
 	var capacity, active, total int
-	if err := tx.QueryRow(ctx, "SELECT count(*) FROM scheduler_batches WHERE agent=$1 AND state IN ('running','checking') AND expires>clock_timestamp()", agent).Scan(&active); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM scheduler_batches WHERE coalesce(executor,agent)=$1 AND state IN ('running','checking') AND expires>clock_timestamp()", agent).Scan(&active); err != nil {
 		return nil, err
 	}
 	free := active < l.slots
@@ -206,7 +206,7 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
  coalesce(g.snapshot,'') AS snapshot,b.state IN ('running','checking') AS active,coalesce(b.collaboration_id::text,'') AS task_id,b.state='verify' AS recovery,p.priority,b.available
  FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
  LEFT JOIN scheduler_ab_scope g USING(agent,plan)
- WHERE b.agent=$1 AND (($2 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp())
+ WHERE coalesce(b.executor,b.agent)=$1 AND (($2 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp())
  OR ($3 AND b.state IN ('running','checking')))
  ORDER BY p.resource,CASE WHEN g.instance IS NOT NULL OR b.collaboration_id IS NOT NULL THEN b.id END,active,recovery DESC,p.priority,b.available,b.id
  ) AS candidates ORDER BY active DESC,recovery DESC,priority,available,id`, agent, free, !claim)
@@ -233,7 +233,7 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 			return nil, err
 		}
 		if job.TaskID != "" {
-			if err := CheckTask(ctx, tx, agent, job.Plan, job.Occurrence, job.TaskID, false); err != nil {
+			if err := checkExecution(ctx, tx, agent, job.Plan, job.Occurrence, job.TaskID); err != nil {
 				if errors.Is(err, governance.Forbidden) {
 					continue
 				}

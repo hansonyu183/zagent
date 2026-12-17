@@ -9,11 +9,11 @@ import (
 // A submit checkpoint must commit before any non-idempotent external action.
 // A missing receipt cannot be downgraded to a retryable transport failure.
 func report(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) error {
-	var resource, ref, phase string
+	var resource, ref, phase, plan, occurrence, taskID string
 	var network, model int
-	err := tx.QueryRow(ctx, `SELECT b.state,p.resource,b.operation_ref,b.network_count,b.model_count
+	err := tx.QueryRow(ctx, `SELECT b.state,p.resource,b.operation_ref,b.network_count,b.model_count,b.plan,b.occurrence,coalesce(b.collaboration_id::text,'')
  FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
- WHERE b.agent=$1 AND id=$2 AND attempt=$3 AND state IN ('running','checking') AND expires>clock_timestamp()`, agent, q.ID, q.Attempt).Scan(&phase, &resource, &ref, &network, &model)
+ WHERE coalesce(b.executor,b.agent)=$1 AND id=$2 AND attempt=$3 AND state IN ('running','checking') AND expires>clock_timestamp() FOR UPDATE OF b`, agent, q.ID, q.Attempt).Scan(&phase, &resource, &ref, &network, &model, &plan, &occurrence, &taskID)
 	if err == pgx.ErrNoRows {
 		return conflict
 	}
@@ -22,6 +22,11 @@ func report(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) e
 	}
 	if err = Allowed(ctx, tx, agent, resource); err != nil {
 		return err
+	}
+	if taskID != "" {
+		if err = checkExecution(ctx, tx, agent, plan, occurrence, taskID); err != nil {
+			return err
+		}
 	}
 	if phase == "checking" {
 		if q.Evidence == "" {
@@ -103,7 +108,7 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	// Lock the checkpoint before checking the task, including for rejection.
 	var plan, occurrence, taskID string
 	err := tx.QueryRow(ctx, `SELECT plan,occurrence,coalesce(collaboration_id::text,'') FROM scheduler_batches
- WHERE agent=$1 AND id=$2 AND attempt=$3 AND state=$4 FOR UPDATE`, agent, q.ID, q.Attempt, from).Scan(&plan, &occurrence, &taskID)
+ WHERE coalesce(executor,agent)=$1 AND id=$2 AND attempt=$3 AND state=$4 FOR UPDATE`, agent, q.ID, q.Attempt, from).Scan(&plan, &occurrence, &taskID)
 	if err == pgx.ErrNoRows {
 		return conflict
 	}
@@ -111,7 +116,7 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 		return err
 	}
 	if taskID != "" {
-		if err := CheckTask(ctx, tx, agent, plan, occurrence, taskID, false); err != nil {
+		if err := checkExecution(ctx, tx, agent, plan, occurrence, taskID); err != nil {
 			return err
 		}
 	}
@@ -120,15 +125,17 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	return err
 }
 
-func cancel(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
+func cancel(ctx context.Context, tx pgx.Tx, agent string, q Request, host bool) error {
 	if q.ID == 0 {
 		if err := changed(tx.Exec(ctx, `UPDATE scheduler_plans SET cancelled=true,next_at=NULL
- WHERE agent=$1 AND plan=$2 AND NOT cancelled`, agent, q.Plan)); err != nil {
+ WHERE agent=$1 AND plan=$2 AND NOT cancelled AND NOT EXISTS(
+ SELECT FROM scheduler_batches WHERE agent=$1 AND plan=$2 AND executor IS NOT NULL
+ AND state IN ('queued','running','waiting','verify','checking','held'))`, agent, q.Plan)); err != nil {
 			return err
 		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE scheduler_batches SET state='cancelled',expires=NULL
- WHERE agent=$1 AND (($2::bigint=0 AND plan=$3) OR id=$2) AND state IN ('queued','running','waiting','verify','checking','held')`, agent, q.ID, q.Plan)
+ WHERE (($2::bigint=0 AND agent=$1 AND plan=$3) OR (id=$2 AND (coalesce(executor,agent)=$1 OR ($4 AND agent=$1)))) AND state IN ('queued','running','waiting','verify','checking','held')`, agent, q.ID, q.Plan, host)
 	if q.ID != 0 {
 		return changed(tag, err)
 	}
