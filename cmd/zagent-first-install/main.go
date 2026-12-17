@@ -46,11 +46,18 @@ func run() error {
 		return errors.New("cannot start installation")
 	}
 	defer tx.Rollback(ctx)
-	// Only a new dedicated target can acquire this schedule reservation.
+	// Reject unbound users before Docker starts. InstallPaused locks and
+	// rechecks authorization before publication. Never reuse a schedule row.
 	tag, err := tx.Exec(ctx, `INSERT INTO sandbox_schedule(agent,active)
- SELECT id,true FROM gov_agents WHERE id=$1 AND enabled AND owner_id IS NOT NULL`, *agent)
+ SELECT a.id,true FROM gov_agents a WHERE a.id=$1 AND a.enabled
+ AND (a.owner_id IS NOT NULL OR EXISTS (
+   SELECT FROM oit_bindings b JOIN oit_agents o USING(agent)
+   WHERE b.agent=a.id AND b.ledger=a.ledger AND b.operator=a.operator
+     AND b.is_primary AND b.state='active' AND o.kind='user'
+ ))
+ FOR NO KEY UPDATE OF a`, *agent)
 	if err != nil || tag.RowsAffected() != 1 {
-		return errors.New("requires a new enabled dedicated target")
+		return errors.New("requires a new enabled target with applicable bindings")
 	}
 	err = f.FirstInstall(ctx, *agent, *cpus, *memory, *disk, func(private context.Context, id string) error {
 		receipt, err = governance.InstallPaused(private, tx, f, *agent, id, *version)
