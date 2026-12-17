@@ -49,8 +49,8 @@ func TestPrepareSigned(t *testing.T) {
 		check(err)
 		return signed{m, deliver, read}
 	}
-	const first = "首轮 first-local-marker"
-	const next = "续聊 continue-local-marker"
+	const first = "首轮 cold-marker"
+	const next = "续聊 hot-marker"
 	m := prepare("one", "chat", first, "")
 	data, err := json.Marshal([]signed{
 		m, prepare("one", "business", first, ""),

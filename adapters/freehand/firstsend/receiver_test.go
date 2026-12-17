@@ -8,10 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"testing"
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
+	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/oit"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -33,15 +33,13 @@ func TestFirstSend(t *testing.T) {
 		t.Fatal("missing Prepare output")
 	}
 	ctx := context.Background()
-	db, err := pgxpool.New(ctx, "")
+	db, err := pgxpool.New(ctx, "dbname=inbox")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err = db.Exec(ctx, freehand.Schema); err != nil {
-		t.Fatal(err)
-	}
-	platform, err := pgxpool.New(ctx, "host="+os.Getenv("ZA40_PLATFORM"))
+
+	platform, err := pgxpool.New(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,58 +57,77 @@ func TestFirstSend(t *testing.T) {
 		}
 		return nil
 	}
-	b.Inbox = freehand.Inbox{DB: db, Command: func(ctx context.Context, agent string) *exec.Cmd {
-		calls++
-		if agent != "alice" {
-			t.Fatal("wrong target")
-		}
-		return exec.CommandContext(ctx, "docker", "exec", "-i", os.Getenv("ZA40_INBOX_BOX"), "python", "/tmp/capture.py", "python", "-I", "/opt/freehand-runtime.py")
-	}}
-	for _, field := range []string{`"operator":"other"`, `"replyTo":"previous"`, `"text":"replacement"`, `"session":"override"`} {
-		if b.DeliverPrepared(ctx, append([]byte("{"+field+","), messages[0].Message[1:]...), messages[0].Deliver) == nil {
-			t.Fatal("unexpected field accepted")
-		}
+	b.Inbox = freehand.Inbox{
+		DB: db, Command: freehandhost.Command(platform),
+		Observe: func(_ freehand.Scope, _, _ string, p freehand.Progress) {
+			if p.Type == "model_call" {
+				calls++
+			}
+		},
 	}
-	ref := bytes.Replace(messages[0].Message, []byte(`"context":{}`), []byte(`"context":{"document":{}}`), 1)
-	if b.DeliverPrepared(ctx, ref, messages[0].Deliver) == nil {
-		t.Fatal("business reference accepted")
-	}
-	first := messages[0]
-	if b.DeliverPrepared(ctx, first.Message, first.Read) == nil || b.DeliverPrepared(ctx, messages[2].Message, first.Deliver) == nil ||
-		b.DeliverPrepared(ctx, bytes.Replace(first.Message, []byte(`"chat"`), []byte(`"business"`), 1), first.Deliver) == nil ||
-		b.DeliverPrepared(ctx, bytes.Replace(first.Message, []byte("first-local-marker"), []byte("changed"), 1), first.Deliver) == nil {
-		t.Fatal("accepted wrong purpose, IDs or text")
+	pair, entry, want := messages[:2], "chat", "recorded"
+	switch os.Getenv("ZA40_PHASE") {
+	case "cold":
+		if _, err = db.Exec(ctx, freehand.Schema); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{`"operator":"other"`, `"replyTo":"previous"`, `"text":"replacement"`, `"session":"override"`} {
+			if b.DeliverPrepared(ctx, append([]byte("{"+field+","), messages[0].Message[1:]...), messages[0].Deliver) == nil {
+				t.Fatal("unexpected field accepted")
+			}
+		}
+		ref := bytes.Replace(messages[0].Message, []byte(`"context":{}`), []byte(`"context":{"document":{}}`), 1)
+		if b.DeliverPrepared(ctx, ref, messages[0].Deliver) == nil {
+			t.Fatal("business reference accepted")
+		}
+		first := messages[0]
+		if b.DeliverPrepared(ctx, first.Message, first.Read) == nil || b.DeliverPrepared(ctx, messages[2].Message, first.Deliver) == nil ||
+			b.DeliverPrepared(ctx, bytes.Replace(first.Message, []byte(`"chat"`), []byte(`"business"`), 1), first.Deliver) == nil ||
+			b.DeliverPrepared(ctx, bytes.Replace(first.Message, []byte("cold-marker"), []byte("changed"), 1), first.Deliver) == nil {
+			t.Fatal("accepted wrong purpose, IDs or text")
+		}
+	case "hot":
+		pair, entry, want = messages[2:], "business", "continued"
+	default:
+		t.Fatal("missing delivery phase")
 	}
 	var original freehand.Message
-	for i, entry := range []string{"chat", "business"} {
-		pair := messages[2*i : 2*i+2]
-		if json.Unmarshal(pair[0].Message, &original) != nil || original.Entry != entry || !bytes.Equal(pair[0].Message, pair[1].Message) {
-			t.Fatal("cross-entry retry changed original delivery")
-		}
-		for _, data := range pair {
-			if err := b.DeliverPrepared(ctx, data.Message, data.Deliver); err != nil {
-				t.Fatal(err)
-			}
-			if calls != i+1 {
-				t.Fatal("unexpected execution count", calls)
-			}
-		}
-		reply, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[1].Read)
-		if err != nil || reply != "recorded" {
-			t.Fatal("original ID read failed", err)
-		}
-		if got, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[0].Deliver); err == nil || got != "" {
-			t.Fatal("delivery proof read reply")
-		}
-		allowed = false
-		if got, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[0].Read); err == nil || got != "" {
-			t.Fatal("revoked source exposed reply")
-		}
-		if b.DeliverPrepared(ctx, pair[0].Message, pair[0].Deliver) == nil {
-			t.Fatal("retry ignored source revocation")
-		}
-		allowed = true
+	if json.Unmarshal(pair[0].Message, &original) != nil || original.Entry != entry || !bytes.Equal(pair[0].Message, pair[1].Message) {
+		t.Fatal("cross-entry retry changed original delivery")
 	}
+	for _, data := range pair {
+		if err := b.DeliverPrepared(ctx, data.Message, data.Deliver); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 1 {
+			t.Fatal("unexpected native model call count", calls)
+		}
+	}
+	reply, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[1].Read)
+	if err != nil || reply != want {
+		t.Fatal("original ID read failed", err)
+	}
+	if got, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[0].Deliver); err == nil || got != "" {
+		t.Fatal("delivery proof read reply")
+	}
+	if entry == "chat" {
+		return
+	}
+	var first freehand.Message
+	if err := json.Unmarshal(messages[0].Message, &first); err != nil || first.ConversationID != original.ConversationID {
+		t.Fatal("conversation changed")
+	}
+	if got, err := b.Read(ctx, first.MessageID, first.ConversationID, messages[0].Read); err != nil || got != "recorded" {
+		t.Fatal("lost original reply", err)
+	}
+	allowed = false
+	if got, err := b.Read(ctx, original.MessageID, original.ConversationID, pair[0].Read); err == nil || got != "" {
+		t.Fatal("revoked source exposed reply")
+	}
+	if b.DeliverPrepared(ctx, pair[0].Message, pair[0].Deliver) == nil {
+		t.Fatal("retry ignored source revocation")
+	}
+	allowed = true
 	service, err := oit.New(ctx, platform, os.Getenv("OIT_URL"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
