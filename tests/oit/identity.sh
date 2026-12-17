@@ -4,17 +4,35 @@ cd "$(dirname "$0")/../.."
 : "${PGHOST:?use an isolated local PostgreSQL instance}"
 case "${1:-identity}" in
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
+  sandbox)
+    : "${ZA43_SOCKET:?set a dedicated test Docker socket}"
+    export ZA39_PORT=39433
+    suite=(-run '^TestSandboxAB$' ./internal/oit)
+    ;;
   recovery) export ZA39_PORT=39552; suite=(-run '^TestOITRecovery$' ./internal/recovery) ;;
   *) exit 2 ;;
 esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/za39.XXXXXXXX")
 db="za39_$$_$RANDOM"
 created=()
+container= image=
 cleanup() {
-  for name in "${created[@]}"; do dropdb "$name"; done
+  if [[ -n $container ]]; then "${engine[@]}" rm -fv "$container"; fi
+  if [[ -n $image ]]; then "${engine[@]}" image rm "$image"; fi
+  for name in ${created[@]+"${created[@]}"}; do dropdb "$name"; done
   rm -r "$tmp"
 }
 trap cleanup EXIT
+if [[ ${1:-identity} == sandbox ]]; then
+  engine=(docker -H "unix://$ZA43_SOCKET")
+  GOOS=linux CGO_ENABLED=0 go build -o "$tmp/client" ./tests/oit/client
+  chmod 0555 "$tmp/client"
+  image=$(COPYFILE_DISABLE=1 tar -C "$tmp" -cf - client | "${engine[@]}" import -)
+  container=$("${engine[@]}" run -d --name zagent-buyer --label com.zagent.agent=buyer \
+    --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --user 10001:10001 --memory 128m --cpus 0.5 --pids-limit 64 "$image" /client)
+  export ZA43_CONTAINER="$container"
+fi
 for name in "$db" "${db}_east" "${db}_west" "${db}_grants"; do
   createdb "$name"
   created+=("$name")
