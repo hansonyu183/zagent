@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Only the synthetic employee's plain text conversation is in scope.
+// Only the synthetic employee's personal Agent is in scope.
 func personal(_ context.Context, s freehand.Scope) error {
 	if s != (freehand.Scope{Ledger: "trial", Operator: "worker", Agent: "alice"}) {
 		return errors.New("unexpected scope")

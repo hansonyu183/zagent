@@ -20,13 +20,22 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type channelRun struct {
+	request  *http.Request
+	deps     Dependencies
+	channel  Channel
+	host     *dispatch.Host
+	steps    []string
+	lastRead string
+}
+
 type endpoint struct {
 	target *receiver.Receiver
-	steps  *[]string
+	run    *channelRun
 }
 
 func (e endpoint) Deliver(ctx context.Context, m firstsend.Message, proof string) (ChannelReceipt, error) {
-	*e.steps = append(*e.steps, "deliver")
+	e.run.steps = append(e.run.steps, "deliver")
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return ChannelReceipt{}, err
@@ -42,11 +51,12 @@ func (e endpoint) Deliver(ctx context.Context, m firstsend.Message, proof string
 	return ChannelReceipt{}, nil
 }
 func (e endpoint) Read(ctx context.Context, id, conversation, proof string) (ChannelReceipt, error) {
-	*e.steps = append(*e.steps, "read")
+	e.run.steps = append(e.run.steps, "read")
 	reply, err := e.target.Read(ctx, id, conversation, proof)
 	if err != nil {
 		return ChannelReceipt{}, err
 	}
+	e.run.lastRead = proof
 	return ChannelReceipt{MessageID: id, ConversationID: conversation, State: "completed", Reply: reply}, nil
 }
 
@@ -86,10 +96,9 @@ func exerciseChannel(deps Dependencies, router http.Handler) {
 		return deps.Authenticator.RequireActive(ctx, identity.Actor{Ledger: identity.LedgerID(ledger), Operator: identity.OperatorID(operator)})
 	})
 	check(err)
-	var steps []string
-	c := Channel{DB: db, MessageKey: key, PresenceKey: presence}
-	c.Manage = func(ctx context.Context, action, proof string) (EntryState, error) {
-		steps = append(steps, action)
+	run := &channelRun{request: r, deps: deps, host: host, channel: Channel{DB: db, MessageKey: key, PresenceKey: presence}}
+	run.channel.Manage = func(ctx context.Context, action, proof string) (EntryState, error) {
+		run.steps = append(run.steps, action)
 		running, ready, err := dispatch.Manage(ctx, platform, action, proof)
 		switch {
 		case err != nil:
@@ -102,38 +111,27 @@ func exerciseChannel(deps Dependencies, router http.Handler) {
 			return EntryPending, nil
 		}
 	}
-	c.Probe = func(ctx context.Context, a identity.Actor) (AgentEntry, error) {
-		steps = append(steps, "probe")
+	run.channel.Probe = func(ctx context.Context, a identity.Actor) (AgentEntry, error) {
+		run.steps = append(run.steps, "probe")
 		target, err := host.Probe(ctx, string(a.Ledger), string(a.Operator))
 		if err != nil || target == nil {
 			return nil, err
 		}
-		return endpoint{target, &steps}, nil
+		return endpoint{target, run}, nil
 	}
-	send := func(input firstsend.Request, path string) ChannelReceipt {
-		steps = nil
-		got, err := c.Dispatch(r, deps, input)
-		check(err)
-		if strings.Join(steps, " ") != path {
-			log.Fatal("unexpected dispatch result ", steps)
-		}
-		log.Print(path)
-		return got
-	}
-	cold := firstsend.Request{ClientRequestID: "one", Entry: "chat", Text: "首轮 cold-marker"}
-	first := send(cold, "probe status wake probe deliver read")
-	hot := firstsend.Request{ClientRequestID: "two", Entry: "business", Text: "续聊 hot-marker", ConversationID: first.ConversationID}
-	second := send(hot, "probe deliver read")
-	if first.State != "completed" || first.Reply != "recorded" || second.State != "completed" || second.Reply != "continued" {
-		log.Fatal("unexpected initial replies")
-	}
-	cold.Entry = "business"
-	hot.Entry = "chat"
-	if send(cold, "probe read") != first || send(hot, "probe read") != second || host.Calls != 2 {
-		log.Fatal("retry changed receipt or executed again")
-	}
+	run.scenario()
 	inbox.Close()
 	platform.Close()
 	check(db.Close())
 	os.Exit(0)
+}
+
+func (run *channelRun) send(input firstsend.Request, path string) ChannelReceipt {
+	run.steps = nil
+	got, err := run.channel.Dispatch(run.request, run.deps, input)
+	if err != nil || strings.Join(run.steps, " ") != path {
+		log.Fatal("unexpected dispatch result ", run.steps, err)
+	}
+	log.Print(path)
+	return got
 }

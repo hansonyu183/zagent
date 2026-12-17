@@ -43,6 +43,21 @@ oit-go 为不同受众和用途分别签发独立短期证明。D、C 各自验�
 
 独立核对渠道库与 Inbox 的身份、两个 ID 和指纹，两个已尝试的请求对应两条完成记录、一个原生会话、两次断网回环模型调用。只验证受信进程内接线。外部渠道传输、真实客户端、管理停机下的直接交付、崩溃恢复、AB 引用及业务确认不在本次覆盖范围。
 
+### 业务页单张 AB · 临时集成验收
+
+沿用上节隔离条件，使用空白专用卷和全新临时检出。仅在临时检出叠加下列候选文件并执行 [AB 验收](../tests/management/channel_ab.py)。不将依赖草稿合入 D。上游仍固定 oit-go #251。
+
+```sh
+git archive a3b6430540df57a093bdfda164db5a4152700aad cmd/oit-tools internal/oit/read.go internal/oit/reference.go | tar -xf -
+git archive df12fdc3a4de069d1347262bdd19e31f16ded3ef adapters/freehand/firstsend/receiver.go adapters/freehand/inbox.go internal/freehandhost/local/probe.go | tar -xf -
+python3 -B -m tests.management.channel_ab
+```
+
+- 业务页只传合成账套 trial 下 AB-1 的定位字段和指令。冷态执行 probe → status → wake → probe → deliver → read。#109 探测包含 ab_number、turn，签名 Receiver 通过 [#69 私有服务](https://github.com/hansonyu183/zagent/blob/a3b6430540df57a093bdfda164db5a4152700aad/cmd/oit-tools/reference.go) 逐次核对原单。管理适配器只收动作和证明。
+- 聊天入口以原键和原引用重试，实测 probe → read，完整回执相同。独立 SQL 核对原入口、两个 ID、单号及指纹。仅一次回环模型调用。
+- 员工 API 金额与账套 SQL 一致。仅收窄合成员工可见制单人后，原单仍在，API 从 200 变为 404。Channel.Dispatch 再试无回执。另用刚才成功回读的同一证明直调 Receiver.Read，#69 重新核权拒绝，无回复。共三次通过、一次拒绝。
+- 此项只验证合成引用、执行去重和历史结果访问控制。推理为断网回环，未验证真实客户端、外部传输、业务结果正确性或单据办理。未部署或迁移历史库。
+
 ## 建议二 · 首发、重试与两次持久去重
 
 1. OIT 在首次发送前持久保存本次交办的 `clientRequestId`。丢回执、断线、重启或跨入口重试沿用该键，新交办使用新键。该键只用于 OIT 与 oit-go 之间的请求。
