@@ -1,0 +1,141 @@
+openapi: 3.0.3
+info: {title: ZAgent Tool Library, version: 1.0.0}
+servers: [{url: 'http://127.0.0.1:8737'}]
+security: [{session: []}]
+paths:
+  /tools:
+    post:
+      summary: Register a packaged release or change the selected installations atomically
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, tool]
+              properties:
+                action: {type: string, enum: [register, deploy, upgrade, rollback, lock, unlock, grant, revoke, enable, disable, uninstall]}
+                tool: {$ref: '#/components/schemas/Name'}
+                version: {$ref: '#/components/schemas/Name'}
+                mode: {type: string, enum: [sandbox, private, shared]}
+                targets:
+                  type: array
+                  items: {type: string, pattern: '^(agent|department|template):[a-z0-9][a-z0-9_-]{0,62}$'}
+      responses:
+        '204':
+          description: Committed
+          headers: {X-Operation-ID: {$ref: '#/components/headers/Operation'}}
+        default: {$ref: '#/components/responses/Error'}
+  /tools/status/{tool}:
+    parameters: [{$ref: '#/components/parameters/Tool'}]
+    get:
+      summary: Registered release checksums and current per-Agent deployment
+      responses:
+        '200':
+          description: Last committed configuration
+          headers: {X-Operation-ID: {$ref: '#/components/headers/Operation'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  releases: {type: object, additionalProperties: {type: string}}
+                  installs:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      properties:
+                        mode: {type: string}
+                        version: {type: string}
+                        previous: {type: string}
+                        enabled: {type: boolean}
+                        granted: {type: boolean}
+                        locked: {type: boolean}
+                        container: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /tools/history:
+    get:
+      summary: Last 200 tool requests, deployments, calls and exceptions
+      responses:
+        '200':
+          description: Latest first
+          headers: {X-Operation-ID: {$ref: '#/components/headers/Operation'}}
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    at: {type: string, format: date-time}
+                    tool: {type: string}
+                    agent: {type: string}
+                    action: {type: string}
+                    version: {type: string}
+                    outcome: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /catalog:
+    servers: [{url: 'http://127.0.0.1:8738'}]
+    get:
+      security: [{agent: []}]
+      summary: List registered versions by tool
+      responses:
+        '200':
+          description: Catalog
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: {type: array, items: {type: string}}}
+        default: {$ref: '#/components/responses/AgentError'}
+  /request/{tool}:
+    servers: [{url: 'http://127.0.0.1:8738'}]
+    parameters: [{$ref: '#/components/parameters/Tool'}]
+    post:
+      security: [{agent: []}]
+      summary: Record an application without granting access
+      responses:
+        '200':
+          description: Recorded
+          content:
+            application/json:
+              schema: {type: object, properties: {requested: {type: string}}}
+        default: {$ref: '#/components/responses/AgentError'}
+  /call/{tool}:
+    servers: [{url: 'http://127.0.0.1:8738'}]
+    parameters: [{$ref: '#/components/parameters/Tool'}]
+    post:
+      security: [{agent: []}]
+      summary: Call an authorized package directly via toolhost
+      requestBody:
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary, maxLength: 8192}
+      responses:
+        '200':
+          description: Signed result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agent: {type: string}
+                  version: {type: string}
+                  digest: {type: string}
+                  signature: {type: string}
+        default: {$ref: '#/components/responses/AgentError'}
+components:
+  securitySchemes:
+    session: {type: http, scheme: bearer}
+    agent: {type: http, scheme: bearer}
+  parameters:
+    Tool: {name: tool, in: path, required: true, schema: {$ref: '#/components/schemas/Name'}}
+  schemas:
+    Name: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$'}
+  headers:
+    Operation: {schema: {type: string, format: uuid}}
+  responses:
+    Error:
+      description: Invalid request (400), authentication (401), permission or key (403), lock or version conflict (409), dependency or health check (422), infrastructure (503).
+      headers: {X-Operation-ID: {$ref: '#/components/headers/Operation'}}
+    AgentError:
+      description: Invalid request (400), authentication (401), denied (403), execution (422), infrastructure (503).

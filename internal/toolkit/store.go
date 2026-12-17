@@ -3,7 +3,7 @@ package toolkit
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
+
 	"fmt"
 	"maps"
 	"time"
@@ -52,6 +52,7 @@ func history(ctx context.Context, tx pgx.Tx, tool, agent, action, version string
 	_, e := tx.Exec(ctx, "INSERT INTO tool_history(tool,agent,action,version,outcome) VALUES($1,$2,$3,$4,$5)", tool, agent, action, version, outcome)
 	return e
 }
+
 func (l Library) History(ctx context.Context) ([]Event, error) {
 	rows, err := l.DB.Query(ctx, "SELECT at,tool,agent,action,version,outcome FROM tool_history ORDER BY id DESC LIMIT 200")
 	if err != nil {
@@ -59,6 +60,7 @@ func (l Library) History(ctx context.Context) ([]Event, error) {
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Event])
 }
+
 func (l Library) Status(ctx context.Context, tool string) (State, error) {
 	var s State
 	err := l.DB.QueryRow(ctx, "SELECT releases,installs FROM tool_library WHERE name=$1", tool).Scan(&s.Releases, &s.Installs)
@@ -66,9 +68,7 @@ func (l Library) Status(ctx context.Context, tool string) (State, error) {
 }
 
 func release(tool, version string) (string, string, error) {
-	if !identifier.MatchString(tool) || !identifier.MatchString(version) {
-		return "", "", invalid
-	}
+
 	data, err := packages.ReadFile("packages/" + tool + "/" + version)
 	if err != nil {
 		return "", "", invalid
@@ -78,6 +78,9 @@ func release(tool, version string) (string, string, error) {
 
 func next(c Command, i Install) (Install, error) {
 	if c.Action == "deploy" {
+		if c.Version == "" {
+			return i, invalid
+		}
 		if i.Version != "" || (c.Mode != "sandbox" && c.Mode != "private" && c.Mode != "shared") {
 			return i, conflict
 		}
@@ -119,33 +122,37 @@ func next(c Command, i Install) (Install, error) {
 
 // A release is prepared alongside the current one. Only the committed snapshot
 // routes calls. FOR SHARE lets concurrent calls finish before a version switch.
-func (l Library) Apply(ctx context.Context, c Command) error {
-	if !identifier.MatchString(c.Tool) {
+func (l Library) Apply(ctx context.Context, c Command) (result error) {
+	if !identifier.MatchString(c.Tool) || (c.Version != "" && !identifier.MatchString(c.Version)) {
 		return invalid
 	}
 	tx, err := l.DB.Begin(ctx)
 	if err != nil {
 		return unavailable
 	}
-	defer tx.Rollback(context.Background())
+	var cleanup []Install
+	defer func() {
+		tx.Rollback(context.Background())
+		if len(cleanup) > 0 {
+			if e := l.retire(c.Tool, cleanup); e != nil {
+				result = e
+			}
+		}
+	}()
+
 	if c.Action == "register" {
 		_, hash, err := release(c.Tool, c.Version)
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, "INSERT INTO tool_library(name) VALUES($1) ON CONFLICT DO NOTHING", c.Tool); err != nil {
+		tag, err := tx.Exec(ctx, `INSERT INTO tool_library(name,releases) VALUES($1,jsonb_build_object($2::text,$3::text))
+ ON CONFLICT(name) DO UPDATE SET releases=tool_library.releases||excluded.releases
+ WHERE NOT tool_library.releases ? $2`, c.Tool, c.Version, hash)
+		if err != nil {
 			return unavailable
 		}
-		var releases map[string]string
-		if tx.QueryRow(ctx, "SELECT releases FROM tool_library WHERE name=$1 FOR UPDATE", c.Tool).Scan(&releases) != nil {
-			return unavailable
-		}
-		if releases[c.Version] != "" {
+		if tag.RowsAffected() == 0 {
 			return conflict
-		}
-		releases[c.Version] = hash
-		if _, err = tx.Exec(ctx, "UPDATE tool_library SET releases=$2 WHERE name=$1", c.Tool, releases); err != nil {
-			return unavailable
 		}
 		if history(ctx, tx, c.Tool, "", c.Action, c.Version, nil) != nil {
 			return unavailable
@@ -154,10 +161,7 @@ func (l Library) Apply(ctx context.Context, c Command) error {
 	}
 	var s State
 	if err = tx.QueryRow(ctx, "SELECT releases,installs FROM tool_library WHERE name=$1 FOR UPDATE", c.Tool).Scan(&s.Releases, &s.Installs); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return invalid
-		}
-		return unavailable
+		return err
 	}
 	d, err := readDirectory(l.DirectoryFile)
 	if err != nil {
@@ -167,64 +171,15 @@ func (l Library) Apply(ctx context.Context, c Command) error {
 	if err != nil {
 		return err
 	}
-	updated := maps.Clone(s.Installs)
-	shared := map[string]string{}
-	for _, i := range s.Installs {
-		if i.Mode == "shared" {
-			shared[i.Version] = i.Container
-		}
-	}
-	var staged, obsolete []Install
-	for _, agent := range ids {
-		old := s.Installs[agent]
-		var i Install
-		i, err = next(c, old)
-		if err != nil {
-			break
-		}
-		if old.Version != "" && old.Version != i.Version {
-			obsolete = append(obsolete, old)
-		}
-		if i.Version == "" {
-			delete(updated, agent)
-			continue
-		}
-		if (c.Action == "grant" || old.Version != i.Version) && len(d[agent].Keys[c.Tool]) < 32 {
-			err = denied
-			break
-		}
-		if old.Version != i.Version {
-			program, hash, e := release(c.Tool, i.Version)
-			if e != nil || hash != s.Releases[i.Version] {
-				err = invalid
-				break
-			}
-			if i.Mode == "shared" && shared[i.Version] != "" {
-				i.Container = shared[i.Version]
-				_, err = l.Runtime.execute(ctx, c.Tool, i, "health")
-			} else {
-				i, err = l.Runtime.prepare(ctx, c.Tool, agent, i, program)
-				if i.Container != "" {
-					staged = append(staged, i)
-				}
-				if i.Mode == "shared" {
-					shared[i.Version] = i.Container
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
-		updated[agent] = i
-	}
-	// Keep both old and staged artifacts until the database decides the batch.
+
+	updated, staged, obsolete, err := l.stage(ctx, c, s, d, ids)
+	// On database failure the deferred cleanup checks committed references
+	// under lock before removing any prepared artifact.
+	cleanup = staged
 	if err == nil {
 		if _, e := tx.Exec(ctx, "UPDATE tool_library SET installs=$2 WHERE name=$1", c.Tool, updated); e != nil {
 			return unavailable
 		}
-	} else {
-		updated = s.Installs
-		obsolete = staged
 	}
 	for _, agent := range ids {
 		version := updated[agent].Version
@@ -240,12 +195,77 @@ func (l Library) Apply(ctx context.Context, c Command) error {
 	if tx.Commit(ctx) != nil {
 		return unavailable
 	}
-	if len(obsolete) > 0 {
-		if e := l.retire(c.Tool, obsolete); e != nil {
-			return e
-		}
+	if err == nil {
+		cleanup = obsolete
 	}
 	return err
+}
+
+func (l Library) stage(ctx context.Context, c Command, s State, d Directory, ids []string) (map[string]Install, []Install, []Install, error) {
+	updated := maps.Clone(s.Installs)
+	programs := map[string]string{}
+	shared := map[string]string{}
+	notChecked := map[string]bool{}
+	for _, i := range s.Installs {
+		if i.Mode == "shared" {
+			shared[i.Version] = i.Container
+			notChecked[i.Version] = true
+		}
+	}
+	var staged, obsolete []Install
+	var err error
+	for _, agent := range ids {
+		old := s.Installs[agent]
+		var i Install
+		i, err = next(c, old)
+		if err != nil {
+			break
+		}
+		if old.Version != "" && old.Version != i.Version {
+			obsolete = append(obsolete, old)
+		}
+		if i.Version == "" {
+			delete(updated, agent)
+			continue
+		}
+		if (c.Action == "grant" || old.Version != i.Version) && !d[agent].allows(c.Tool) {
+			err = denied
+			break
+		}
+		if old.Version != i.Version {
+			program, ok := programs[i.Version]
+			if !ok {
+				var hash string
+				var e error
+				program, hash, e = release(c.Tool, i.Version)
+				if e != nil || hash != s.Releases[i.Version] {
+					err = invalid
+					break
+				}
+				programs[i.Version] = program
+			}
+			if i.Mode == "shared" && shared[i.Version] != "" {
+				i.Container = shared[i.Version]
+				if notChecked[i.Version] {
+					_, err = l.Runtime.execute(ctx, c.Tool, i, "health")
+					delete(notChecked, i.Version)
+				}
+			} else {
+				i, err = l.Runtime.prepare(ctx, c.Tool, agent, i, program)
+				if i.Container != "" {
+					staged = append(staged, i)
+				}
+				if i.Mode == "shared" {
+					shared[i.Version] = i.Container
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		updated[agent] = i
+	}
+	return updated, staged, obsolete, err
 }
 
 // Recheck references under the same package lock, including users of a shared instance.

@@ -43,12 +43,13 @@ def run(tmp, processes, containers):
     tokens = {id: secrets.token_hex(32) for id in ids}
     keys = {id: secrets.token_hex(32) for id in ids}
     directory = tmp / "directory"
-    directory.write_text(json.dumps({id: {
+    config = {id: {
         "Department": "sales" if id in (a, b) else "support",
         "Templates": ["read"] if id in (c, d) else [],
         "TokenSHA256": hashlib.sha256(tokens[id].encode()).hexdigest(),
-        "Keys": {"receipt": keys[id]},
-    } for id in ids}))
+        "Keys": {"receipt": keys[id]}, "Allowed": ["receipt"],
+    } for id in ids}
+    directory.write_text(json.dumps(config))
     password = secrets.token_hex(32)
     os.environ.update(ZAGENT_PASSWORD=password, ZAGENT_TOOL_DIRECTORY=str(directory),
                       ZAGENT_PORT="18838", ZAGENT_TOOL_PORT="18839")
@@ -85,9 +86,14 @@ def run(tmp, processes, containers):
     http("/tools", {}, tokens[a], 401)
     for v in ("1", "2"):
         apply("register", version=v)
+    apply("register", want=409, version="1")
+    apply("deploy", ["agent:" + a], 400, mode="private")
     assert http("/catalog", token=tokens[e], port=18839) == {"receipt": ["1", "2"]}
     http("/request/receipt", b"", tokens[e], port=18839)
     call(e, want=403)
+    config[e]["Keys"] = {}
+    directory.write_text(json.dumps(config))
+    apply("deploy", ["agent:" + e], 403, mode="private", version="1")
     http("/sandboxes/" + b, dict(cpus=1, memoryMiB=128), admin, 201)
     containers.add(docker("inspect", "-f", "{{.Id}}", "zagent-" + b))
     http("/sandboxes/" + b + "/start", b"", admin, 204)
@@ -101,6 +107,12 @@ def run(tmp, processes, containers):
     call(a, want=403)
     apply("grant", group)
     initial = status()
+    config[c]["Allowed"] = []
+    directory.write_text(json.dumps(config))
+    call(c, want=403)
+    call(d)
+    config[c]["Allowed"] = ["receipt"]
+    directory.write_text(json.dumps(config))
     for id in ids[:4]:
         call(id)
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
@@ -112,7 +124,10 @@ def run(tmp, processes, containers):
     apply("unlock", ["agent:" + a])
     sandbox = initial[b]["container"]
     docker("exec", sandbox, "rm", "/usr/bin/sha512sum")
+    before = set(docker("ps", "-aq").splitlines())
     apply("upgrade", group, 422, version="2")
+    assert set(docker("ps", "-aq").splitlines()) == before
+    docker("exec", sandbox, "test", "!", "-e", "/opt/zagent/receipt/2")
     assert status() == initial
     for id in ids[:4]:
         call(id)
@@ -139,12 +154,17 @@ def run(tmp, processes, containers):
     call(d)
     apply("uninstall", ["department:sales", "agent:" + d])
     assert not status()
+    remaining = set(docker("ps", "-aq", "--no-trunc").splitlines())
+    assert remaining & containers == {sandbox}
     docker("exec", sandbox, "test", "!", "-e", "/opt/zagent/receipt/1")
     events = http("/tools/history", token=admin)
     assert {"grant", "disable", "enable", "uninstall", "request", "rollback", "revoke"} <= {x["action"] for x in events}
     assert any(x["outcome"] == "dependency or health check failed" for x in events)
     rows = command("psql", "-XAtc", "select row_to_json(t) from tool_history t order by id desc")
-    assert len(rows.splitlines()) == len(events)
+    records = [json.loads(line) for line in rows.splitlines()]
+    for record in records:
+        del record["id"], record["at"]
+    assert records == [{k: v for k, v in event.items() if k != "at"} for event in events]
     assert all(secret not in rows for secret in [*keys.values(), *tokens.values(), "synthetic-"])
     print(len(events), "events; lifecycle and redacted SQL readback OK")
 

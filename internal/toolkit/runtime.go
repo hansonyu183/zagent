@@ -3,11 +3,12 @@ package toolkit
 import (
 	"context"
 	"embed"
-	"github.com/hansonyu183/zagent/internal/sandbox"
 	"io"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/hansonyu183/zagent/internal/sandbox"
 )
 
 //go:embed packages/*/*
@@ -65,10 +66,8 @@ func (rt Runtime) prepare(ctx context.Context, tool, agent string, i Install, pr
 	if err != nil {
 		return i, dependency
 	}
-	if _, err = rt.execute(ctx, tool, i, "health"); err != nil {
-		return i, dependency
-	}
-	return i, nil
+	_, err = rt.execute(ctx, tool, i, "health")
+	return i, err
 }
 
 func (rt Runtime) execute(ctx context.Context, tool string, i Install, data string) (string, error) {
