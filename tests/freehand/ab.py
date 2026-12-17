@@ -1,4 +1,4 @@
-"""Run only in the disposable integration tree containing B #69 at 4976360."""
+"""Run only in the disposable integration tree containing B #69 at a3b6430."""
 
 import json
 import os
@@ -16,7 +16,7 @@ def verify(stack):
     src = source()
     subprocess.run(
         ["go", "test", "-count=1", "-run", "^TestABVector$", "./adapters/freehand/firstsend"],
-        env={**os.environ, "ZA40_AB_VECTOR": str(src / "internal/firstsend/testdata/ab-document-v1.json")},
+        env={**os.environ, "ZA40_AB_VECTORS": str(src / "internal/firstsend/testdata")},
         check=True,
     )
     root, env, box = fixture(stack)
@@ -32,15 +32,23 @@ def verify(stack):
     marker = "check := func(want bool) {"
     code = test.read_text()
     assert code.count(marker) == 1
+    # The existing restriction keeps the manager's AB-2 visible and hides AB-1.
+    setup = """
+        _, err = ledger.Exec(ctx, `INSERT INTO isolated.ebs_v VALUES (4,'AB-2','AB','20260102','A','manager');
+            INSERT INTO isolated.ebs_vr VALUES (4,'S1','W','CNY',15)`)
+        must(t,err)
+        stage := 0
+    """
     hook = """
+        stage++
         probe := exec.Command(os.Getenv("ZA40_RECEIVE"), "-test.v", "-test.timeout=40s")
-        probe.Env = append(os.Environ(), "ZA40_ALLOW="+strconv.FormatBool(want))
+        probe.Env = append(os.Environ(), "ZA40_ALLOW="+strconv.FormatBool(want), "ZA40_PARTIAL="+strconv.FormatBool(stage==4))
         probe.Stdout,probe.Stderr=os.Stdout,os.Stderr
         must(t,probe.Run())
     """
     patched = root / "reference_test.go"
     patched.write_text(
-        code.replace("import (", 'import ("os/exec";"strconv";', 1).replace(marker, marker + hook)
+        code.replace("import (", 'import ("os/exec";"strconv";', 1).replace(marker, setup + marker + hook)
     )
     overlay = root / "probe.json"
     overlay.write_text(json.dumps({"Replace": {str(test): str(patched)}}))
@@ -54,14 +62,15 @@ def verify(stack):
     )
     subprocess.run(["bash", "tests/oit/identity.sh", "reference"], env=env, check=True)
     inbox = dict(env, PGDATABASE="inbox")
-    cols = "message_id,ab_number,fingerprint"
+    cols = "message_id,ab_number,ab_selection,fingerprint"
     rows = sql(inbox, f"SELECT {cols} FROM freehand_messages ORDER BY message_id")
     assert len(rows) == 2 and rows == sql(
         channel, f"SELECT {cols} FROM oit_channel.first_send ORDER BY message_id"
     )
     assert sql(inbox, "SELECT count(DISTINCT native_session),count(reply) FROM freehand_messages") == ["1|2"]
-    assert "AB-1" in docker("exec", box, "cat", "/tmp/request")
-    print("AB and follow-up matched upstream, two replies in one native session")
+    request = docker("exec", box, "cat", "/tmp/request")
+    assert request.index("AB-2") < request.index("AB-1")
+    print("Ordered AB selection and follow-up matched upstream, two replies in one native session")
 
 
 if __name__ == "__main__":

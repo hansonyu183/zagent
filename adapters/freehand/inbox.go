@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ const Schema = `
 CREATE TABLE freehand_messages (
  ledger text NOT NULL, operator_id text NOT NULL, message_id text NOT NULL,
  agent text NOT NULL, conversation text NOT NULL, fingerprint bytea NOT NULL,
- ab_number text, turn bigint, native_session text, reply text,
+ ab_number text, ab_selection jsonb, turn bigint, native_session text, reply text,
  PRIMARY KEY (ledger,operator_id,message_id)
 );
 CREATE UNIQUE INDEX freehand_pending ON freehand_messages(ledger,operator_id,agent,conversation)
@@ -35,15 +36,59 @@ type Document struct {
 	Number string `json:"number"`
 }
 
+type Selected struct {
+	Document
+	ID string `json:"id"`
+}
+
+const MaxSelection = 50
+
+func (d Document) valid(ledger string) bool {
+	return d.Ledger == ledger && d.Type == "AB" && d.Number != "" && !strings.ContainsRune(d.Number, 0)
+}
+
+type References struct {
+	Document  *Document
+	Selection []Selected
+}
+
+func (r References) valid(ledger string) bool {
+	if r.Document != nil {
+		return r.Selection == nil && r.Document.valid(ledger)
+	}
+	if r.Selection == nil {
+		return true
+	}
+	if len(r.Selection) == 0 || len(r.Selection) > MaxSelection {
+		return false
+	}
+	seen := make(map[string]bool, len(r.Selection))
+	for _, row := range r.Selection {
+		id, err := strconv.ParseInt(row.ID, 10, 32)
+		if !row.valid(ledger) || err != nil || id <= 0 || strconv.FormatInt(id, 10) != row.ID || seen[row.ID] {
+			return false
+		}
+		seen[row.ID] = true
+	}
+	return true
+}
+
 // No channel identity or native session is accepted.
 type Message struct {
 	MessageID, ConversationID, Entry, Text string
-	Context                                struct{ Document *Document }
+	Context                                References
 	ReplyTo                                string
 }
 
 // Fingerprint binds the original first-send entry and exact text bytes, including the optional OIT AB domain.
 func (m Message) Fingerprint() [sha256.Size]byte {
+	if rows := m.Context.Selection; rows != nil {
+		fields := []string{"oit.ab.selection.v1", m.Entry, strconv.Itoa(len(rows))}
+		for _, r := range rows {
+			fields = append(fields, r.Ledger, r.Type, r.ID, r.Number)
+		}
+		return sha256.Sum256([]byte(strings.Join(append(fields, m.Text), "\x00")))
+	}
 	if d := m.Context.Document; d != nil {
 		return sha256.Sum256([]byte(strings.Join([]string{"oit.ab.v1", m.Entry, d.Ledger, d.Type, d.Number, m.Text}, "\x00")))
 	}
@@ -110,15 +155,19 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	if err != nil {
 		return err
 	}
+	if !m.Context.valid(s.Ledger) {
+		return ErrConflict
+	}
 	var number *string
+	var selection []byte
 	text := m.Text
 	if d := m.Context.Document; d != nil {
-		if d.Ledger != s.Ledger || d.Type != "AB" || d.Number == "" || strings.ContainsRune(d.Number, 0) {
-			return ErrConflict
-		}
 		number = &d.Number
 		locator, _ := json.Marshal(d)
 		text += "\ncontext.document: " + string(locator)
+	} else if m.Context.Selection != nil {
+		selection, _ = json.Marshal(m.Context.Selection)
+		text += "\ncontext.selection: " + string(selection)
 	}
 	digest := m.Fingerprint()
 	key := []any{s.Ledger, s.Operator, m.MessageID, s.Agent, m.ConversationID}
@@ -129,8 +178,8 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	// sources. A denial rolls back a new claim. Commit before starting Freehand.
 	err = pgx.BeginFunc(ctx, b.DB, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO freehand_messages
- (ledger,operator_id,message_id,agent,conversation,fingerprint,ab_number)
- VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, append(key, digest[:], number)...)
+ (ledger,operator_id,message_id,agent,conversation,fingerprint,ab_number,ab_selection)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`, append(key, digest[:], number, selection)...)
 		if err != nil {
 			return err
 		}
@@ -139,8 +188,8 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 		if fresh {
 			// The pending index excludes another turn. Retained claims give the
 			// next position, and all completed rows share one native session.
-			err = tx.QueryRow(ctx, `SELECT COALESCE(max(turn),0)+1,COALESCE(max(native_session),''),array_remove(array_agg(DISTINCT ab_number),NULL)
- FROM freehand_messages WHERE ledger=$1 AND operator_id=$2 AND agent=$3 AND conversation=$4`,
+			err = tx.QueryRow(ctx, `SELECT COALESCE(max(turn),0)+1,COALESCE(max(native_session),''),`+orderedNumbers+` `+sourceRows+`
+ WHERE ledger=$1 AND operator_id=$2 AND agent=$3 AND conversation=$4`,
 				s.Ledger, s.Operator, s.Agent, m.ConversationID).Scan(&turn, &sid, &refs)
 		} else {
 			var matches bool
@@ -189,10 +238,16 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 
 // A resumed session can use any earlier document. Assign order at completion,
 // while the pending index still excludes another execution in this conversation.
-const sources = `ARRAY(SELECT DISTINCT p.ab_number FROM freehand_messages p
+const sourceRows = `FROM freehand_messages p
+ LEFT JOIN LATERAL jsonb_array_elements(p.ab_selection) WITH ORDINALITY AS sel(item,pos) ON true`
+
+// Keep the signed order within each turn. The pending claim sorts last.
+const orderedNumbers = `COALESCE(array_agg(COALESCE(p.ab_number,sel.item->>'number') ORDER BY p.turn,sel.pos)
+ FILTER (WHERE p.ab_number IS NOT NULL OR p.ab_selection IS NOT NULL),'{}')`
+
+const sources = `(SELECT ` + orderedNumbers + ` ` + sourceRows + `
  WHERE p.ledger=m.ledger AND p.operator_id=m.operator_id AND p.agent=m.agent
- AND p.conversation=m.conversation AND p.ab_number IS NOT NULL
- AND (m.turn IS NULL OR p.turn<=m.turn))`
+ AND p.conversation=m.conversation AND (m.turn IS NULL OR p.turn<=m.turn))`
 
 func (b Inbox) checkAB(ctx context.Context, s Scope, refs []string) error {
 	for _, number := range refs {
