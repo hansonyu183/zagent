@@ -89,7 +89,13 @@ TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工
 
 ### 批准后的单次读取（#67 15d1d17e）
 
-受信宿主内部的 `deliver` 按原持久键和确认 ID 交付。每次尝试通过 [WatchManager](https://github.com/hansonyu183/zagent/blob/15d1d17e41e05c232ef11a688c8d3b29a5bb57d7/docs/oit-entry.md#46-消费期间的管理实例核验) 新建专用连接，将同一连接的 Ready 交给 Consume，提交成功后在返回前再核验一次。只返回本次 Current 核权取得的 AB 结果。检查失败即丢弃，不重连、不重投。结果未知时由受信宿主用原键执行 `-resume` 对账，不补发。管理可用性只在各检查时点成立，无法与提交及披露组成原子操作。工具报文、CLI 和 Freehand 均未新增消费入口。实际员工证明递交和正式渠道调用仍未接通。
+受信宿主单独运行 `oit-tools -deliver <agent> <key>`，只向宿主私有标准输出交付一次。初次 Wait 成功后，宿主将返回的确认 ID 写入原执行记录的 confirmation_id。交付按 Agent 和持久键恢复原操作与该 ID，不接受外部指定的确认 ID。旧记录或登记结果未知时若未保存 ID，只能对账，不能交付。`-resume` 不写入确认 ID、不消费或返回业务数据。
+
+每次尝试通过 [WatchManager](https://github.com/hansonyu183/zagent/blob/15d1d17e41e05c232ef11a688c8d3b29a5bb57d7/docs/oit-entry.md#46-消费期间的管理实例核验) 新建专用连接，将同一连接的 Ready 交给 Consume，提交成功后在返回前再核验一次。只返回本次 Current 核权取得的 AB 结果。检查失败即丢弃，不重连、不重投。结果未知时由受信宿主用原键执行 `-resume` 对账，不补发。管理可用性只在各检查时点成立，无法与提交及披露组成原子操作。未链接 #67、缺批准或管理不可用时返回 unavailable。普通工具和 Freehand 报文不能指定执行键、确认 ID 或交付指令。实际员工证明递交和正式渠道调用仍未接通。
+
+本轮 `tests/oit/identity.sh wait` 核对宿主保存的 ID 与管理端一致，缺批准和缺记录时不交付，普通通道拒绝控制指令。临时独立进程联验使用 #67 的 testChoices 临时签名和私有 decide。批准后停管理，交付失败且未消费。恢复后按原键对账仍为 approved，独立进程交付 west 的 AB-1 一次，金额 22.50 与独立 API 和 SQL 一致。SQL 回读 consumed，重放无数据。未验证真实员工签名渠道。
+
+#### 前版宿主方法联验（a32fa30）
 
 临时 TestLocalDelivery 竞态联验使用独立 zagent 管理进程、私有 Unix 套接字和管理包内临时 Ed25519 测试签名。真实 oit-go 29df540、PostgreSQL 18.4、回环 39493。重建工具宿主后，正常消费仅发出一次 AB 按号查询，west 合成 AB-1 的来源和金额 22.50 经独立 API 和 SQL 核对。另一次在 AB 查询响应返回宿主前重启管理进程，新进程已监听同一路径，旧连接仍失败，宿主无数据、无重试。按原键对账仍为原 ID、approved。SQL 共两条记录，仅一条 consumed。
 

@@ -54,7 +54,7 @@ func TestABWaitRestart(t *testing.T) {
 		t.Helper()
 		var id string
 		must(t, db.QueryRow(ctx, `SELECT m.id::text FROM oit_ab_requests r JOIN management_confirmations m USING(request_key)
- WHERE r.agent=$1 AND request_key=$2 AND m.state='waiting' AND decided_at IS NULL AND consumed_at IS NULL`, b.Agent, request).Scan(&id))
+ WHERE r.agent=$1 AND request_key=$2 AND r.confirmation_id=m.id AND m.state='waiting' AND decided_at IS NULL AND consumed_at IS NULL`, b.Agent, request).Scan(&id))
 		return id
 	}
 	first := start("confirm")
@@ -63,6 +63,14 @@ func TestABWaitRestart(t *testing.T) {
 		t.Fatal("reconciled without management")
 	}
 	startManagement(t)
+	if run("", "-deliver", b.Agent, first) != `{"state":"unavailable"}` || waiting(first) != id {
+		t.Fatal("delivered without approval")
+	}
+	for _, invalid := range []string{strings.Replace(call, `"call"`, `"deliver"`, 1), strings.TrimSuffix(call, "}") + `,"confirmationId":"client"}`} {
+		if run(invalid, b.Agent) != `{"state":"invalid"}` {
+			t.Fatal("accepted host control from client")
+		}
+	}
 	if run("", "-resume", b.Agent, first) != `{"state":"confirm"}` || waiting(first) != id {
 		t.Fatal("lost original wait")
 	}
@@ -77,7 +85,7 @@ func TestABWaitRestart(t *testing.T) {
 	oittest.Stop()
 	missing := start("unavailable")
 	must(t, oittest.Start())
-	if run("", "-resume", b.Agent, missing) != `{"state":"unavailable"}` {
+	if run("", "-resume", b.Agent, missing) != `{"state":"unavailable"}` || run("", "-deliver", b.Agent, missing) != `{"state":"unavailable"}` {
 		t.Fatal("recreated missing wait")
 	}
 	var total int

@@ -131,12 +131,18 @@ func (h *host) freehand(ctx context.Context) error {
 	})
 }
 
+var managementDeliver func(*host, context.Context, string, *json.Encoder) error
+
 func main() {
+	deliver := flag.Bool("deliver", false, "consume one approved AB read on private host stdout: agent request-key")
 	begin := flag.Bool("begin", false, "start one confirmation on private host stdin and return its execution key")
 	resume := flag.Bool("resume", false, "reconcile one trusted AB execution: agent request-key")
 	freehand := flag.Bool("freehand", false, "serve the Freehand client in this Agent's sandbox")
 	inspect := flag.Bool("contracts", false, "verify the trusted release without credentials")
 	flag.Parse()
+	if flag.NFlag() > 1 {
+		log.Fatal("choose one host mode")
+	}
 	ctx := context.Background()
 	if *inspect {
 		var r release
@@ -148,8 +154,16 @@ func main() {
 		}
 		return
 	}
-	if flag.Arg(0) == "" || (*freehand && (*begin || *resume)) || (*resume && (*begin || flag.NArg() != 2 || flag.Arg(1) == "")) || (!*resume && flag.NArg() != 1) {
-		log.Fatal("host principal required")
+	byKey := *resume || *deliver
+	if flag.Arg(0) == "" || (byKey && (flag.NArg() != 2 || flag.Arg(1) == "")) || (!byKey && flag.NArg() != 1) {
+		log.Fatal("invalid host arguments")
+	}
+	out := json.NewEncoder(os.Stdout)
+	if *deliver && managementDeliver == nil {
+		if err := out.Encode(reply{State: "unavailable"}); err != nil {
+			log.Fatal("output failed")
+		}
+		return
 	}
 	db, err := pgxpool.New(ctx, "")
 	if err != nil {
@@ -165,14 +179,19 @@ func main() {
 		log.Fatal("authorization unavailable")
 	}
 	h := host{agent: flag.Arg(0), db: db, service: service}
-	if *begin || *resume || managementWait != nil {
+	if *begin || byKey || managementWait != nil {
 		h.requests, err = newExecutions(ctx, db, key)
 		if err != nil {
 			log.Fatal("execution storage unavailable")
 		}
 	}
-	if *resume {
-		if json.NewEncoder(os.Stdout).Encode(h.resume(ctx, flag.Arg(1))) != nil {
+	if byKey {
+		if *deliver {
+			err = managementDeliver(&h, ctx, flag.Arg(1), out)
+		} else {
+			err = out.Encode(h.resume(ctx, flag.Arg(1)))
+		}
+		if err != nil {
 			log.Fatal("output failed")
 		}
 		return
@@ -184,7 +203,6 @@ func main() {
 		return
 	}
 	lines := bufio.NewScanner(os.Stdin)
-	out := json.NewEncoder(os.Stdout)
 	for lines.Scan() {
 		if *begin {
 			var receipt struct {
