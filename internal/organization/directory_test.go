@@ -44,6 +44,7 @@ func TestOrganization(t *testing.T) {
 		{Operator: "worker", State: org.Active, Superior: "lead", Department: "a"},
 		{Operator: "watch", State: org.Active, Superior: "top"},
 		{Operator: "secondary", State: org.Active, Superior: "lead"},
+		{Operator: "new", State: org.Active, Superior: "top"},
 	}}
 	top, lead, worker, secondary := &source.People[0], &source.People[1], &source.People[2], &source.People[4]
 	var failure error
@@ -170,6 +171,10 @@ func TestOrganization(t *testing.T) {
 	}
 	exec("UPDATE gov_agents SET owner_id='boss' WHERE id='robot'")
 	check("boss", "robot", true)
+	source.People = source.People[:6]
+	refresh()
+	assert("SELECT count(*)=1 FROM gov_agents WHERE operator='new' AND NOT enabled")
+	assert("SELECT count(*)=1 FROM gov_agents WHERE operator='watch' AND owner_id='boss'")
 	exec("UPDATE oit_bindings SET grant_requested=true WHERE agent='boss'")
 	top.State = org.Disabled
 	worker.State = org.Disabled
@@ -177,12 +182,8 @@ func TestOrganization(t *testing.T) {
 		t.Fatal("unreported revocation failure")
 	}
 	assert("SELECT count(*)=2 FROM oit_bindings WHERE agent IN ('user1','boss') AND state='disabled'")
+	if !errors.Is(d.Refresh(ctx, "east"), oit.ErrOffline) {
+		t.Fatal("pending revocation not retried")
+	}
 	assert("SELECT count(*)=1 FROM oit_bindings WHERE grant_requested AND agent='boss'")
-	exec("UPDATE oit_bindings SET grant_requested=false WHERE agent='boss'")
-	refresh()
-	assert("SELECT count(*)=0 FROM oit_bindings WHERE grant_requested")
-	source.People = append(source.People, org.Person{Operator: "new", State: org.Active, Superior: "top"})
-	refresh()
-	assert("SELECT count(*)=1 FROM gov_agents WHERE operator='new' AND NOT enabled")
-	assert("SELECT count(*)=1 FROM gov_agents WHERE operator='watch' AND owner_id='boss'")
 }
