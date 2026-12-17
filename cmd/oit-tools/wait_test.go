@@ -45,7 +45,7 @@ func TestWaitRequiresOriginal(t *testing.T) {
 	if !errors.Is(h.register(ctx, r, "east", "AB-1"), context.Canceled) {
 		t.Fatal("lost wait error")
 	}
-	if got := h.handle(ctx, []byte(`{"action":"call","module":"sup","ledger":"east","tool":"sup.v_ab.by-number","number":"AB-1","key":"execution"}`)); got.State != "invalid" {
+	if got := h.dispatch(ctx, []byte(`{"action":"call","module":"sup","ledger":"east","tool":"sup.v_ab.by-number","number":"AB-1","key":"execution"}`), nil); got.State != "invalid" {
 		t.Fatal("accepted client key")
 	}
 }
