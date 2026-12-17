@@ -16,6 +16,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -77,9 +78,9 @@ func turn(t *testing.T, db *pgxpool.Pool, agent, message string) string {
 }
 
 type trial struct {
-	id, approver string
-	request      collaboration.Request
-	revoke       bool
+	id, approver, mode string
+	ref                collaboration.BatchRef
+	request            collaboration.Request
 }
 
 func TestHandoff(t *testing.T) {
@@ -97,18 +98,41 @@ func TestHandoff(t *testing.T) {
 		check(t, err)
 		return id
 	}
+	_, err := db.Exec(ctx, scheduler.Schema+collaboration.Schema)
+	check(t, err)
+	queue := scheduler.Queue{DB: db}
+	enqueue := func(agent string, q scheduler.Request) {
+		t.Helper()
+		raw, err := json.Marshal(q)
+		check(t, err)
+		if reply := queue.Handle(ctx, agent, q.Action == "signal", raw); reply.Code != 200 {
+			t.Fatalf("%s: %d", q.Action, reply.Code)
+		}
+	}
+	// Each responder has one plan. Only the occurrence distinguishes its batches.
 	var trials []trial
 	for _, pair := range [][3]string{{"alice", "bob", "bob"}, {"bob", "buyer", "alice"}, {"audit", "alice", "alice"}, {"buyer", "audit", "bob"}} {
-		for _, mode := range []string{"send", "stop"} {
-			from, to := pair[0], pair[1]
-			scope := collaboration.Scope{Task: from + "-" + mode, Origin: "synthetic", Purpose: "echo", Work: "ping", Data: "synthetic token", Operation: "text only", Expected: "one pong token for this task"}
-			var id string
+		from, to := pair[0], pair[1]
+		const plan = "echo"
+		enqueue(to, scheduler.Request{Action: "plan", Plan: plan, Kind: "event", Task: "synthetic echo"})
+		for _, mode := range []string{"pause", "revoke", "send"} {
+			ref := collaboration.BatchRef{Agent: to, Plan: plan, Occurrence: from + "-" + mode}
+			enqueue(to, scheduler.Request{Action: "signal", Plan: ref.Plan, Kind: "event", Event: ref.Occurrence})
+			scope := collaboration.Scope{Origin: "synthetic", Purpose: "echo", Work: "ping", Data: "synthetic token", Operation: "text only", Expected: "one pong token for this task"}
+			tc := trial{ref: ref, approver: pair[2], mode: mode, request: collaboration.Request{Requester: from, Department: from, Responder: to, Scope: scope}}
 			check(t, commit(func(tx pgx.Tx) error {
-				var err error
-				id, err = collaboration.Ask(ctx, tx, from, to, scope)
+				task, err := collaboration.RegisterTask(ctx, tx, ref)
+				if err != nil {
+					return err
+				}
+				if task.Owner != to || task.Paused {
+					return governance.Forbidden
+				}
+				tc.request.TaskID = task.ID
+				tc.id, err = collaboration.Ask(ctx, tx, from, to, task.ID, scope)
 				return err
 			}))
-			trials = append(trials, trial{id, pair[2], collaboration.Request{Requester: from, Department: from, Responder: to, Scope: scope}, mode == "stop"})
+			trials = append(trials, tc)
 		}
 	}
 	// Read in a fresh transaction for each step. No locks span an inference.
@@ -116,7 +140,7 @@ func TestHandoff(t *testing.T) {
 		var r collaboration.Request
 		err := commit(func(tx pgx.Tx) error {
 			var err error
-			r, err = collaboration.Approved(ctx, tx, tc.id, tc.request.Scope.Task, tc.request.Responder)
+			r, err = collaboration.Approved(ctx, tx, tc.id, tc.request.TaskID, tc.request.Responder)
 			return err
 		})
 		if err == nil && r != tc.request {
@@ -129,14 +153,14 @@ func TestHandoff(t *testing.T) {
 		if err != nil {
 			return "", err
 		}
-		return turn(t, db, r.Responder, "collab:"+r.Scope.Task+":work:"+r.Scope.Work), nil
+		return turn(t, db, r.Responder, "collab:"+tc.ref.Occurrence+":work:"+r.Scope.Work), nil
 	}
 	release := func(tc trial, result string) error {
 		r, err := approved(tc)
 		if err != nil {
 			return err
 		}
-		if turn(t, db, r.Requester, "collab:"+r.Scope.Task+":return:"+result) != "received" {
+		if turn(t, db, r.Requester, "collab:"+tc.ref.Occurrence+":return:"+result) != "received" {
 			t.Fatal("missing receipt")
 		}
 		return nil
@@ -159,20 +183,26 @@ func TestHandoff(t *testing.T) {
 		check(t, commit(func(tx pgx.Tx) error { return collaboration.Decide(ctx, tx, tc.id, approver, "approved") }))
 		result, err := execute(tc)
 		check(t, err)
-		if result != "pong-"+tc.request.Scope.Task {
+		if result != "pong-"+tc.ref.Occurrence {
 			t.Fatal("out-of-scope response")
 		}
-		if !tc.revoke {
+		switch tc.mode {
+		case "send":
 			check(t, release(tc, result))
 			continue
+		case "pause":
+			check(t, commit(func(tx pgx.Tx) error {
+				return collaboration.PauseTask(ctx, tx, tc.request.TaskID, tc.request.Responder)
+			}))
+		case "revoke":
+			approver = employee(tc.approver)
+			check(t, commit(func(tx pgx.Tx) error { return collaboration.Revoke(ctx, tx, tc.id, approver) }))
 		}
-		approver = employee(tc.approver)
-		check(t, commit(func(tx pgx.Tx) error { return collaboration.Revoke(ctx, tx, tc.id, approver) }))
 		if err := release(tc, result); !errors.Is(err, governance.Forbidden) {
-			t.Fatal("revoked release", err)
+			t.Fatal(tc.mode, "release", err)
 		}
 		if _, err := execute(tc); !errors.Is(err, governance.Forbidden) {
-			t.Fatal("revoked next step", err)
+			t.Fatal(tc.mode, "next step", err)
 		}
 	}
 }
