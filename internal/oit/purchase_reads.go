@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strconv"
 )
 
 func ValidVoucherNumber(number string, limit int) bool {
@@ -119,4 +120,15 @@ func (s *Service) PurchaseRead(ctx context.Context, p BrowserSession, tool strin
 	default:
 		return nil, ErrDenied
 	}
+}
+
+// AASource binds the visible line to the exact original voucher, including
+// when an AA number has been reused.
+func (s *Service) AASource(ctx context.Context, p BrowserSession, q AACheck) (any, error) {
+	line, err := s.PurchaseRead(ctx, p, "sup.v_ab.source", map[string]string{"number": q.SourceNumber, "item": strconv.Itoa(int(q.SourceItemID))})
+	row, ok := line.(sourceLine)
+	if err != nil || !ok || row.VoucherID != int64(q.SourceID) {
+		return nil, ErrDenied
+	}
+	return row, nil
 }

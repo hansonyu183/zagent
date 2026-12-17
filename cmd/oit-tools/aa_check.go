@@ -19,6 +19,10 @@ func (h *host) aaCheck(ctx context.Context, ledger, operator string, in *json.De
 	if in.Decode(&q) != nil {
 		return reply{State: "invalid"}
 	}
+	return h.verifyAA(ctx, ledger, operator, login, q)
+}
+
+func (h *host) verifyAA(ctx context.Context, ledger, operator string, login browserLogin, q oit.AACheck) reply {
 	if h.sync(ctx) != nil {
 		return reply{State: "unavailable"}
 	}

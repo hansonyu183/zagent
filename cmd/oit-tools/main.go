@@ -146,6 +146,7 @@ func (h *host) sandboxClient(ctx context.Context, handle func([]byte) reply) err
 	})
 }
 
+var managementCurrent func(*host, context.Context) error
 var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 
 func main() {
@@ -155,6 +156,7 @@ func main() {
 	online := flag.Bool("online", false, "private browser sign-in then scoped reads: agent ledger operator module")
 	payables := flag.Bool("payables", false, "online payable sign-in and verified filters on private stdin: agent ledger operator")
 	login := flag.Bool("login-catalog", false, "read trusted browser sign-ins on private stdin: agent ledger module")
+	current := flag.Bool("confirm-current", false, "private confirmation evidence socket and trusted AA input")
 	reference := flag.Bool("ab-reference", false, "serve private AB source checks for trusted hosts")
 	deliver := flag.Bool("deliver", false, "consume one approved AB read on private host stdout: agent request-key")
 	begin := flag.Bool("begin", false, "start one confirmation on private host stdin and return its execution key")
@@ -189,7 +191,7 @@ func main() {
 		if flag.NArg() != 3 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" {
 			log.Fatal("expected agent ledger and module or operator")
 		}
-	} else if *reference {
+	} else if *reference || *current {
 		if flag.NArg() != 0 {
 			log.Fatal("unexpected reference arguments")
 		}
@@ -259,6 +261,12 @@ func main() {
 		if err != nil {
 			log.Fatal("execution storage unavailable")
 		}
+	}
+	if *current {
+		if managementCurrent == nil || managementCurrent(&h, ctx) != nil {
+			log.Fatal("current unavailable")
+		}
+		return
 	}
 	if byKey {
 		if *deliver {
