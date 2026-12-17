@@ -1,3 +1,13 @@
+	// #114's synthetic RPC policy and pinned target, independent of the
+	// Freehand workspace. This is not an installation or migration.
+	check(pgx.BeginFunc(ctx, r.Platform, func(tx pgx.Tx) error {
+		if _, e := governance.SaveTemplate(ctx, tx, governance.Template{Name: "runtime", Rules: map[string]string{"tool:shell": "allow"}}); e != nil {
+			return e
+		}
+		_, e := governance.Assign(ctx, tx, governance.Assignment{Scope: "department:test", Template: "runtime"})
+		return e
+	}))
+
 	// Two recent conversations, a mixed summary and a separable one.
 	clean, err := r.Inbox.SummarizeAB(ctx, b)
 	check(err)
@@ -14,15 +24,7 @@
 		t.Fatal("missing restriction")
 	}
 
-	// #114's synthetic RPC policy and pinned target, independent of the
-	// Freehand workspace. This is not an installation or migration.
 	check(pgx.BeginFunc(ctx, r.Platform, func(tx pgx.Tx) error {
-		if _, e := governance.SaveTemplate(ctx, tx, governance.Template{Name: "runtime", Rules: map[string]string{"tool:shell": "allow"}}); e != nil {
-			return e
-		}
-		if _, e := governance.Assign(ctx, tx, governance.Assignment{Scope: "department:test", Template: "runtime"}); e != nil {
-			return e
-		}
 		policies, e := governance.Policies(ctx, tx, []string{s.Agent})
 		if e != nil || !policies[s.Agent].AllowsCall("shell") {
 			return governance.Forbidden

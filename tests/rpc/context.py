@@ -52,7 +52,9 @@ def verify(stack):
     original = inputs(box)
     assert len(original) == 7
     baseline = json.dumps(original[-2])
-    assert all(mark in baseline for mark in ("AB-1", "AB-2", "history-next", "violet-original", "violet-followup", "green-original", "mixed-purple", "green-note"))
+    assert all(mark in baseline for mark in (
+        "AB-1", "AB-2", "history-next", "violet-original", "violet-followup", "green-original", "mixed-purple", "green-note",
+    ))
     (target,) = inputs(pi)
     for messages, summary in [(target, "green-note"), (original[-1], "pi-progress")]:
         raw = json.dumps(messages, ensure_ascii=False)
@@ -63,8 +65,7 @@ def verify(stack):
         if isinstance(text, list):
             (block,) = text
             text = block["text"]
-        payload = json.loads(text.split("仅归纳以下历史回复：", 1)[1])
-        note, recent = payload
+        note, recent = json.loads(text.split("仅归纳以下历史回复：", 1)[1])
         assert note == "summary: " + summary
         assert json.loads(recent) == {
             "assistant": "green-original", "user": "请归纳此单",

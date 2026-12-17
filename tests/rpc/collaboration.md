@@ -67,6 +67,15 @@ tests/rpc/collaboration.sh --signed
 
 历史撤回组合固定在 b8b83c2（D 5f80bd3 与 oit-go 7c31386）。跨 Agent 撤回用 `--dispatch`，本地撤回用 `--withdraw`，独立更换全新配额卷。结束后回收专用镜像、配额卷及底层测试盘。不得复用已有工作区。
 
+## #56 同一 Agent 的上下文交接（独立准备）
+
+主线 46f2034，仅在临时归档组合 #89 d28af43。OIT_SRC 指向备有 afb98ec 的只读 oit-go 仓库。沿用 #114 合成沙箱策略，使用专用空引擎、ZAGENT_SOCKET 和空闲回环端口 39495。构建 `docker build -t za40:local adapters/freehand` 和 `docker build --build-arg FRAMEWORK=pi -t za56:pi adapters/rpc` 后运行 [tests/rpc/context.sh](context.sh)。结束删除两个专用镜像。
+
+- 同一 west 账套的 worker 本人绑定 buyer。复用 #89 签名消息、Freehand 三轮历史采集、同步索引和真实 AB 现权复核。以消息指纹、会话、轮次、主体及原回复核对近期问答。撤权前同时输入 AB-1、AB-2 两份资料、继承 AB-1 的跟进回复、混合归纳及仅依赖 AB-2 的摘要。
+- 限制提交后，独立 API 查 AB-1 返回 404，账套 SQL 仍见原单和角色，渠道及收件箱指纹、历史来源映射仍在。临时宿主逐项核对来源，失权项整条丢弃。调用 SummarizeAB 时再次核对保留来源。Pi 和返回的 Freehand 均开新会话，不导入其他框架的私有状态。
+- 采用 #140 的实际请求体核对方式。Pi 输入仅保留 AB-2 问答和独立摘要，Freehand 回程只保留同一问答与 Pi 新进度。两个方向均未收到 AB-1 原文、跟进内容或混合归纳。真实 Freehand 0.1.5 和 Pi 1.10.0、独立断网沙箱和合成身份，推理为回环模拟。
+- 仅验证受信测试宿主的内容筛选和新轮次输入。正式宿主尚需在切换前确认同步和工作进度、选择并启用对应安装、持久保留带来源的最新进度和未决记录、失败时恢复及告警。未验证管理切换、文件或任务恢复、长期记忆、六向矩阵及真实模型。回程接到新进度仅为本次输入证据，未证明旧工作区可安全恢复。
+
 ## 业务 5 按实际派发链汇报
 
 [report.sh](report.sh) 基于主线 2d9d04f，仅在临时归档组合 [#122 c2e7678](https://github.com/hansonyu183/zagent/commit/c2e7678b16ab77e33be86e31cb7257e554854b28) 与 oit-go 7c31386。沿用该版 tests/management/report.sh 的 #72 组织及登记夹具，直接取其 readOwn、send 和独立 API / SQL 核对逻辑。复用 #129 的隔离环境、安装和检查点。按上节构建三种回环镜像，改用 worker、lead、manager、peer 四个空白卷，在仓库根运行 `tests/rpc/report.sh`。仅临时组合使用 collaboration 标签。
