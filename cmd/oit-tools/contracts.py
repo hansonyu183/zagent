@@ -70,6 +70,11 @@ def inventory(index, docs, tool, report):
     mappings = {index["identityOperation"]: "identity", tool["operationId"]: "tool"}
     rows, pairs, routes, operations = {}, {}, {}, {}
     profiles = Counter()
+    hosts = index.get("hostOperations", {})
+    if hosts:
+        require(hosts == {"organization": "service.admin.organization", "payable-monitor-v1": "service.agent.payable-monitor"})
+        require(docs["service"]["components"]["securitySchemes"]["agentKey"] ==
+                {"in": "header", "name": "X-OIT-Agent-Key", "type": "apiKey"})
     for side, doc in docs.items():
         other = docs["browser" if side == "service" else "service"]["paths"]
         registered = {}
@@ -98,7 +103,19 @@ def inventory(index, docs, tool, report):
                 require(method.islower())
                 headers = sorted(p["name"] for p in op.get("parameters", [])
                                  if p["in"] == "header" and p.get("required") is True)
-                if "x-online-permissions" in op:
+                if name in hosts.values():
+                    auth = op["x-authorization"]
+                    require(side == "service" and headers == ["X-OIT-Client", "X-OIT-Ledger"] and
+                            "x-online-permissions" not in op and auth["sources"])
+                    if name == hosts["organization"]:
+                        require((method, path, op["security"]) == ("get", "/api/v1/_admin/organization", [{"bearer": []}]))
+                        require(auth["feature"] == "organization" and auth["session"] == "online-admin")
+                    else:
+                        require((method, path, op["security"]) == ("post", "/api/v1/_agent/payable-monitor", [{"agentKey": []}]))
+                        require((auth["feature"], auth["scope"], auth["object"], auth["action"]) ==
+                                ("payableMonitor", "payable-monitor-v1", "ebm_rep.pay", "A"))
+                        require(auth["checks"] == ["plan", "bothBindings", "bothOperators", "bothObjectScopes"])
+                elif "x-online-permissions" in op:
                     capability = online(side, method, path, op, tool, headers)
                     pair = pairs.setdefault(capability, {})
                     require(side not in pair, route + ": ambiguous capability")
@@ -112,6 +129,7 @@ def inventory(index, docs, tool, report):
                                        digest=digest(json.dumps(op, sort_keys=True).encode()))
         routes[side] = set(registered)
         profiles.update(registered.values())
+    require(set(hosts.values()) <= operations.keys())
     require(index["profiles"] == profiles)
     require(index["registrations"] == {s: len(r) for s, r in routes.items()})
     shared = routes["service"] & routes["browser"]
@@ -126,7 +144,10 @@ def inventory(index, docs, tool, report):
             pair["differentRules"] = sorted(k for k in (a.keys() | b.keys()) - {"sources"} if a.get(k) != b.get(k))
     missing = {"registrationOnly": [], "onlineOnly": []}
     for route, row in rows.items():
-        if row["mapping"] == "unmapped":
+        if row["operationId"] in hosts.values():
+            row["hostAuthorization"] = operations[row["operationId"]][3]["x-authorization"]
+            missing.setdefault("hostOnly", []).append(route)
+        elif row["mapping"] == "unmapped":
             missing["onlineOnly" if row["permissions"] else "registrationOnly"].append(route)
     report.update(index, operations=rows, capabilities=pairs, unmapped=missing, templateOverlaps=sorted(shared),
                   pathOverlaps=sorted(k.split(" ", 1)[1] for k, row in rows.items()
