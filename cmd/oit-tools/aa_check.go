@@ -65,3 +65,7 @@ func (h *host) verifyAA(ctx context.Context, ledger, operator string, login brow
 	}
 	return reply{State: "snapshot-matched"}
 }
+
+func (h host) canReadPosting(ctx context.Context) bool {
+	return h.onlinePolicy(ctx, "sup.v_ab.by-number") == "allow" && h.onlinePolicy(ctx, "sup.v_ab.posting") == "allow"
+}

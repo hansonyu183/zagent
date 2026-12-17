@@ -11,10 +11,6 @@ import (
 	"github.com/hansonyu183/zagent/internal/oit"
 )
 
-func (h host) canReadPosting(ctx context.Context) bool {
-	return h.onlinePolicy(ctx, "sup.v_ab.by-number") == "allow" && h.onlinePolicy(ctx, "sup.v_ab.posting") == "allow"
-}
-
 // apply accepts just the trusted host's key. No command can supply the approval
 // ID, replace the original request, or turn a read-back into a submission.
 func (s *currentHost) apply(ctx context.Context, key string) reply {

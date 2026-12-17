@@ -136,7 +136,7 @@ ZA43_SOCKET=/path/to/dedicated/docker.sock tests/oit/identity.sh sandbox
 | sup.v_ab.definition | 无，审核方式可空 | AB |
 | sup.v_ab.numbering | date 为 YYYYMMDD，仅预览，不占号 | AB |
 
-不开放办理、posting 或任意 URL。离线按号读取不变。
+上述读取目录不开放办理、posting 或任意 URL。仅在线宿主可另接[员工逐次确认的原请求](aa-current.md#freehand-触发原请求)。离线按号读取不变。
 
 ### #43 隔离验收
 
