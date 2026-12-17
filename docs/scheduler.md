@@ -50,6 +50,28 @@ err := (scheduler.Queue{DB: db}).SignalTask(ctx, ref.Agent, ref.Plan, ref.Occurr
 
 2026-12-17，Go 1.26.6、专用 PostgreSQL 18.4。按 [#52 隔离组合](recovery.md) 在含 #122 e293ccd 的临时树装入 task.go，复制 `tests/scheduler/testdata/signal_test.go` 到 internal/scheduler。在独立空库执行 `ZAGENT_QUEUE_TEST=1 go test -tags collaboration -race -count=1 -run '^TestSignalTask$' ./internal/scheduler`。登记拒绝后两表无残留。提交前独立连接核对领取阻塞及数据不可见，提交后两个领取请求仅一个获得原批次，重复事件不调用登记。另与 #72 bb37dda 的 TestPersonnelDispatch 组合，移除临时 export_test.go 和手写调度锁，回调保留组织快照锁。合成组织、隔离 oit-go 7c31386，直属和跨级登记通过，无关系和调岗后的原上级登记回滚。未接真实人员来源或生产派发。
 
+## 受信宿主登记及交接定时任务（#53）
+
+在上面的协作组合树中，受信宿主用同一 Queue 配置 tick 或 Serve。原定时计划从创建起固定资源、账套、预期操作员和单号。目标来自可信业务输入，不解析任务正文。旧普通计划和已领取批次不推断、不补登记。
+
+```go
+q := scheduler.Queue{DB: db, RegisterTime: func(ctx context.Context, tx pgx.Tx, agent, plan, occurrence string) (string, error) {
+    task, err := collaboration.RegisterTask(ctx, tx, collaboration.BatchRef{
+        Agent: agent, Plan: plan, Occurrence: occurrence,
+    })
+    return task.ID, err
+}}
+err := q.PlanTask(ctx, agent, req, scheduler.TimeTarget{Ledger: ledger, Operator: operator, Number: number})
+```
+
+req 沿用 plan 参数，Kind 留空，Resource 指定实际操作。缺登记器的 tick 跳过这些计划。每个到期 occurrence 沿用原时间键，批次、登记、UUID 核对与游标推进同事务，失败全部回滚。登记只建立关联，唤醒与领取仍核现权。禁止换成 signal。
+
+正式客户端 claim 成功后，受信宿主按认证 Agent 和本轮领取调用 `c, err := q.TimeClaim(ctx, agent, b.ID, b.Attempt)`。拒绝过期、错轮、停权或失去归属的交接。核对 c.Plan、Occurrence、TaskID、Resource、Target、State 和 Reference，沿用原批次及轮次。交接仅为快照，不能授权执行、充当提交或保证仅回送一次。执行和回送仍须核原轮次、本人现权、收件人及业务回执。
+
+只读探活或读取在提交前明确断连，原轮报 network 退避。Directory.RunTask 要求已有提交检查点，不能用空操作或伪引用满足它。确实要发起有可对账键的调用时，先按原轮 submit 真实引用，提交成功后才能发出。已有引用时 network 转 verify，重领 checking 只按上文核实，禁止直接重投。
+
+临时组合 #122 3c0ff5d，按上节在另一空库运行 TestTimeTask。核对无登记器、错 UUID 回滚、提交前不可见、默认退避后同 UUID 重领、拒绝旧轮及合成回执对账。仅验证调度交接，未接框架、oit-go 或转交接收方。
+
 ## #29 自动验收
 
 仅在隔离 PostgreSQL 与空闲的专用 Docker 引擎运行。配置 PG 环境与 ZAGENT_SOCKET，确保 18838 空闲。ROOTFS 使用 [A1](sandbox.md) 的 Alpine minirootfs。数据库测试使用全新库。集成脚本自行建库、销毁测试库和容器。
