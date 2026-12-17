@@ -75,4 +75,43 @@ docker image rm za40:linked
 - 首轮通过 /skill-test 选取 Skill，网关核对工具读取的 SKILL.md 正文后指示执行其配套脚本。原生会话首轮调用 receipt，宿主验签成功。撤销工具授权后主命令、pre_bash Hook、Skill 配套脚本、普通脚本、stdio MCP 和启动嵌套 CLI 的父脚本共六次 403，工具历史回读一次成功和六次拒绝。扩展尝试改模型、冒用身份均被拒，子进程环境未见合成模型密钥。嵌套 CLI 本身仅实测指定其他模型失败，退出后由父脚本发起工具请求。
 - 逐请求核对 zagent-quota 的唯一模型和私有 FD 3。变更治理模型后旧快照请求被拒，调低请求上限后返回 quota exhausted，撤销密钥后返回 denied，两次均未交付密钥。沙箱直连与跨 Agent 网关 CONNECT 均失败。回读本 Agent 目标地址摘要对应 32 次建连成功（含应用层拒绝），改 offline 后新增一次 403，网关未收到请求。
 - **模拟推理**。每个测试网关固定服务一个 Agent，通过端口白名单隔离。两轮合计 5 个脚本回答、55 输入和 15 输出。此时治理回读 18 次预留，含 13 次选错模型且结算零 Token，合计 70 Token、测试费率下 140 微元，美元费用未知。无真实供应商推理或账单。
-- **仍开放**。生产网关身份认证和供应商对账、原生插件与真正子代理、管理员统一框架配置及 #46 渠道尚未联验。嵌套 CLI 只证明同一沙箱的进程路径。此次 OIT 只验会话绑定，不涉及业务读写或长期授权。
+- **仍开放**。生产网关身份认证和供应商对账、[原生插件与真正子代理](#原生插件和子代理入口核查)、管理员统一框架配置及 #46 渠道尚未联验。嵌套 CLI 只证明同一沙箱的进程路径。此次 OIT 只验会话绑定，不涉及业务读写或长期授权。
+
+### 原生插件和子代理入口核查
+
+2026-12-17，在[仓库镜像](../adapters/freehand/Dockerfile)内核对 freehand-ai 0.1.5、Python 3.12.16、Linux arm64。**当前发行包未提供可验证的原生插件加载或子代理委派入口。** 两项的工具撤权、审计、模型限制和身份继承均未验，#40 保持开放。此结论只适用于该版本。以下路径相对于镜像内的 `freehand/` 包目录。
+
+| 核查点 | 实测与源码依据 |
+|---|---|
+| 插件发现与加载 | 发行包仅注册 `freehand.cli:main`。CLI、内置斜杠命令、用户配置和 46 个 Python 文件中均未找到原生插件注册或加载接口。`usercommands.available` 发现内置命令、命令文件和 Skill。`hooks.EVENTS` 列出四个生命周期事件。MCP 有独立入口。以上均不算原生插件。 |
+| 子代理创建与执行 | `runtime/agent.py` 的 `Agent.tools` 调用 `tool_specs`，实测只有 `bash`。`Agent.run_turn` 第 1835–1838 行只分派该工具，其他名称返回 unknown tool。无父任务派发、子代理独立执行和结果回收路径。 |
+| 容易误判的入口 | `session.fork` 复制会话并沿用工作目录。`session.auto_title` 和 `suggestions.py` 创建临时 Agent 生成标题或输入建议，遇到工具调用不采纳结果。它们不承接用户委派的任务。#73 的嵌套 CLI 也不计入子代理证据。 |
+| ACP | `acp.py` 第 286–303 行实现初始化、会话创建、加载、提示和取消。实测 ACP v1 初始化成功，两个探测名 `plugin/list`、`agent/spawn` 均返回 -32601。探测名仅用于反例，结论同时依据完整分派代码。 |
+
+在专用引擎按下列命令复核，无需模型、登录或业务服务。`cli.first_message` 会把未知首词作为用户消息，勿用猜测的子命令触发会话。
+
+```sh
+docker build -t za40:native adapters/freehand
+probe_freehand_native() {
+  docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges za40:native "$@"
+}
+probe_freehand_native freehand --help
+probe_freehand_native python -I - <<'PY'
+from importlib.metadata import distribution
+from pathlib import Path
+from freehand import hooks, session, ui
+from freehand.runtime import agent
+
+pkg = distribution("freehand-ai")
+root = Path(session.__file__).parent
+print(pkg.version, list(pkg.entry_points), len(list(root.rglob("*.py"))))
+print(list(ui.COMMANDS), session.USER_SETTINGS, hooks.EVENTS)
+print([tool["name"] for tool in agent.tool_specs()])
+PY
+probe_freehand_native freehand acp <<'JSON'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+{"jsonrpc":"2.0","id":2,"method":"plugin/list","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"agent/spawn","params":{}}
+JSON
+docker image rm za40:native
+```
