@@ -1,3 +1,5 @@
+ALTER TABLE scheduler_batches ADD COLUMN IF NOT EXISTS collaboration_id uuid;
+
 CREATE TABLE IF NOT EXISTS recovery_plans(
  snapshot text,agent text,plan text,original jsonb NOT NULL,released_at timestamptz,
  PRIMARY KEY(snapshot,agent,plan)
