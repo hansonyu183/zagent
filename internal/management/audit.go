@@ -32,22 +32,7 @@ type operation struct {
 }
 
 func (s *service) record(w http.ResponseWriter, r *http.Request, user session, code int, status string) bool {
-	actor := "anonymous"
-	if user.operator != "" {
-		actor = fmt.Sprintf("%x", sha256.Sum256([]byte(user.ledger+"\x00"+user.operator)))
-	}
-	action := r.Pattern
-	if action == "/sandboxes/" {
-		agent, verb, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, action), "/")
-		action = fmt.Sprintf("%s /sandboxes/%x", r.Method, sha256.Sum256([]byte(agent)))
-		switch verb {
-		case "start", "stop", "restart", "logs":
-			action += "/" + verb
-		}
-	}
-	var id string
-	err := s.db.QueryRow(r.Context(), `INSERT INTO management_operations(actor,action,code,status)
- VALUES($1,$2,$3,$4) RETURNING id::text`, actor, action, code, status).Scan(&id)
+	id, err := insertOperation(s.db, r, user, code, status)
 	if err != nil {
 		w.WriteHeader(503)
 		return false
@@ -103,4 +88,26 @@ func (s *service) history(w http.ResponseWriter, r *http.Request, _ session) {
 			return
 		}
 	}
+}
+
+func insertOperation(db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, r *http.Request, user session, code int, status string) (string, error) {
+	actor := "anonymous"
+	if user.operator != "" {
+		actor = fmt.Sprintf("%x", sha256.Sum256([]byte(user.ledger+"\x00"+user.operator)))
+	}
+	action := r.Pattern
+	if action == "/sandboxes/" {
+		agent, verb, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, action), "/")
+		action = fmt.Sprintf("%s /sandboxes/%x", r.Method, sha256.Sum256([]byte(agent)))
+		switch verb {
+		case "start", "stop", "restart", "logs":
+			action += "/" + verb
+		}
+	}
+	var id string
+	err := db.QueryRow(r.Context(), `INSERT INTO management_operations(actor,action,code,status)
+ VALUES($1,$2,$3,$4) RETURNING id::text`, actor, action, code, status).Scan(&id)
+	return id, err
 }

@@ -6,6 +6,8 @@ ZAgent 是企业内部的 Agent 集群管理与协作平台。规划中，每个
 
 ## 阅读入口
 
+- [用户、权限、模型与费用管理](docs/governance.md)包含配置入口、策略与网关验收。
+
 - [领域术语](CONTEXT.md)定义两类 Agent、身份绑定、任务派发和协作审批。
 - [规划图](https://github.com/hansonyu183/zagent/issues/2)索引产品规则和架构决策。
 - [交付路线](https://github.com/hansonyu183/zagent/issues/17#issuecomment-7794436926)划分各阶段范围，[业务与性能验收](https://github.com/hansonyu183/zagent/issues/18#issuecomment-7793299283)列出测试样本和通过条件。

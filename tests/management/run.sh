@@ -29,7 +29,7 @@ management_created=1
 createdb "$LEDGER_DB"
 ledger_created=1
 psql -XAtc 'select version()'
-psql -Xq -d "$LEDGER_DB" -v ON_ERROR_STOP=1 -f tests/management/ledger.sql
+psql -Xq -d "$LEDGER_DB" -v ON_ERROR_STOP=1 -f tests/management/ledger.sql -f tests/management/directory.sql
 umask 077
 cat >"$BIN/config" <<JSON
 {"listen":"127.0.0.1:18737","ledgers":[{"id":"trial","driver":"postgres","schema":"isolated","dsn":"dbname=$LEDGER_DB sslmode=disable"}]}
