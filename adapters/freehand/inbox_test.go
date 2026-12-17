@@ -46,6 +46,9 @@ func TestInbox(t *testing.T) {
 	var audit bytes.Buffer
 	var text string
 	var usage map[string]json.RawMessage
+	turn, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancelled := 0
 	phase := os.Getenv("ZA40_INBOX_PHASE")
 	b.Observe = func(got freehand.Scope, id, conv string, p freehand.Progress) {
 		if got != scope || id != m.MessageID || conv != m.ConversationID || usage != nil {
@@ -58,6 +61,16 @@ func TestInbox(t *testing.T) {
 					t.Error(err)
 				}
 			}
+		case "tool_start":
+			if phase == "cancel" {
+				err := exec.CommandContext(ctx, "docker", "exec", box, "sh", "-ec", "for i in $(seq 50); do test ! -f running || exit 0; sleep .1; done; exit 1").Run()
+				if err != nil {
+					t.Error("tool did not start", err)
+				}
+				cancel()
+			}
+		case "cancelled":
+			cancelled++
 		case "text":
 			text += p.Delta
 		case "completed":
@@ -70,19 +83,23 @@ func TestInbox(t *testing.T) {
 			t.Fatal("extra invocation or wrong target")
 		}
 		var n int
-		if err := db.QueryRow(ctx, "SELECT count(*) FROM freehand_messages WHERE reply IS NULL").Scan(&n); err != nil || n != 1 {
+		if err := db.QueryRow(ctx, "SELECT count(*) FROM freehand_messages WHERE message_id=$1 AND native_session IS NULL", m.MessageID).Scan(&n); err != nil || n != 1 {
 			t.Fatal("claim not independently visible", err)
 		}
 		check(b.Deliver(ctx, m), freehand.ErrUnknown) // repeat while the original claim is pending
-		run := "python /tmp/capture.py"
-		if phase == "first" {
-			run += " --gate"
+		args := []string{"exec", "-i", box}
+		if phase != "cancel" {
+			args = append(args, "python", "/tmp/capture.py")
+			if phase == "first" {
+				args = append(args, "--gate")
+			}
 		}
-		run += " python -I /opt/freehand-runtime.py"
 		if lose {
-			run += " >/dev/null"
+			args = append(args, "sh", "-c", "exec python -I /opt/freehand-runtime.py >/dev/null")
+		} else {
+			args = append(args, "python", "-I", "/opt/freehand-runtime.py")
 		}
-		cmd := exec.CommandContext(ctx, "docker", "exec", "-i", box, "sh", "-c", run)
+		cmd := exec.CommandContext(ctx, "docker", args...)
 		cmd.Stderr = &audit
 		return cmd
 	}
@@ -127,6 +144,15 @@ func TestInbox(t *testing.T) {
 		check(err, freehand.ErrUnknown)
 		m.MessageID = "m4"
 		check(b.Deliver(ctx, m), freehand.ErrUnknown)
+	case "cancel":
+		m.MessageID, m.ConversationID, m.Text = "m5", "c2", "cancel-marker"
+		check(b.Deliver(turn, m), freehand.ErrCancelled)
+		check(b.Deliver(ctx, m), freehand.ErrCancelled)
+		r, err := b.Read(ctx, m.MessageID, m.ConversationID)
+		check(err, freehand.ErrCancelled)
+		if turn.Err() == nil || cancelled != 1 || r != "" || usage != nil {
+			t.Fatal("unexpected cancellation result")
+		}
 	default:
 		t.Fatal("missing phase")
 	}
@@ -141,10 +167,15 @@ func TestInbox(t *testing.T) {
 			Usage map[string]json.RawMessage
 		}
 		check(json.Unmarshal(lines[len(lines)-1], &receipt), nil)
-		if text != "recorded" || receipt.Event != "completed" || usage == nil || !reflect.DeepEqual(usage, receipt.Usage) {
+		if phase == "cancel" {
+			if receipt.Event != "cancelled" {
+				t.Fatal("missing native cancellation audit")
+			}
+		} else if text != "recorded" || receipt.Event != "completed" || usage == nil || !reflect.DeepEqual(usage, receipt.Usage) {
 			t.Fatal("progress or usage mismatch")
+		} else {
+			t.Logf("native usage matched: input=%s output=%s cost=%s", usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])
 		}
-		t.Logf("native usage matched: input=%s output=%s cost=%s", usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])
 	}
 	if calls != 1 {
 		t.Fatal("missing execution")

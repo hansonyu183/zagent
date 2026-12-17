@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -168,6 +169,12 @@ def run():
         def interrupt(*_):
             child.send_signal(signal.SIGINT)
 
+        def control():
+            # Inbox sends ETX on this private pipe only after the session event.
+            # EOF (including a disconnected caller) is not a cancellation.
+            if os.read(sys.stdin.fileno(), 1) == b"\x03":
+                interrupt()
+
         signal.signal(signal.SIGINT, interrupt)
         signal.signal(signal.SIGTERM, interrupt)
         try:
@@ -184,6 +191,7 @@ def run():
                     folder = HOME / "sessions" / sid
                     if not event["resumed"]:
                         (folder / "revision").write_text(revision)
+                    threading.Thread(target=control, daemon=True).start()
                     emit("session", session=sid, pid=os.getpid(), resumed=event["resumed"])
                     audit("running", session=sid, version=event["version"])
                 elif kind in ("model_call", "tool_start", "tool_end"):
