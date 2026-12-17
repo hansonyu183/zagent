@@ -130,6 +130,11 @@ def verify(stack, payable=False):
         deliver("updated")
     else:
         cold_hot(cid, deliver)
+    check_messages(host, channel, update)
+    print("oit-go", src, "signed deliveries verified")
+
+
+def check_messages(host, channel, update=False):
     inbox = dict(host, PGDATABASE="inbox")
     cols = "ledger,operator_id,message_id,conversation_id,fingerprint,payable_filters"
     upstream = sql(channel, f"SELECT {cols} FROM oit_channel.first_send ORDER BY message_id")
@@ -145,7 +150,6 @@ def verify(stack, payable=False):
         return
     assert len(upstream) == 2 and upstream == received
     assert sql(inbox, "SELECT count(*), count(DISTINCT native_session),count(reply) FROM freehand_messages") == ["2|1|2"]
-    print("oit-go", src, "cold + hot, two matching deliveries, one native session")
 
 
 if __name__ == "__main__":

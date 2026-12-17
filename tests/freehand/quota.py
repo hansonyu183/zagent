@@ -22,8 +22,8 @@ def postgres(stack, root):
     stack.callback(subprocess.run, [*ctl, "stop"], check=True)
 
 
-def management(stack, **options):
-    root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
+def management(stack, *, directory="/tmp", **options):
+    root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=directory))).resolve()
     subprocess.run(
         ["go", "build", "-o", str(root) + "/", "./cmd/zagent", "./cmd/zagentctl", "./cmd/zagent-quota"],
         check=True,
