@@ -27,6 +27,7 @@ type release struct {
 	Reads                                                   []struct{ Tool, Module, Resource, Operation string }
 	Payables                                                struct{ Tool, Revision, Route string }
 	Revision, Version, Model, Module, Tool, Object, Voucher string
+	HostOperations                                          map[string]string
 	BrowserReads                                            map[string][]string
 	Limit                                                   int
 }

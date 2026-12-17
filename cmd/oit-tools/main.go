@@ -151,6 +151,7 @@ var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 func main() {
 	aaCheck := flag.Bool("aa-check", false, "private online AA permission/result verification only: agent ledger operator")
 	monitor := flag.Bool("monitor-online", false, "private online check only: agent ledger operator plan recipient recipient-operator")
+	planCheck := flag.Bool("payable-monitor", false, "private plan check: agent ledger operator plan recipient recipient-operator")
 	agentOnline := flag.Bool("freehand-online", false, "private browser logins for a running sandbox: agent ledger operator")
 	online := flag.Bool("online", false, "private browser sign-in then scoped reads: agent ledger operator module")
 	payables := flag.Bool("payables", false, "online payable sign-in and verified filters on private stdin: agent ledger operator")
@@ -177,7 +178,7 @@ func main() {
 		return
 	}
 	byKey := *resume || *deliver
-	if *monitor {
+	if *planCheck || *monitor {
 		if flag.NArg() != 6 || slices.Contains(flag.Args(), "") {
 			log.Fatal("invalid monitor arguments")
 		}
@@ -208,14 +209,16 @@ func main() {
 		log.Fatal("invalid database configuration")
 	}
 	defer db.Close()
-	if *aaCheck || *monitor || *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
+	if *aaCheck || *planCheck || *monitor || *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
 		service, err := oit.New(ctx, db, os.Getenv("OIT_URL"), nil, nil)
 		h := host{agent: flag.Arg(0), db: db, service: service}
 		if err != nil {
 			log.Fatal("online database unavailable")
 		}
 		in := json.NewDecoder(os.Stdin)
-		if *aaCheck {
+		if *planCheck {
+			err = out.Encode(h.monitorPlan(ctx, flag.Args(), in))
+		} else if *aaCheck {
 			err = out.Encode(h.aaCheck(ctx, flag.Arg(1), flag.Arg(2), in))
 		} else if *monitor {
 			err = h.monitorOnline(ctx, flag.Args(), in, out)
