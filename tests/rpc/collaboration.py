@@ -24,7 +24,7 @@ def calls_log(cid):
     return docker("exec", cid, "sh", "-ec", "if test -f collab.calls; then cat collab.calls; fi")
 
 
-def verify(stack, scenario, signed):
+def prepare(stack, ledger, schema):
     assert not docker("ps", "-aq")
     settings = dict(ZAGENT_SOCKET=os.environ["ZAGENT_SOCKET"], ZAGENT_RPC_GATEWAY="https://gateway.test/v1",
                     ZAGENT_FREEHAND_GATEWAY="https://gateway.test/v1")
@@ -38,34 +38,24 @@ def verify(stack, scenario, signed):
     subprocess.run(["go", "build", "-o", root / "first", "./cmd/zagent-first-install"], check=True)
     subprocess.run(["go", "test", "-race", "-tags", "collaboration", "-c", "-o", root / "driver",
                     "./tests/rpc"], check=True)
-    for db, schema in (("postgres_grants", src / "internal/agentgrant/schema.sql"),
-                       ("postgres_ledger", "tests/management/ledger.sql")):
+    for db, path in (("postgres_grants", src / "internal/agentgrant/schema.sql"), ("postgres_" + ledger, schema)):
         subprocess.run(["createdb", db], env=host, check=True)
-        subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", db, "-f", schema], env=host, check=True)
+        subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", db, "-v", "amount=11.25", "-f", path], env=host, check=True)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = str(sock.getsockname()[1])
     (root / "config").write_text(json.dumps({
         "listen": "127.0.0.1:" + port,
-        "ledgers": [dict(id="trial", driver="postgres", schema="isolated", dsn="dbname=postgres_ledger sslmode=disable")],
+        "ledgers": [dict(id=ledger, driver="postgres", schema="isolated", dsn=f"dbname=postgres_{ledger} sslmode=disable")],
     }))
-    for agent, operator in (("alice", "worker"), ("bob", "manager")):
-        home = root / operator
-        home.mkdir()
-        (home / "config").symlink_to(root / "config")
-        (home / "signer").symlink_to(src.parent / operator)
-        govern("create", id=agent, department=agent, kind="user", ledger="trial", operator=operator)
     driver = dict(host, ZA39_PORT=port, ZA39_DATABASE="postgres", ZA39_BIN=str(root))
-    subprocess.run([root / "driver", "-test.run=^TestBindings$"], env=driver, check=True)
-    for agent, owner in OWNERS.items():
-        govern("create", id=agent, department=agent, kind="dedicated", owner=owner)
+    return root, driver, govern
+
+
+def install(stack, root, host, govern, frameworks):
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
-    govern("template", name="events", rules={"tool:scheduler": "allow"})
-    shell_fixture(govern, [a for a, f in FRAMEWORK.items() if f != "freehand"])
     targets = {}
-    for agent, framework in FRAMEWORK.items():
-        govern("assign", scope="department:" + agent, template="events")
-        govern("activate", agent=agent, enabled=True)
+    for agent, framework in frameworks.items():
         govern("model", agent=agent, key="local", model="probe", rate=2)
         govern("framework", agent=agent, framework=framework, native={}, expectedVersion=0)
         receipt = json.loads(subprocess.check_output(
@@ -74,7 +64,28 @@ def verify(stack, scenario, signed):
         stack.callback(docker, "rm", "-fv", cid)
         assert receipt["framework"] == framework and receipt["appliedVersion"] == 1
         assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) == "none"
-    assert len(set(targets.values())) == 4
+    assert len(set(targets.values())) == len(frameworks)
+    return targets
+
+
+def verify(stack, scenario, signed):
+    root, driver, govern = prepare(stack, "trial", "tests/management/ledger.sql")
+    src = Path(os.environ["OIT_SRC"]).resolve()
+    for agent, operator in (("alice", "worker"), ("bob", "manager")):
+        home = root / operator
+        home.mkdir()
+        (home / "config").symlink_to(root / "config")
+        (home / "signer").symlink_to(src.parent / operator)
+        govern("create", id=agent, department=agent, kind="user", ledger="trial", operator=operator)
+    subprocess.run([root / "driver", "-test.run=^TestBindings$"], env=driver, check=True)
+    for agent, owner in OWNERS.items():
+        govern("create", id=agent, department=agent, kind="dedicated", owner=owner)
+    govern("template", name="events", rules={"tool:scheduler": "allow"})
+    shell_fixture(govern, [a for a, f in FRAMEWORK.items() if f != "freehand"])
+    for agent in FRAMEWORK:
+        govern("assign", scope="department:" + agent, template="events")
+        govern("activate", agent=agent, enabled=True)
+    targets = install(stack, root, driver, govern, FRAMEWORK)
 
     if scenario:
         verify_withdrawal(root, driver, targets, scenario)
@@ -98,7 +109,7 @@ def verify(stack, scenario, signed):
                     calls[target].append(f"{task} work ping")
                     if mode == "send":
                         calls[sender].append(f"{task} return pong-{task}")
-        records = sql(host, """
+        records = sql(driver, """
             SELECT r.id,r.task_id,b.id,b.occurrence,r.requester,r.responder,r.state,r.decided_by,t.paused,b.state,b.attempt
             FROM collaboration_requests r JOIN collaboration_tasks t ON t.id=r.task_id
             JOIN scheduler_batches b ON (b.id,b.agent,b.plan,b.occurrence)=(t.batch_id,t.agent,t.plan,t.occurrence)
