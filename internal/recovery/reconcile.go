@@ -2,8 +2,11 @@ package recovery
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
+	"strings"
 
+	"github.com/hansonyu183/zagent/internal/abgate"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/jackc/pgx/v5"
@@ -32,8 +35,9 @@ func Reconcile(ctx context.Context, db, current, snapshot, agent, plan string) e
 	}
 	defer read.Rollback(ctx)
 	var identity []byte
-	if err = read.QueryRow(ctx, `SELECT to_jsonb(a) FROM gov_agents a WHERE id=$1 AND enabled AND
- (ledger IS NULL OR EXISTS(SELECT FROM oit_bindings b WHERE b.agent=a.id AND b.ledger=a.ledger AND b.operator=a.operator AND b.state='active' AND b.is_primary))`, agent).Scan(&identity); err != nil {
+	var bound bool
+	if err = read.QueryRow(ctx, `SELECT to_jsonb(a),ledger IS NOT NULL FROM gov_agents a WHERE id=$1 AND enabled AND
+ (ledger IS NULL OR EXISTS(SELECT FROM oit_bindings b WHERE b.agent=a.id AND b.ledger=a.ledger AND b.operator=a.operator AND b.state='active' AND b.is_primary))`, agent).Scan(&identity, &bound); err != nil {
 		return Conflict
 	}
 	conf.Database = db
@@ -44,9 +48,10 @@ func Reconcile(ctx context.Context, db, current, snapshot, agent, plan string) e
 	defer dst.Close(ctx)
 	return pgx.BeginFunc(ctx, dst, func(tx pgx.Tx) error {
 		var checked bool
-		err := tx.QueryRow(ctx, `SELECT checked_at IS NOT NULL FROM recovery_identities JOIN recovery_source USING(snapshot)
+		var instance string
+		err := tx.QueryRow(ctx, `SELECT checked_at IS NOT NULL,instance::text FROM recovery_identities JOIN recovery_source USING(snapshot)
  WHERE snapshot=$1 AND agent=$2 AND (original->'owner_id',original->'ledger',original->'operator')
- IS NOT DISTINCT FROM ($3::jsonb->'owner_id',$3::jsonb->'ledger',$3::jsonb->'operator') FOR UPDATE`, snapshot, agent, identity).Scan(&checked)
+ IS NOT DISTINCT FROM ($3::jsonb->'owner_id',$3::jsonb->'ledger',$3::jsonb->'operator') FOR UPDATE`, snapshot, agent, identity).Scan(&checked, &instance)
 		if err != nil {
 			return Conflict
 		}
@@ -75,17 +80,21 @@ func Reconcile(ctx context.Context, db, current, snapshot, agent, plan string) e
 		if err != nil || !ok {
 			return Conflict
 		}
-		return releasePlan(ctx, read, tx, snapshot, agent, plan)
+		return releasePlan(ctx, read, tx, snapshot, instance, agent, plan, bound)
 	})
 }
 
-func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, agent, plan string) error {
+func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, instance, agent, plan string, bound bool) error {
 	var live, batches []byte
 	var resource string
 	err := read.QueryRow(ctx, `SELECT to_jsonb(p),resource,coalesce((SELECT jsonb_agg(b) FROM scheduler_batches b
  WHERE b.agent=p.agent AND b.plan=p.plan),'[]') FROM scheduler_plans p
  WHERE agent=$1 AND plan=$2 AND NOT cancelled`, agent, plan).Scan(&live, &resource, &batches)
 	if err != nil {
+		return Conflict
+	}
+	// An unscoped task for an OIT identity cannot prove what to authorize.
+	if (bound && (resource == "" || resource == scheduler.Permission)) || strings.HasPrefix(resource, "operation:oit:") {
 		return Conflict
 	}
 	for _, source := range []pgx.Tx{read, tx} {
@@ -103,23 +112,53 @@ func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, agent, plan str
 	if err != nil || tag.RowsAffected() != 1 {
 		return Conflict
 	}
-	// An event plan needs the exact deduplication set. For timed plans use the current cursor.
-	if _, err = tx.Exec(ctx, `INSERT INTO scheduler_plans OVERRIDING USER VALUE SELECT * FROM jsonb_populate_record(NULL::scheduler_plans,$1)`, live); err != nil {
-		return err
-	}
-	// Preserve IDs for independent business lookup. Fence stale replies with
-	// a new attempt. An approval wait cannot be released by an old reply.
-	_, err = tx.Exec(ctx, `INSERT INTO scheduler_batches OVERRIDING SYSTEM VALUE
- SELECT b.id,b.agent,b.plan,b.occurrence,b.scheduled,b.available,
- CASE WHEN b.state IN ('done','denied','failed','cancelled') THEN b.state
+	// Compute the exact checkpoint rows once. Gate the upcoming attempt
+	// (the fenced value plus one) before inserting any live plan or batch.
+	var prepared []byte
+	err = tx.QueryRow(ctx, `SELECT coalesce(jsonb_agg(to_jsonb(b)||jsonb_build_object(
+ 'expires',null,'attempt',greatest(b.attempt,(h.original->>'attempt')::integer)+1,
+ 'state', CASE
+ WHEN $3='tool:oit' AND (b.state NOT IN ('queued','running','waiting','verify','checking','held','done','denied','failed','cancelled')
+ OR h.original->>'state' NOT IN ('queued','running','waiting','verify','checking','held','done','denied','failed','cancelled')) THEN 'invalid'
+ WHEN b.state IN ('done','denied','failed','cancelled') THEN b.state
  WHEN h.original->>'state' IN ('done','denied','failed','cancelled') THEN h.original->>'state'
  WHEN b.state='waiting' THEN 'waiting'
  WHEN b.state='held' THEN 'held'
  WHEN b.state='queued' AND b.attempt=0 AND b.operation_ref='' AND h.original->>'state'='queued' THEN 'queued'
- ELSE 'verify' END,
- greatest(b.attempt,(h.original->>'attempt')::integer)+1,NULL,b.network_count,b.model_count,b.progress,b.operation_ref,b.evidence
+ ELSE 'verify' END)), '[]')
  FROM jsonb_populate_recordset(NULL::scheduler_batches,$1) b
  JOIN recovery_batches h ON h.snapshot=$2 AND h.agent=b.agent AND h.plan=b.plan AND h.id=b.id AND h.original->>'occurrence'=b.occurrence
-`, batches, snapshot)
+ `, batches, snapshot, resource).Scan(&prepared)
+	if err != nil {
+		return err
+	}
+	if resource == "tool:oit" {
+		var jobs []struct {
+			abgate.Batch
+			State string
+		}
+		if err = json.Unmarshal(prepared, &jobs); err != nil || len(jobs) == 0 {
+			return Conflict
+		}
+		for _, job := range jobs {
+			switch job.State {
+			case "done", "denied", "failed", "cancelled":
+				continue
+			case "queued", "verify", "waiting", "held":
+				job.Attempt++
+				if !abgate.Allow(ctx, instance, snapshot, "release", job.Batch) {
+					return Conflict
+				}
+			default:
+				return Conflict
+			}
+		}
+	}
+	// An event plan needs the exact deduplication set. For timed plans use the current cursor.
+	if _, err = tx.Exec(ctx, `INSERT INTO scheduler_plans OVERRIDING USER VALUE SELECT * FROM jsonb_populate_record(NULL::scheduler_plans,$1)`, live); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO scheduler_batches OVERRIDING SYSTEM VALUE
+ SELECT * FROM jsonb_populate_recordset(NULL::scheduler_batches,$1)`, prepared)
 	return err
 }

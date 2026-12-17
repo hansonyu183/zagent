@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -67,7 +68,8 @@ func restoreDatabase(ctx context.Context, id, dir, db string) error {
 	cmd := exec.CommandContext(ctx, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-1", "-v", "snapshot="+id, "-d", db, "-c", "DROP SCHEMA public", "-f", sql, "-f", "-")
 	cmd.Stdin = strings.NewReader(`
  SET search_path=public;
- INSERT INTO recovery_source VALUES (:'snapshot');
+ ` + scheduler.RecoverySchema + `
+ INSERT INTO recovery_source(snapshot) VALUES (:'snapshot');
  INSERT INTO recovery_identities SELECT :'snapshot',id,to_jsonb(a),NULL FROM gov_agents a;
  INSERT INTO recovery_plans SELECT :'snapshot',agent,plan,to_jsonb(p),NULL FROM scheduler_plans p;
  INSERT INTO recovery_batches SELECT :'snapshot',agent,plan,id,to_jsonb(b) FROM scheduler_batches b;
