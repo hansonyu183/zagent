@@ -22,6 +22,10 @@ func (h host) serveReferences(ctx context.Context) error {
 	defer l.Close()
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return serveChecks(ctx, l, h.allowReference)
+}
+
+func serveChecks[T any](ctx context.Context, l net.Listener, check func(context.Context, T) bool) error {
 	closeOnStop := context.AfterFunc(ctx, func() { l.Close() })
 	defer closeOnStop()
 	for {
@@ -32,11 +36,11 @@ func (h host) serveReferences(ctx context.Context) error {
 			}
 			return err
 		}
-		go h.reference(ctx, c)
+		go checkConnection(ctx, c, check)
 	}
 }
 
-func (h host) reference(ctx context.Context, conn net.Conn) {
+func checkConnection[T any](ctx context.Context, conn net.Conn, check func(context.Context, T) bool) {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(ctx, oit.ABReferenceTimeout)
 	defer cancel()
@@ -44,16 +48,16 @@ func (h host) reference(ctx context.Context, conn net.Conn) {
 	if conn.SetDeadline(deadline) != nil {
 		return
 	}
-	var q oit.ABReference
+	var q T
 	d := json.NewDecoder(io.LimitReader(conn, 4096))
 	d.DisallowUnknownFields()
 	if d.Decode(&q) != nil {
 		return
 	}
-	json.NewEncoder(conn).Encode(h.allowReference(ctx, q))
+	json.NewEncoder(conn).Encode(check(ctx, q))
 }
 
-func (h *host) allowReference(ctx context.Context, q oit.ABReference) bool {
+func (h host) allowReference(ctx context.Context, q oit.ABReference) bool {
 	h.agent = q.Caller.Agent
 	if q.Ledger == "" || q.Ledger != q.Caller.Ledger || h.sync(ctx) != nil || !h.validNumber(q.Number) || h.policy(ctx) != "allow" {
 		return false

@@ -130,6 +130,54 @@ def inventory(index, docs, tool, report):
     return operations
 
 
+def payables(index, operations, browser):
+    # This binding belongs only to the browser. Never add it to index["tools"].
+    (entry,) = (item for item in index["onlineTools"] if item["tool"] == "rep_ds.ds_012.query")
+    require(entry == dict(tool="rep_ds.ds_012.query", module="rep_ds", report="ds_012",
+                          arguments=["supplier", "due_through"], context="context.filters",
+                          readOnly=True, session="browser-self", routeKey="report:ds_012",
+                          permission="permissions.resources.reports:report:ds_012.read",
+                          operationId="browser.rep_ds.ds_012.query",
+                          permissionOperation="browser.rep_ds.ds_012.initialize",
+                          pageOperation="browser.rep_ds.ds_012.results") and entry["readOnly"] is True)
+    schemas = browser["components"]["schemas"]
+    (revision,) = schemas["PayableInit"]["properties"]["data"]["properties"]["revision"]["enum"]
+    require(re.fullmatch("[0-9a-f]{64}", revision))
+    page = schemas["PayableResult"]["properties"]["data"]["properties"]
+    require(page["pageSize"]["enum"] == [100] and page["rowCount"]["maximum"] == 5000)
+    route = "rep_ds/ds_ds_012"
+    for key, action in (("permissionOperation", "initialize"), ("operationId", "query"), ("pageOperation", "results")):
+        side, method, path, op = operations[entry[key]]
+        post = action == "query"
+        require((side, method, path) == ("browser", "post" if post else "get", "/api/v1/" + route + "/" + action))
+        policy = op["x-online-permissions"]
+        require({k: v for k, v in policy.items() if k != "sources"} == dict(
+            report=entry["report"], object="ebm_rep.pay", action="A", entryAny=["rep_ds:E", "rep_ds_query:E"],
+            checks=["sessionLedger", "activeOperator", "canView", "reportPayableScope", "inScope"]))
+        response = "PayableInit" if action == "initialize" else "PayableResult"
+        require(op["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/" + response})
+        expected = {("header", "X-OIT-Model-Version"), ("header", "X-OIT-Ledger")}
+        if action == "results":
+            expected.update({("query", "queryId"), ("query", "page")})
+        if post:
+            expected.add(("header", "X-CSRF-Token"))
+            body = op["requestBody"]
+            spec = body["content"]["application/json"]["schema"]
+            require(body["required"] is True and set(spec["required"]) == {"executionId", "revision", "parameters"})
+            require(spec["properties"]["revision"]["enum"] == [revision])
+            fields = spec["properties"]["parameters"]
+            require(set(fields["required"]) == set(fields["properties"]) == set(entry["arguments"]))
+            for param in fields["properties"].values():
+                require(set(param["required"]) == {"checked", "value"} and param["properties"]["checked"]["enum"] == [True])
+            require(fields["properties"]["supplier"]["properties"]["value"]["maxLength"] == 16)
+            require(fields["properties"]["due_through"]["properties"]["value"]["format"] == "date")
+        else:
+            require("requestBody" not in op)
+        require(len(op["parameters"]) == len(expected) and
+                {(p["in"], p["name"]) for p in op["parameters"] if p["required"] is True} == expected)
+    return dict(tool=entry["tool"], revision=revision, route=route)
+
+
 def verify(index, docs, report):
     version = index.pop("version")
     require(type(index["formatVersion"]) is int and index["formatVersion"] == 1 and index["scope"] == "identity-ab-v1")
@@ -171,6 +219,8 @@ def verify(index, docs, report):
     require(not params and number["minLength"] == 1 and number["maxLength"] == 20)
     summary = dict(version=version, model=index["browserModelVersion"], module=tool["module"],
                    tool=tool["tool"], limit=number["maxLength"])
+    if "onlineTools" in index:
+        summary["payables"] = payables(index, operations, docs["browser"])
     if report is None:
         root = "/api/v1/" + tool["module"] + "/" + tool["object"]
         reads = {"query": [], "get": []}
