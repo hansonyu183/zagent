@@ -24,9 +24,9 @@ func (h *host) aaCheck(ctx context.Context, ledger, operator string, in *json.De
 	}
 	version := h.Version
 	check := func() bool {
-		return slices.Contains(h.Checks, q.Action) && h.onlinePolicy(ctx, "sup.v_ab."+q.Action) == "confirm" && h.onlinePolicy(ctx, "sup.v_ab.source") == "allow"
+		return h.onlinePolicy(ctx, "sup.v_ab."+q.Action) == "confirm" && h.onlinePolicy(ctx, "sup.v_ab.source") == "allow"
 	}
-	if !slices.Contains(h.candidates("sup", login).Tools, "sup.v_ab.source") || !check() {
+	if !slices.Contains(h.Checks, q.Action) || !slices.Contains(h.candidates("sup", login).Tools, "sup.v_ab.source") || !check() {
 		return reply{State: "denied"}
 	}
 	p, err := h.session(ctx, ledger, operator, login, true)

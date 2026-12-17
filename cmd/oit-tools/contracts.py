@@ -375,6 +375,8 @@ def verify(index, docs, report):
         for route, row in report["operations"].items():
             if row["operationId"] in bound:
                 row["onlineTool"] = bound[row["operationId"]]
+            elif row["operationId"] == "service.sup.v_ab.aa-check" and summary.get("checks"):
+                row["trustedCheck"] = True
             elif row["mapping"] == "unmapped":
                 report["closed"].append(route)
     else:
