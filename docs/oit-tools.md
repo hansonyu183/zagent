@@ -18,7 +18,7 @@ python3 -I tests/oit/contract_report.py
 OIT_SRC="$OIT_RELEASE_REPO" tests/oit/identity.sh contracts
 ```
 
-目录和调用入口每次解析本地 HEAD。提交变化时，内嵌的[消费程序](../cmd/oit-tools/contracts.py)按同一 SHA 读取三份文件，核对格式、原始摘要、两侧版本和规范化内容版本、浏览器模型、原模板注册计数以及身份和工具的唯一操作、请求、响应及权限约束。通过后一次替换进程内契约，记录提交和版本。缺失、重复、变更不兼容或读取失败时返回 unavailable，不沿用旧许可。上游要求响应包含 nativeAmount，但允许其值为 null。现有读取器遇到空金额返回不可用，不补零。未缓存人员权限。登录及重登后首次按模块查目录时实时换取权限，续接同样重建。仅登录而没有离线授权不能取得工具。调用独立重验，不能拿上一次的清单当授权。
+目录和调用入口每次解析本地 HEAD。提交变化时，内嵌的[消费程序](../cmd/oit-tools/contracts.py)按同一 SHA 读取三份文件，核对格式、原始摘要、两侧版本和规范化内容版本、浏览器模型、原模板注册计数以及身份和工具的唯一操作、请求、响应及权限约束。通过后一次替换进程内契约，记录提交和版本。缺失、重复、变更不兼容或读取失败时返回 unavailable，不沿用旧许可。上游要求响应包含 nativeAmount，但允许其值为 null。现有读取器遇到空金额返回不可用，不补零。未缓存人员权限。离线按模块查目录时实时换取权限，续接同样重建。仅登录而没有离线授权不能取得工具。调用独立重验，不能拿上一次的清单当授权。
 
 发布报告与宿主共用校验。报告按表示、方法、路径列出 operations，保留原模板、装配条件、必需头和完整在线权限及其依据。templateOverlaps 按原模板统计，pathOverlaps 按展开路径与 x-overlap 双向核对。capabilities 依两侧同名操作和权限管理声明的 operation 配对，differentRules 列出不同的权限字段，忽略依据文件的位置差异。配对仅供核对，不代表两种请求、返回或权限可互换。diff 列增删键和 changed 旧行，新行查 operations。行摘要也覆盖请求和响应引用等变化。共享组件变动须对照整体 version。readmeChanged 单列说明变动，须人工核读。
 
@@ -28,6 +28,14 @@ OIT_SRC="$OIT_RELEASE_REPO" tests/oit/identity.sh contracts
 - 权限管理服务 16 项、浏览器 26 项。5 对 GET 重叠，4 对 POST 模板展开后路径不同。16 对同能力的 checks、requires 均有差异。脚本管理服务 8 项、浏览器 12 项，路径不重叠，8 对读写权限描述相同，原生保存另需 If-Match。浏览器运行时源码读取单列，不能替代编辑。上述管理操作均未映射。另一对同能力为 AB 按号读取，浏览器多 sessionLedger 检查，只有原生服务侧有工具映射。
 
 contracts 套件使用独立回环端口 39435，核对 oit-go 构建提交和干净状态。真实双账套验证首次登录、收权后重登、停管理、短令牌实际过期后续接、单据回读和解绑。独立临时 Git 仓库模拟新版本、损坏及回退，验证同一进程重新加载和拒绝旧契约。合成版本只验证消费行为。
+
+### 按登录和重登加载收货目录
+
+按 [#25](https://github.com/hansonyu183/zagent/issues/25)，受信登录适配器可为已绑定的本人启动独立的 `oit-tools -login-catalog <agent> <ledger> sup`。每次收到成功的浏览器登录，向私有 stdin 传一份原始响应 JSON，顶层补入 `model`，取自同次 HTTP 响应头 X-OIT-Model-Version。每份回一个 JSON，调用方须整体替换该账套目录，失败或断流清空。仅 tools 可交给 Agent，unmapped 供宿主核对缺口。失败时 gap 标识未通过的检查，model 含发布校验，route 为模块或路由，projection 为单据目录，permissions 为本人资源，identity 为登录或绑定，platform 为平台策略，grant 为独立授权检查。未返回单据投影无法区分服务未装配和本人不可见。登录响应含凭证，只在受信进程间传递，禁止落盘、记录或经普通工具和 Freehand 转发。入口不接收密码，不办理绑定或签发。
+
+每次独立核模型、账套、routes 中 voucher:AB 对应的发布模块和对象、唯一可读的物资单据类型及分组、本人 voucher-type-AB 的 read 和 get。query 只影响列表缺口。当前登录凭证经原生 _session 核实绑定本人。平台允许且当前独立授权换取 canReadAB 才列原生按号读。登录目录只收窄候选，执行仍由原工具重验。浏览器列表、按 ID 和按号详情即使在线可见也无 Agent 映射。原生登录没有此目录，离线续接仅按既有授权重建。未装配浏览器单据或缺本人投影时该登录入口不列工具。普通 stdio 与 Freehand 仍走独立离线授权，不读取该私有管道，也不接收登录材料。尚未联接正式员工登录渠道，未验其他动态对象及业务 1 端到端。
+
+隔离复跑用 `MYSQL_HOME` 指向本机 MySQL 发行目录，`OIT_SRC` 指向干净的 oit-go 检出，`ZA43_EMPTY_DDL` 指向受信的 [#35 空表](research/oit-go.md#复跑-29-p0) SQL，另含 app_obj_source_list 和 app_obj_source 空表。只含建表语句，不含选库、数据或权限。沿用 #91 的合成登录和创建人限制，运行 [tests/oit/login_catalog.sh](../tests/oit/login_catalog.sh)。使用私有 socket 新建两种数据库和回环 39496，服务仅有合成业务库 SELECT。2026-12-17 在 oit-go 8d8cb06、MySQL 8.0.41 合成空表和 PostgreSQL 18.4 验证。SQL 独立核 sup/v_ab、AB 和 reader 的 A，重登前在一次性库移除该权限，旧响应和新登录都不能列工具。
 
 ### 合成路由未覆盖的动态分支
 

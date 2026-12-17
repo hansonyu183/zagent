@@ -4,6 +4,7 @@ cd "$(dirname "$0")/../.."
 : "${PGHOST:?use an isolated local PostgreSQL instance}"
 case "${1:-identity}" in
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
+  login) export ZA39_PORT=39496; suite=(-run '^TestLoginCatalog$' ./internal/oit) ;;
   contracts) export ZA39_PORT=39435; suite=(-run '^(TestLiveGrant|TestBrowserGuards|TestContractSync)$' ./internal/oit ./cmd/oit-tools) ;;
   freehand)
     : "${ZA43_SOCKET:?set a dedicated test Docker socket}"
@@ -54,7 +55,9 @@ elif [[ ${1:-identity} == sandbox ]]; then
     --user 10001:10001 --memory 128m --cpus 0.5 --pids-limit 64 "$image" /client)
   export ZA43_CONTAINER="$container"
 fi
-for name in "$db" "${db}_east" "${db}_west" "${db}_grants"; do
+databases=("$db" "${db}_grants")
+if [[ ${1:-} != login ]]; then databases+=("${db}_east" "${db}_west"); fi
+for name in "${databases[@]}"; do
   createdb "$name"
   created+=("$name")
 done
@@ -62,10 +65,8 @@ if [[ "${1:-}" == recovery ]]; then
   go build -race -o "$tmp/ab-check" ./cmd/zagent-ab-check
 fi
 psql -XqAt -d "$db" -c 'SELECT version()'
-psql -Xq -d "${db}_east" -v ON_ERROR_STOP=1 -v amount=11.25 -f tests/oit/identity.sql
-psql -Xq -d "${db}_west" -v ON_ERROR_STOP=1 -v amount=22.50 -f tests/oit/identity.sql
 case "${1:-identity}" in
-  identity|sandbox|freehand|contracts|wait|employee-ab|reference)
+  identity|sandbox|freehand|contracts|login|wait|employee-ab|reference)
     export OIT_RELEASE_REPO="$(cd "${OIT_SRC:-../oit-go}" && pwd)"
     if [[ ${1:-} == wait || ${1:-} == employee-ab ]]; then
       go build -race -tags oit_wait -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
@@ -83,14 +84,25 @@ fi
 (cd "${OIT_SRC:-../oit-go}" && go build -mod=readonly -o "$tmp/oit" ./cmd/oit)
 build=$(go version -m "$tmp/oit" | grep -E 'go1\.|vcs\.')
 echo "$build"
-if [[ ${1:-identity} == contracts ]]; then
+if [[ ${1:-identity} == contracts || ${1:-} == login ]]; then
   grep -Fq "vcs.revision=$(git -C "$OIT_RELEASE_REPO" rev-parse HEAD)" <<<"$build"
   grep -Fq 'vcs.modified=false' <<<"$build"
 fi
+if [[ ${1:-} == login ]]; then
+  [[ -S ${ZA43_LOGIN:?run tests/oit/login_catalog.sh} ]]
+  cat >"$tmp/config" <<JSON
+{"listen":"127.0.0.1:$ZA39_PORT","ledgers":[{"id":"za35","driver":"mysql","schema":"za35",
+"dsn":"probe:localonly@unix($ZA43_LOGIN)/za35","timeZone":"Asia/Shanghai",
+"browserVouchers":true,"isolatedDrafts":true,"isolatedPosting":true}]}
+JSON
+else
+psql -Xq -d "${db}_east" -v ON_ERROR_STOP=1 -v amount=11.25 -f tests/oit/identity.sql
+psql -Xq -d "${db}_west" -v ON_ERROR_STOP=1 -v amount=22.50 -f tests/oit/identity.sql
 cat >"$tmp/config" <<JSON
 {"listen":"127.0.0.1:$ZA39_PORT","ledgers":[
 {"id":"east","driver":"postgres","schema":"isolated","dsn":"dbname=${db}_east"},
 {"id":"west","driver":"postgres","schema":"isolated","dsn":"dbname=${db}_west"}]}
 JSON
+fi
 psql -Xq -d "${db}_grants" -v ON_ERROR_STOP=1 -f "${OIT_SRC:-../oit-go}/internal/agentgrant/schema.sql"
 ZA39_DATABASE="$db" ZA39_BIN="$tmp" go test -count=1 -race -v "${suite[@]}"

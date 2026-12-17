@@ -89,16 +89,20 @@ func (h *host) dispatch(ctx context.Context, line []byte, started *string) reply
 		return reply{State: state}
 	}
 	if catalog {
-		if err := h.service.CheckReceiptAccess(ctx, h.agent, q.Ledger); err != nil {
-			return failure(err)
-		}
-		return reply{State: "ok", Tools: []string{h.Tool}}
+		return h.catalog(ctx, q.Ledger)
 	}
 	rows, err := h.service.Receipts(ctx, oit.Request{Agent: h.agent, Ledgers: []string{q.Ledger}}, q.Number)
 	if err != nil {
 		return failure(err)
 	}
 	return reply{State: "ok", Rows: rows}
+}
+
+func (h *host) catalog(ctx context.Context, ledger string) reply {
+	if err := h.service.CheckReceiptAccess(ctx, h.agent, ledger); err != nil {
+		return failure(err)
+	}
+	return reply{State: "ok", Tools: []string{h.Tool}}
 }
 
 func failure(err error) reply {
@@ -134,6 +138,7 @@ func (h *host) freehand(ctx context.Context) error {
 var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 
 func main() {
+	login := flag.Bool("login-catalog", false, "read trusted browser sign-ins on private stdin: agent ledger module")
 	reference := flag.Bool("ab-reference", false, "serve private AB source checks for trusted hosts")
 	deliver := flag.Bool("deliver", false, "consume one approved AB read on private host stdout: agent request-key")
 	begin := flag.Bool("begin", false, "start one confirmation on private host stdin and return its execution key")
@@ -156,7 +161,11 @@ func main() {
 		return
 	}
 	byKey := *resume || *deliver
-	if *reference {
+	if *login {
+		if flag.NArg() != 3 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" {
+			log.Fatal("expected agent ledger module")
+		}
+	} else if *reference {
 		if flag.NArg() != 0 {
 			log.Fatal("unexpected reference arguments")
 		}
@@ -184,6 +193,12 @@ func main() {
 		log.Fatal("authorization unavailable")
 	}
 	h := host{agent: flag.Arg(0), db: db, service: service}
+	if *login {
+		if err := h.loginCatalog(ctx, flag.Arg(1), flag.Arg(2), json.NewDecoder(os.Stdin), out); err != nil {
+			log.Fatal("login catalog failed")
+		}
+		return
+	}
 	if *reference {
 		if h.serveReferences(ctx) != nil {
 			log.Fatal("AB reference service unavailable")
