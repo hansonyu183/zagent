@@ -100,6 +100,16 @@ func materialize(ctx context.Context, tx pgx.Tx, agent string) error {
 	return err
 }
 
+// SignalTask is for trusted hosts only. register must bind the new occurrence
+// in tx and return its task UUID. The queue owns commit and rollback.
+func (s Queue) SignalTask(ctx context.Context, agent, plan, event string, register func(pgx.Tx) (string, error)) error {
+	if register == nil {
+		return invalid
+	}
+	_, err := s.run(ctx, agent, true, Request{Action: "signal", Kind: "event", Plan: plan, Event: event, register: register})
+	return err
+}
+
 func signal(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	if q.Event == "" || (q.Kind != "event" && q.Kind != "condition") {
 		return invalid
@@ -110,5 +120,33 @@ func signal(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	tag, err := tx.Exec(ctx, `INSERT INTO scheduler_batches(agent,plan,occurrence,scheduled,available)
  SELECT agent,plan,$3,now(),now() FROM scheduler_plans
  WHERE agent=$1 AND plan=$2 AND trigger_kind=$4 AND NOT cancelled AND NOT EXISTS(SELECT FROM scheduler_ab_scope WHERE agent=$1 AND plan=$2) ON CONFLICT DO NOTHING`, agent, q.Plan, q.Event, q.Kind)
-	return changed(tag, err)
+	if err := changed(tag, err); err != nil || q.register == nil {
+		return err
+	}
+	if err := Allowed(ctx, tx, agent, Permission); err != nil {
+		return err
+	}
+	var resource string
+	if err := tx.QueryRow(ctx, "SELECT resource FROM scheduler_plans WHERE agent=$1 AND plan=$2", agent, q.Plan).Scan(&resource); err != nil {
+		return err
+	}
+	if resource != Permission {
+		if err := Allowed(ctx, tx, agent, resource); err != nil {
+			return err
+		}
+	}
+	id, err := q.register(tx)
+	if err != nil {
+		return err
+	}
+	// A missing binding would otherwise be claimable as an ordinary batch.
+	var bound bool
+	if err := tx.QueryRow(ctx, `SELECT collaboration_id::text IS NOT DISTINCT FROM $4
+ FROM scheduler_batches WHERE agent=$1 AND plan=$2 AND occurrence=$3`, agent, q.Plan, q.Event, id).Scan(&bound); err != nil {
+		return err
+	}
+	if !bound {
+		return conflict
+	}
+	return nil
 }
