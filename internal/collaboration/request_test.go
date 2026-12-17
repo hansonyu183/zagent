@@ -2,7 +2,6 @@ package collaboration_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -10,7 +9,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/collaboration"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
-	"github.com/hansonyu183/zagent/internal/scheduler"
+	"github.com/hansonyu183/zagent/tests/management/collabfixture"
 	"github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -40,79 +39,11 @@ func TestCollaboration(t *testing.T) {
 	db, err := pgxpool.New(ctx, "dbname="+name)
 	check(err)
 	defer db.Close()
-	_, err = db.Exec(ctx, governance.Schema+scheduler.Schema+collaboration.Schema)
-	check(err)
-	identities, err := oit.New(ctx, db, oittest.Server, nil, nil)
-	check(err)
-	directory := governance.Directory{Identities: identities}
+	f := collabfixture.New(t, ctx, db)
 	commit := func(fn func(pgx.Tx) error) error { return pgx.BeginFunc(ctx, db, fn) }
-	users := map[string]oit.Identity{}
-	for _, a := range []governance.Agent{
-		{ID: "alice", Kind: oit.User, Department: "buy", Ledger: "trial", Operator: "worker"},
-		{ID: "bob", Kind: oit.User, Ledger: "trial", Operator: "manager"},
-		{ID: "buyer", Kind: oit.Dedicated, Owner: "alice", Department: "buy"},
-		{ID: "audit", Kind: oit.Dedicated, Owner: "bob", Department: "finance"},
-	} {
-		check(commit(func(tx pgx.Tx) error { _, e := directory.Create(ctx, tx, a); return e }))
-		if a.Kind == oit.User {
-			c := oittest.LoginAs(t, a.Ledger, a.Operator)
-			users[a.ID] = oit.Identity{Ledger: a.Ledger, Operator: a.Operator}
-			check(identities.Connect(ctx, oit.Binding{Agent: a.ID, Identity: users[a.ID]}, c.Token))
-		}
-		enabled := true
-		check(commit(func(tx pgx.Tx) error {
-			_, e := directory.Activate(ctx, tx, governance.Activation{Agent: a.ID, Enabled: &enabled})
-			return e
-		}))
-	}
-	queue := scheduler.Queue{DB: db}
-	run := func(agent string, q scheduler.Request) any {
-		t.Helper()
-		raw, e := json.Marshal(q)
-		check(e)
-		r := queue.Handle(ctx, agent, q.Action == "signal", raw)
-		if r.Code != 200 {
-			t.Fatalf("%s: %d", q.Action, r.Code)
-		}
-		return r.Data
-	}
-	check(commit(func(tx pgx.Tx) error {
-		_, e := governance.SaveTemplate(ctx, tx, governance.Template{Name: "schedule", Rules: map[string]string{"tool:scheduler": "allow"}})
-		return e
-	}))
-	for _, agent := range []string{"bob", "audit", "alice"} {
-		check(commit(func(tx pgx.Tx) error {
-			_, e := governance.Assign(ctx, tx, governance.Assignment{Scope: "agent:" + agent, Template: "schedule"})
-			return e
-		}))
-		run(agent, scheduler.Request{Action: "plan", Plan: "review", Task: "同一段任务说明", Kind: "event"})
-	}
-	batch := func(agent, event string) collaboration.BatchRef {
-		t.Helper()
-		run(agent, scheduler.Request{Action: "signal", Kind: "event", Plan: "review", Event: event})
-		b := run(agent, scheduler.Request{Action: "claim"}).(scheduler.Batch)
-		run(agent, scheduler.Request{Action: "wait", ID: b.ID, Attempt: b.Attempt})
-		return collaboration.BatchRef{Agent: agent, Plan: b.Plan, Occurrence: event}
-	}
-	scope := collaboration.Scope{Origin: "采购自办", Purpose: "核款", Work: "核对付款状态", Data: "指定采购单", Operation: "只读", Expected: "是否已付"}
-	ask := func(from string, ref collaboration.BatchRef) (string, collaboration.Request) {
-		t.Helper()
-		var id string
-		want := collaboration.Request{Requester: from, Responder: ref.Agent, Department: "buy", Scope: scope}
-		if from == "bob" {
-			want.Department = ""
-		}
-		check(commit(func(tx pgx.Tx) error {
-			task, e := collaboration.RegisterTask(ctx, tx, ref)
-			if e != nil {
-				return e
-			}
-			want.TaskID = task.ID
-			id, e = collaboration.Ask(ctx, tx, from, ref.Agent, task.ID, scope)
-			return e
-		}))
-		return id, want
-	}
+	users := f.Users
+	batch := func(agent, event string) collaboration.BatchRef { return f.Batch(agent, event, "") }
+	ask := f.Ask
 	decide := func(id, user, decision string) error {
 		return commit(func(tx pgx.Tx) error { return collaboration.Decide(ctx, tx, id, users[user], decision) })
 	}
@@ -196,7 +127,7 @@ func TestCollaboration(t *testing.T) {
 		t.Fatal("collapsed occurrences")
 	}
 	denied(commit(func(tx pgx.Tx) error {
-		_, e := collaboration.Ask(ctx, tx, "buyer", "audit", want.TaskID, scope)
+		_, e := collaboration.Ask(ctx, tx, "buyer", "audit", want.TaskID, want.Scope)
 		return e
 	}))
 	denied(commit(func(tx pgx.Tx) error {
@@ -254,7 +185,7 @@ func TestCollaboration(t *testing.T) {
 
 	id, want = ask("bob", batch("alice", "unbind"))
 	inspect(id, want.TaskID, "alice", true, want)
-	check(identities.Stop(ctx, oit.Binding{Agent: "alice", Identity: users["alice"]}, oit.Unbound))
+	check(f.Identities.Stop(ctx, oit.Binding{Agent: "alice", Identity: users["alice"]}, oit.Unbound))
 	denied(decide(id, "alice", "approved"))
 	inspect(id, want.TaskID, "alice", true, none)
 	inspect(id, want.TaskID, "alice", false, none)

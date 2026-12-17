@@ -38,8 +38,8 @@ func Ask(ctx context.Context, tx pgx.Tx, requester, responder, taskID string, s 
 		}
 	}
 	var id string
-	err := tx.QueryRow(ctx, `INSERT INTO collaboration_requests(task_id,requester,department,responder,scope)
- SELECT t.id,a.id,a.department,b.id,$4::jsonb FROM collaboration_participants a, collaboration_participants b
+	err := tx.QueryRow(ctx, `INSERT INTO collaboration_requests(task_id,transfer_id,requester,department,responder,scope)
+ SELECT t.id,t.transfer_id,a.id,a.department,b.id,$4::jsonb FROM collaboration_participants a, collaboration_participants b
  JOIN collaboration_current_tasks t ON t.owner=b.id
  WHERE a.id=$1 AND b.id=$2 AND t.id=$3 FOR SHARE RETURNING id::text`, requester, responder, taskID, s).Scan(&id)
 	return id, deniedIfMissing(err)
@@ -58,6 +58,7 @@ const employee = ` JOIN oit_bindings b ON b.ledger=$2 AND b.operator=$3 AND b.st
 
 const linked = ` FROM collaboration_requests r
  JOIN collaboration_current_tasks t ON t.id=r.task_id AND t.owner=r.responder
+ AND t.transfer_id IS NOT DISTINCT FROM r.transfer_id
  JOIN collaboration_participants p ON p.id=r.responder`
 
 const pending = linked + employee + `

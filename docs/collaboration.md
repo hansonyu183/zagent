@@ -10,7 +10,17 @@
 - 首次登记由受信宿主在权威库事务中调用 `RegisterTask(ctx, tx, ref)`，从真实批次取得初始归属并生成 UUID。同一批次重复登记返回原记录，不重置暂停。宿主须在提交后保留原始三元组和 UUID。任务重试不另建审批，提交不明先按原记录对账。
 - A 在已隔离旧执行端、权威库静止的恢复核对中用 `CurrentTask(ctx, tx, ref)`，支持现有只读可重复读事务。在线唤醒、领取改用同库读写事务中的 `LockTask(ctx, tx, ref)`，共享锁持有至事务结束。三个入口都返回 (Task, error)。只在无错误、ID 等于预先关联的 UUID、Owner 等于已鉴权领取方且 Paused 为 false 时继续其他核验。缺映射时不得在恢复库补登记。有 recovery_source 的库不能作为权威库。跨库读取本身不保证与另一个库的放行原子提交。
 - `PauseTask(ctx, tx, id, owner)` 按当前归属设置任务暂停。Paused 独立于调度 waiting 和协作审批。暂停期间仍可处理待批，批准不会解除暂停，Approved 也不返回执行范围。A 仍负责租约、轮次、待批门禁、调度权限及已有结果核对。当前未接 A 的放行路径，单独调用调度器不会自动检查此表。
-- 按 [#20](https://github.com/hansonyu183/zagent/issues/20#issuecomment-7793575300)，未来转交生效时应在同一事务变更任务归属和所选待批的处理权，保留请求 ID、任务 ID 及待批状态。接收人确认和业务复核只用于后续恢复。本版未提供转交、接收确认或解除暂停入口。
+
+## #57 转交与 #52 联验
+
+按 [#20](https://github.com/hansonyu183/zagent/issues/20#issuecomment-7793575300)，仅在新建隔离库验证管理员交接清单中的任务部分。使用本提交的 Schema，不对旧库就地升级。未注册网络路由。管理员鉴权、预览、备份、封锁旧执行端和清单复核由上层负责，不能直接向 Agent 暴露转交入口。
+
+1. A 可复用 [collabfixture.New](../tests/management/collabfixture/fixture.go)，用 Batch 生成 bob 的 review/first 与 review/second 两次真实等待，Ask 将 buyer 的两个请求分别关联任务 UUID。保留原 BatchRef、任务及请求 ID，在此时取得转交前快照。
+2. 由受信管理员调用 [Transfer(ctx, tx, spec)](../internal/collaboration/transfer.go)，失败回滚。TransferSpec.ID 是首次提交前固定的交接 UUID，From=bob，To=alice。Tasks 为空且 All=false 表示没有任务，单选传第一个任务 UUID，All=true 且 Tasks 为空表示原用户全部已登记的当前任务。相同交接 ID 和清单重试回读原 Manifest，不能换清单。任务归属、交接暂停、仍待批请求的处理权及清单在同一事务提交。历史决定不迁移。独立 Agent 不随负责人名下任务转交。
+3. 用原 BatchRef 向权威库调用 CurrentTask 或 LockTask。提交后 Owner 为 alice，原任务 ID 不变，Paused 为 true。旧端即使持有快照也必须核对 Owner，不能凭批次 ID 恢复。用原请求 ID 核对 Review 和 Decide 仅新处理人有效。审批与任务按交接 ID 匹配，不能重用此前批准。
+4. [内部接收确认](../internal/management/transfer.go) 使用接收人的在线 OIT 会话及明确的交接和任务 ID。仅覆盖同主账套、仅调度权限、处于 waiting 且无提交引用、进度和结果证据的合成批次。复核活动绑定和当前权限后只解除交接暂停。其他情况保留暂停，业务结果须另接权威核对。原有手动暂停、调度等待、协作批准和操作确认互不替代。
+
+按下方环境设置执行 `tests/management/collaboration.sh transfer`，回环端口 39557。三个独立库用实际管理登录、管理员保护及审计事务，进程内发起请求。仅文件的空任务清单、单任务、全部任务分别迁移 0、1、2 条待批。丢回执后重连按原 ID 复查。独立 psql 回读有效暂停以 collaboration_current_tasks 为准。未复制文件、记忆，未执行原用户归档、正式人员渠道、业务核验、调度放行或历史快照恢复。
 
 ## 受信宿主调用
 
@@ -26,4 +36,4 @@
 
 设置专用 PGHOST=127.0.0.1、PGPORT、PGUSER、PGPASSWORD，OIT_SRC 指向干净的 oit-go 7c31386，确保回环 39551 空闲。运行 [tests/management/collaboration.sh](../tests/management/collaboration.sh)。隔离登录确认两名合成员工身份，经治理入口建立用户和独立 Agent。独立 Agent 无业务操作员。仅在夹具中更新负责人，直接调用内部决定方法。
 
-经 Queue.Handle 执行 plan、signal、claim、wait，未执行实际业务。四种组合分别只接受一次并发批准。相同正文、同一计划的两个批次分别登记，跨批次使用批准失败。重连后重复登记保留原 ID 和暂停，另一批次不受影响。另核对取消、拒绝、负责人变化、错任务、撤销与解绑，最后由 psql 独立回读。未验证正式渠道、真实人员意图、#57 转交、快照恢复、任务树、跨框架执行或业务披露。
+经 Queue.Handle 执行 plan、signal、claim、wait，未执行实际业务。四种组合分别只接受一次并发批准。相同正文、同一计划的两个批次分别登记，跨批次使用批准失败。重连后重复登记保留原 ID 和暂停，另一批次不受影响。另核对取消、拒绝、负责人变化、错任务、撤销与解绑，最后由 psql 独立回读。该审批测试未验证正式渠道、真实人员意图、快照恢复、任务树、跨框架执行或业务披露。

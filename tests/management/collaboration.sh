@@ -3,8 +3,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ ${PGHOST:-} == 127.0.0.1 && -n ${PGPORT:-} ]] || exit 2
+if [[ ${1:-} == transfer ]]; then
+  for mode in files selected all; do ZA57_MODE="$mode" "$0"; done
+  exit
+fi
 umask 077
 export ZA39_PORT=39551 ZA39_DATABASE="za51_$$_$RANDOM"
+suite=(./internal/collaboration)
+if [[ -n ${ZA57_MODE:-} ]]; then
+  export ZA39_PORT=39557
+  suite=(-run '^TestTaskTransfer$' ./internal/management)
+fi
 ZA39_BIN=$(mktemp -d)
 export ZA39_BIN
 created=()
@@ -25,11 +34,12 @@ psql -Xq -v ON_ERROR_STOP=1 -d "${ZA39_DATABASE}_ledger" -f tests/management/led
 cat >"$ZA39_BIN/config" <<JSON
 {"listen":"127.0.0.1:$ZA39_PORT","ledgers":[{"id":"trial","driver":"postgres","schema":"isolated","dsn":"dbname=${ZA39_DATABASE}_ledger sslmode=disable"}]}
 JSON
-go test -race -count=1 -v ./internal/collaboration
+if [[ -n ${ZA57_MODE:-} ]]; then export ZA57_DATABASE=$ZA39_DATABASE; export -n ZA39_DATABASE; fi
+go test -race -count=1 -v "${suite[@]}"
 psql -XAt -v ON_ERROR_STOP=1 -d "$ZA39_DATABASE" <<'SQL'
 SELECT r.requester,r.responder,r.state,r.decided_by,t.owner,t.paused,b.plan,b.occurrence,b.state
 FROM collaboration_requests r
-JOIN collaboration_tasks t ON t.id=r.task_id
+JOIN collaboration_current_tasks t ON t.id=r.task_id
 JOIN scheduler_batches b ON (b.id,b.agent,b.plan,b.occurrence)=(t.batch_id,t.agent,t.plan,t.occurrence)
 ORDER BY r.created_at;
 SQL
