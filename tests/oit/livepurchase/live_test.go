@@ -104,9 +104,13 @@ func TestLivePurchase(t *testing.T) {
 	ids, err := oit.New(ctx, db, oittest.Server, nil, nil)
 	must(err)
 	const ledger = "aa91"
+	raw, err := exec.CommandContext(ctx, filepath.Join(dir, "oit-tools"), "-contracts").Output()
+	must(err)
+	var release struct{ Model string }
+	must(json.Unmarshal(raw, &release))
 	actors := map[string]map[string]any{}
 	for _, user := range []string{"worker", "manager"} {
-		login := oittest.BrowserLogin(t, "oit-application-model-28", ledger, user)
+		login := oittest.BrowserLogin(t, release.Model, ledger, user)
 		if login["code"] != float64(0) {
 			t.Fatal("browser signin denied")
 		}

@@ -14,11 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hansonyu183/oit-go/internal/firstsend"
 	"github.com/hansonyu183/oit-go/internal/identity"
 	"github.com/hansonyu183/oit-go/internal/infra/postgres"
-	"github.com/hansonyu183/oit-go/internal/presence"
 	"github.com/hansonyu183/zagent/adapters/channel"
+	"github.com/hansonyu183/zagent/integrations/oit"
+	"github.com/hansonyu183/zagent/integrations/oit/firstsend"
+	"github.com/hansonyu183/zagent/integrations/oit/presence"
 )
 
 func TestEmployeeTiming(t *testing.T) {
@@ -78,9 +79,9 @@ func TestEmployeeTiming(t *testing.T) {
 	}()
 	entry := &localEntry{t: t, key: pub}
 	probes := 0
-	c := Channel{DB: db, MessageKey: key, PresenceKey: sign,
-		Manage: channel.Manage(root+"/zagent-presence", socket, EntryPending, EntrySleeping, EntryReady),
-		Probe: func(context.Context, identity.Actor) (AgentEntry, error) {
+	c := employee.Channel{DB: db, MessageKey: key, PresenceKey: sign,
+		Manage: channel.Manage(root+"/zagent-presence", socket, employee.EntryPending, employee.EntrySleeping, employee.EntryReady),
+		Probe: func(context.Context, identity.Actor) (employee.AgentEntry, error) {
 			probes++
 			if probes <= 2 {
 				return nil, nil
@@ -91,7 +92,7 @@ func TestEmployeeTiming(t *testing.T) {
 	clock := channel.Begin(input.ClientRequestID)
 	sent := time.Now()
 	pending, err := c.Dispatch(r, deps, input)
-	if !errors.Is(err, ErrEntryPending) || probes != 2 || !<-done || pending.MessageID == "" || pending.ConversationID == "" {
+	if !errors.Is(err, employee.ErrEntryPending) || probes != 2 || !<-done || pending.MessageID == "" || pending.ConversationID == "" {
 		t.Fatal("expected signed cold probe")
 	}
 	clock.Receive(input.ClientRequestID, pending.MessageID, pending.ConversationID, pending.State, false)

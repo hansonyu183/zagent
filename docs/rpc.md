@@ -108,7 +108,7 @@ docker image rm za49:cfg-pi za49:cfg-codex
 
 沿用 [#109 的私有 Inbox 和签名 Receiver](freehand.md#本地单轮接收40供-46-准备) 及同一持久库。宿主在核实镜像、配置、shell 准入和目标后，把 `rpc.Command(socket, containerID)` 赋给 `Inbox.Command`。由[执行入口](../adapters/rpc/command.go)按认证 Agent 复核当前沙箱归属、运行状态及固定容器 ID，直接经标准输入交付。仅支持已运行目标，不安装或唤醒。身份、来源和模型授权仍由受信宿主及网关逐次核实。换框架不得清库重投或把另一框架的会话当成可续接会话。
 
-在独占引擎设置 ZAGENT_SOCKET 及 `DOCKER_HOST=unix://$ZAGENT_SOCKET`，OIT_SRC 指向干净的 oit-go afb98ec，TMPDIR 指向可执行的私有短路径，预留回环端口 18737。运行[签名收件验收](../tests/rpc/inbox.py)。
+在独占引擎设置 ZAGENT_SOCKET 及 `DOCKER_HOST=unix://$ZAGENT_SOCKET`，OIT_SRC 指向干净的 oit-go 7fdbe78，TMPDIR 指向可执行的私有短路径，预留回环端口 18737。运行[签名收件验收](../tests/rpc/inbox.py)。
 
 ```sh
 for framework in pi codex; do

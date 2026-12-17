@@ -60,7 +60,7 @@ ZAGENT_IMAGE=postgres:17-alpine tests/management/run.sh
 
 ## OIT 员工本人状态和唤醒
 
-部署 `go build -o ./bin/ ./cmd/zagent ./cmd/zagent-presence`。管理进程沿用现有数据库、沙箱引擎、已安装框架和受信网关配置。仅在管理进程预置 `ZAGENT_PRESENCE_PUBLIC_KEY`，使用 [oit-go #249](https://github.com/hansonyu183/oit-go/blob/b1acdd7166183e9e6fa46f3748e57b0d0bcef6ac/docs/presence-proof.md) 专用 Ed25519 公钥的无填充 base64url，不能复用操作确认、消息或会话密钥。私钥留在 OIT。
+部署 `go build -o ./bin/ ./cmd/zagent ./cmd/zagent-presence`。管理进程沿用现有数据库、沙箱引擎、已安装框架和受信网关配置。仅在管理进程预置 `ZAGENT_PRESENCE_PUBLIC_KEY`，使用 [渠道状态证明](../integrations/oit/docs/presence-proof.md) 专用 Ed25519 公钥的无填充 base64url，不能复用操作确认、消息或会话密钥。私钥由 ZAgent 受信渠道宿主持有。
 
 在受信宿主同一系统账号下，给管理进程和渠道管理适配器指定同一 `ZAGENT_PRESENCE_SOCKET` 绝对路径。父目录由该账号独占，权限 0700，禁止挂进沙箱。未设置时不启用。不要把套接字、数据库、管理员密码或 Docker 权限分给 OIT。无新增 HTTP 路由。
 
@@ -76,7 +76,7 @@ ZAGENT_IMAGE=postgres:17-alpine tests/management/run.sh
 
 管理端每次验签后重新核验本人绑定、启用和实际安装。管理审计只记录脱敏处理人、动作、时间与结果码，0 表示结果尚未确认。无效证明未取得员工身份。适配器不负责渠道签发、投递或回执。
 
-定向核验时将 OIT_PRESENCE_VECTOR 指向 #249 的 internal/presence/testdata/presence-v1.json，运行 `go test -race -count=1 -run '^TestPresence' ./internal/management`。
+定向核验时将 OIT_PRESENCE_VECTOR 指向 本仓库的 integrations/oit/presence/testdata/presence-v1.json，运行 `go test -race -count=1 -run '^TestPresence' ./internal/management`。
 
 ## 受信宿主操作确认
 

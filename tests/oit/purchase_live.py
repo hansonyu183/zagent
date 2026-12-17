@@ -20,9 +20,9 @@ root = Path(__file__).resolve().parents[2]
 src = Path(os.environ["OIT_SRC"]).resolve()
 mysql = Path(os.environ["MYSQL_HOME"]).resolve()
 if (sp.check_output(["git", "-C", src, "rev-parse", "HEAD"], text=True).strip()
-        != "c19d5459f806d388832d4c40c4741d7b9ddd73e5"
+        != "7fdbe789b8a5855edd63d35fe39395c25536e371"
         or sp.check_output(["git", "-C", src, "status", "--porcelain"])):
-    raise SystemExit("expected clean oit-go #270")
+    raise SystemExit("expected clean oit-go 7fdbe78")
 sys.path.insert(0, str(src / "tests/receipt"))
 import run as fixture
 
@@ -172,7 +172,10 @@ def main(tmp):
     # the upstream fixture’s original 4f88c2c, including both seed SQL files.
     fixture.BASE = "42ca14542bbb04b2c8a9fdc222efc9cc70b7a6e0"
     fixture.prepare(tmp, root)
-    sp.run(["go", "build", "-o", tmp / "oit-confirm", "./cmd/oit-confirm"], cwd=src, check=True)
+    module = root / "integrations/oit"
+    sp.run([sys.executable, module / "tests/workspace.py", tmp, src], check=True)
+    sp.run(["go", "build", "-o", tmp / "oit-confirm", "./cmd/oit-confirm"], cwd=module,
+           env=dict(os.environ, GOWORK=str(tmp / "go.work")), check=True)
     sp.run(["go", "build", "-tags", "oit_wait", "-o", str(tmp)+"/", "./cmd/oit-tools", "./cmd/oit-purchase",
             "./cmd/zagent", "./cmd/zagent-confirm"], cwd=root, check=True)
     sp.run(["go", "test", "-c", "-tags", "oit_wait", "-o", tmp / "purchase", "./tests/oit/livepurchase"],
