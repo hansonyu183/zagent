@@ -22,8 +22,16 @@
 4. C 每步及回送前用 `Approved(ctx, tx, id, task.ID, responder)` 核对原任务、被请求方和现行状态。仅返回固定范围，重复读取不代表领取任务。失败或结果未知时停止。实际执行仍须独立核对来源现权、工具策略、#46 操作确认和返回内容。协作批准不授予读取记忆或 OIT 的权限。
 5. A 可在隔离库保存待批时点，随后改变负责人、决定或撤销，按原 ID 对照当前权威库的 Review、Decide 和 Approved。独立 SQL 核对 collaboration_requests 的 state、decided_by、decided_at、stopped_at。恢复旧副本本身不能证明当前授权。审批表引用治理身份，正式接入前须与 A 协调历史留存与删除检查。
 
+## 父任务撤回
+
+在权威库的默认读已提交事务中，新子批次用 `collaboration.RegisterChild(ctx, tx, parentID, actor, ref, checkDispatch)` 登记。宿主从认证上下文取父任务当前归属方 actor，本地拆分无需人员关系。跨 Agent 新派发必须提供受信目录的 CheckDispatch，缺失即拒绝。先在同一事务固定父 UUID、派发方和子批次，再向执行端放行。原登记不能改挂。审批按实际执行任务 UUID 建立。
+
+受信宿主以原派发方（根任务为原 Agent）调用 `dispatch.Withdraw(ctx, db, actor, id)`。按父到子顺序锁定任务树，穿过已完成的中间节点，只对仍在途的任务登记撤回，同事务取消待批、撤销有效批准。此后 LockTask、Approved 和新子任务登记均不能放行。提交后逐批调用 Queue.Handle 的 cancel，失败或中断由宿主用同一身份和 UUID 重试，直至确认队列已停止。两步之间的执行准入依赖 A 侧 LockTask，回送依赖 C 侧 Approved。不会强杀进程或撤销已提交的业务操作。
+
 ## 定向验收
 
 设置专用 PGHOST=127.0.0.1、PGPORT、PGUSER、PGPASSWORD，OIT_SRC 指向干净的 oit-go 7c31386，确保回环 39551 空闲。运行 [tests/management/collaboration.sh](../tests/management/collaboration.sh)。隔离登录确认两名合成员工身份，经治理入口建立用户和独立 Agent。独立 Agent 无业务操作员。仅在夹具中更新负责人，直接调用内部决定方法。
 
-经 Queue.Handle 执行 plan、signal、claim、wait，未执行实际业务。四种组合分别只接受一次并发批准。相同正文、同一计划的两个批次分别登记，跨批次使用批准失败。重连后重复登记保留原 ID 和暂停，另一批次不受影响。另核对取消、拒绝、负责人变化、错任务、撤销与解绑，最后由 psql 独立回读。未验证正式渠道、真实人员意图、#57 转交、快照恢复、任务树、跨框架执行或业务披露。
+经 Queue.Handle 执行 plan、signal、claim、wait，未执行实际业务。四种组合分别只接受一次并发批准。相同正文、同一计划的两个批次分别登记，跨批次使用批准失败。重连后重复登记保留原 ID 和暂停，另一批次不受影响。另核对取消、拒绝、负责人变化、错任务、撤销与解绑，最后由 psql 独立回读。未验证正式渠道、真实人员意图、#57 转交、快照恢复、跨框架执行或业务披露。
+
+同一夹具通过本地拆分建立三层任务树。核对非派发方拒绝、等待及执行中的子任务和排队孙任务取消、批准失效、断开重连后重复撤回及迟到响应拒绝。已完成批次保留合成提交号和回执。未接跨 Agent 人员目录或真实执行器。

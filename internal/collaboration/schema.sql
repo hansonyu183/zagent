@@ -3,10 +3,15 @@ CREATE TABLE IF NOT EXISTS collaboration_tasks (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  agent text NOT NULL, plan text NOT NULL, occurrence text NOT NULL,
  batch_id bigint NOT NULL UNIQUE,
+ parent_id uuid REFERENCES collaboration_tasks,
+ dispatched_by text NOT NULL REFERENCES gov_agents,
+ withdrawn_at timestamptz,
  owner text NOT NULL REFERENCES gov_agents,
  paused boolean NOT NULL DEFAULT false,
  UNIQUE(agent,plan,occurrence)
 );
+
+CREATE INDEX IF NOT EXISTS collaboration_children ON collaboration_tasks(parent_id);
 
 -- A restored scheduler is never the authority for registration or resumption.
 CREATE OR REPLACE VIEW collaboration_batches AS
@@ -17,7 +22,7 @@ CREATE OR REPLACE VIEW collaboration_batches AS
 
 CREATE OR REPLACE VIEW collaboration_current_tasks AS
  SELECT t.* FROM collaboration_tasks t JOIN collaboration_batches b USING(agent,plan,occurrence)
- WHERE b.id=t.batch_id;
+ WHERE b.id=t.batch_id AND t.withdrawn_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS collaboration_requests (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
