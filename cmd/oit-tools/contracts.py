@@ -130,9 +130,8 @@ def inventory(index, docs, tool, report):
     return operations
 
 
-def payables(index, operations, browser):
+def payables(entry, operations, browser):
     # This binding belongs only to the browser. Never add it to index["tools"].
-    (entry,) = (item for item in index["onlineTools"] if item["tool"] == "rep_ds.ds_012.query")
     require(entry == dict(tool="rep_ds.ds_012.query", module="rep_ds", report="ds_012",
                           arguments=["supplier", "due_through"], context="context.filters",
                           readOnly=True, session="browser-self", routeKey="report:ds_012",
@@ -178,9 +177,7 @@ def payables(index, operations, browser):
     return dict(tool=entry["tool"], revision=revision, route=route)
 
 
-def browser_reads(index, operations):
-    entries = {e["tool"]: e for e in index["onlineTools"]}
-    require(len(entries) == len(index["onlineTools"]))
+def browser_reads(entries, operations, schemas):
     for tool, response in (("sup.v_ab.list", "BrowserReceiptList"), ("sup.v_ab.by-id", "BrowserReceiptDetail"),
                            ("ebm.pay.DX.parties", "SummaryResult"), ("ebm.pay.DX.bills", "BillResult")):
         if tool not in entries:
@@ -231,6 +228,11 @@ def browser_reads(index, operations):
         require(side == "browser" and entries[tool] == expected and entries[tool]["readOnly"] is True)
         require({k: v for k, v in op["x-online-permissions"].items() if k != "sources"} == policy)
         require(op["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/" + response})
+        data = schemas[response]["properties"]["data"]
+        if module == "ebm":
+            item = "Bill" if view == "bills" else "SummaryRow"
+            require("items" in data["required"] and data["properties"]["next"]["type"] == "string" and
+                    data["properties"]["items"]["items"] == {"$ref": "#/components/schemas/" + item})
         yield dict(tool=tool, module=module, resource=resource, operation=operation)
 
 
@@ -276,8 +278,10 @@ def verify(index, docs, report):
     summary = dict(version=version, model=index["browserModelVersion"], module=tool["module"],
                    tool=tool["tool"], limit=number["maxLength"])
     if "onlineTools" in index:
-        summary["reads"] = list(browser_reads(index, operations))
-        summary["payables"] = payables(index, operations, docs["browser"])
+        entries = {e["tool"]: e for e in index["onlineTools"]}
+        require(len(entries) == len(index["onlineTools"]))
+        summary["reads"] = list(browser_reads(entries, operations, docs["browser"]["components"]["schemas"]))
+        summary["payables"] = payables(entries["rep_ds.ds_012.query"], operations, docs["browser"])
     if report is not None:
         bound = {"browser." + r["tool"]: r["tool"] for r in summary.get("reads", [])}
         if "payables" in summary:
