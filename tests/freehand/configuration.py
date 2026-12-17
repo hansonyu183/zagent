@@ -1,0 +1,88 @@
+"""Offline Freehand snapshot consumption. Only identity and model come from management."""
+
+import json
+import secrets
+from contextlib import ExitStack
+from pathlib import Path
+
+from tests.freehand.acceptance import RUN, docker, turn, upload
+from tests.freehand.linked import AGENTS, OIT, bind
+from tests.freehand.quota import governance, management
+
+CAPTURE = """
+import subprocess, sys, threading
+from http.server import HTTPServer
+from pathlib import Path
+from chat import Chat
+
+class Capture(Chat):
+    def do_POST(self):
+        Path("/tmp/request").write_bytes(self.rfile.read(int(self.headers["Content-Length"])))
+        self.stream(None, "recorded")
+
+with HTTPServer(("127.0.0.1", 8080), Capture) as server:
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    sys.exit(subprocess.call(sys.argv[1:]))
+"""
+
+
+def verify(stack, govern, profile, limit):
+    agent = profile["id"]
+    name = docker(
+        "run", "-d", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "za40:config"
+    )
+    stack.callback(docker, "rm", "-f", name)
+    upload(name, "/tmp/chat.py", Path("tests/frameworks/chat.py").read_text())
+    upload(name, "/tmp/capture.py", CAPTURE)
+    assert profile["enabled"]
+    snapshot = {
+        "enterprise": "公司指令",
+        "department": "部门指令-" + profile["department"],
+        "agent": "个人指令-" + agent,
+        "native": {"max_output_tokens": limit},
+        "gateway": "http://127.0.0.1:8080/v1",
+    }
+
+    def publish():
+        upload(name, "/etc/zagent-freehand.json", json.dumps(snapshot))
+
+    def check(model):
+        (row,) = [row for row in govern("models") if row["agent"] == agent]
+        snapshot["model"] = row["model"]
+        publish()
+        result = turn(name, {"message": "配置探测"}, run=["python", "/tmp/capture.py", *RUN])
+        body = json.loads(docker("exec", name, "cat", "/tmp/request"))
+        assert body["model"] == model
+        assert body["max_tokens"] == snapshot["native"]["max_output_tokens"]
+        instructions = "\n\n".join(snapshot[k] for k in ("enterprise", "department", "agent"))
+        prompt = "\n".join(m["content"] for m in body["messages"] if isinstance(m["content"], str))
+        assert instructions in prompt
+        assert prompt.count("部门指令-") == prompt.count("个人指令-") == 1
+        return result["session"]
+
+    session = check("probe-" + agent)
+    snapshot["department"] += "-新版"
+    publish()
+    turn(name, {"message": "旧会话", "session": session}, 1)
+    snapshot["native"]["max_output_tokens"] += 1
+    govern("model", agent=agent, model="new-" + agent, key="local", rate=2)
+    check("new-" + agent)
+    snapshot["native"]["model"] = "override"
+    publish()
+    turn(name, {"message": "越权覆盖"}, 1)
+    print(profile["kind"], agent, "snapshot verified")
+
+
+if __name__ == "__main__":
+    with ExitStack() as stack:
+        root, env = management(stack, OIT_URL=OIT)
+        govern = governance(root, env)
+        bind(stack, root, env, govern)
+        govern("department", agent="alice", department="sales")
+        govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
+        for agent in AGENTS:
+            govern("model", agent=agent, model="probe-" + agent, key="local", rate=2)
+        profiles = {row["id"]: row for row in govern("agents")}
+        assert profiles["alice"]["department"] == "sales" and profiles["bot"]["department"] == "company"
+        verify(stack, govern, profiles["alice"], 256)
+        verify(stack, govern, profiles["bot"], 512)
