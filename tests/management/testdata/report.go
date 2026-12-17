@@ -35,8 +35,9 @@ func TestPersonnelDispatch(t *testing.T) {
 	top := take(root)
 	lead := attach(root, "manager", "lead", "split", true)
 	mid := take(lead)
-	peer := take(attach(root, "manager", "peer", "parallel", true))
-	attach(collaboration.Task{ID: peer.Task}, "peer", "worker", "unrelated", false)
+	parallel := attach(root, "manager", "peer", "parallel", true)
+	peer := take(parallel)
+	attach(parallel, "peer", "worker", "unrelated", false)
 
 	type summary struct{ Number, Amount string }
 	expected := summary{"AB-1", oittest.ReceiptAmount(t, "east", east)}
@@ -47,7 +48,7 @@ func TestPersonnelDispatch(t *testing.T) {
 		t.Helper()
 		rows, err := receipts("worker", token)
 		check(err)
-		if len(rows) != 1 || rows[0].Source != (oit.Identity{Ledger: "east", Operator: "worker"}) {
+		if len(rows) != 1 || rows[0].Number != expected.Number || rows[0].Source != (oit.Identity{Ledger: "east", Operator: "worker"}) {
 			t.Fatal("wrong source")
 		}
 		return summary{rows[0].Number, rows[0].NativeAmount}
@@ -61,7 +62,7 @@ func TestPersonnelDispatch(t *testing.T) {
 		})
 		if want {
 			check(err)
-			if got != expected {
+			if got != value || got.Amount != expected.Amount {
 				t.Fatal("wrong result")
 			}
 		} else if !errors.Is(err, governance.Forbidden) || got != (summary{}) {
@@ -73,9 +74,13 @@ func TestPersonnelDispatch(t *testing.T) {
 	value := readOwn()
 	send(sub, top, value, false)
 	send(sub, peer, value, false)
+	stale := sub
+	stale.Attempt++
+	send(stale, mid, value, false)
 	received := send(sub, mid, value, true)
 	finish(sub)
-	send(mid, top, received, true)
+	// The manager reports the total only, without disclosing the order number.
+	send(mid, top, summary{Amount: received.Amount}, true)
 
 	direct := take(attach(root, "manager", "worker", "direct", true))
 	value = readOwn()

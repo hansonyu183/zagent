@@ -30,6 +30,14 @@
 
 按下方隔离库设置执行 `tests/management/collaboration.sh intent`。OIT_SRC 须包含上述固定提交。脚本从 git archive 读取源码和固定向量，另用测试 overlay 在监听前通过私有管道调用原 signCollaboration。合成员工在线登录、CSRF、当次口令复核和临时密钥仅在签发进程内。核对批准、拒绝、换负责人后原批准人重新展示和撤销、重放和范围变化。默认协作回归保留独立的核验结果替身。正式员工渠道、生产信任配置与可信展示界面未验，未开放路由。
 
+## 按派发路径汇报（#7、#29 业务 5）
+
+受信宿主按主线 docs/organization.md 使用 Queue.SignalTask，在同一事务内用 RegisterTask 建根，或用 RegisterChild 和 CheckDispatchIn 登记子任务。向双方交付前须核对事务成功。新派发用当前组织关系，已有任务按记录的父任务和原派发方逐跳汇报，跨级直派只交给直接派发方。
+
+- 以宿主已认证的两个轮次调用 [dispatch.DeliverReport(ctx, tx, from, to, deliver)](../internal/dispatch/report.go)。使用主线 #120 的批次 UUID 绑定及 collaboration 构建标签。来源为有效执行轮次，目标为在执行或等待的直接父任务。核对任务、原执行方、批次、轮次、主绑定、暂停、撤回和现行平台权限。不得用组织头衔指定接收者。任务转交后旧执行方和新归属不能借原轮次继续汇报。
+- 执行宿主负责取得合法来源结果、核对协作范围和业务操作确认，并绑定回调与接收上下文。只在锁内做短时本地交付，不跨网络或模型调用持锁。经理收到后自行汇总，以自身轮次重新判断下一跳。平台不收业务正文或员工凭证，不发放直查权限。回调未提供持久投递、跨进程收件箱或故障去重。
+- 在已提交的本分支运行 `tests/management/report.sh`，设置专用本地 PostgreSQL 和 OIT_SRC（含 7c31386），回环端口 39561。脚本临时组合 main b8b83c2，复用 #72 合成组织和真实 OIT 绑定、#128 事务登记、#120 任务夹具。总经理 manager、经理 lead、下级 worker、旁支 peer。worker 本人按号读取 AB，逐级路径只把金额汇总给总经理，直派路径越过经理。对照无关系派发、跳过父任务、错误轮次、旁人接收、上级本人直查及经理撤回后迟到汇报。未验真实人员关系、沙箱间传输、实际框架或员工渠道。
+
 ## 父任务撤回
 
 在权威库的默认读已提交事务中，新子批次用 `collaboration.RegisterChild(ctx, tx, parentID, actor, ref, checkDispatch)` 登记。宿主从认证上下文取父任务当前归属方 actor，本地拆分无需人员关系。跨 Agent 新派发必须提供受信目录的 CheckDispatch，缺失即拒绝。先在同一事务固定父 UUID、派发方和子批次，再向执行端放行。原登记不能改挂。审批按实际执行任务 UUID 建立。

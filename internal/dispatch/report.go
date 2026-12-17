@@ -37,6 +37,11 @@ func DeliverReport(ctx context.Context, tx pgx.Tx, from, to Execution, deliver f
 	if err != nil {
 		return err
 	}
+	if resource != scheduler.Permission {
+		if err = scheduler.Allowed(ctx, tx, from.Agent, scheduler.Permission); err != nil {
+			return err
+		}
+	}
 	if err = scheduler.Allowed(ctx, tx, from.Agent, resource); err != nil {
 		return err
 	}
