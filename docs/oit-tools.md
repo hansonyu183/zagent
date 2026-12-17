@@ -234,3 +234,14 @@ B 单独运行 `OIT_RELEASE_REPO=/path/to/clean/oit-go go test -race -count=1 ./
 从 [oit-go #266](https://github.com/hansonyu183/oit-go/blob/ae86e70/contracts/README.md) 起单独核对 onlineActions。受信宿主运行 `oit-tools -aa-check agent ledger operator`，私有标准输入先传同版本人浏览器登录，再传一份按上游 AAReceiptCheck 定义保存的原动作快照。限定建单、修改、送审、撤回、审核、反审核。要求在线身份、CSRF、已发布来源读取、AA 和 AB 读取资格、来源策略允许且动作策略要求确认。仅 POST aa-check，不开放办理路由，不给沙箱提供核验入口。
 
 permission 成功返回 confirmation-required，仍须逐次明确确认。result 成功只返回 snapshot-matched，不能证明请求 UUID 已执行，仍需按号和 ID 回读。其余情况停止，结果不明保留未决，禁止重投。当前未接动作原文签名、一次消费或办理，离线边界不变。
+
+## 应付汇总交付到 Nextcloud
+
+沿用在线本人 Freehand 入口。受信登录的 Context.Document 指定完整 CSV 目标。通过 [nextcloud 通用工具](tools.md) 交付，要求该工具按人部署获权。报表调用方不接收地址或凭证。示例仅为合成参数。
+
+```json
+{"action":"catalog","module":"nextcloud","ledger":"east"}
+{"action":"call","module":"nextcloud","ledger":"east","tool":"nextcloud","arguments":{"through":"20261216","target":"writer:team:finance:balance.csv"}}
+```
+
+复用本地 Excel 的两次 DX 未结汇总和明细读取。UTF-8 CSV 保留账套、截止、币种适用范围、供应商、笔数、账单 ID、金额、已核销、未结及来源路径。受信报表的工具输入含编码后内容最多 1 MiB。超限或无权时不转存。未覆盖全部应付、汇率折算和线上文档验收。

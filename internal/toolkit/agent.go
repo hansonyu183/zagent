@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/hansonyu183/zagent/internal/governance"
+	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -116,7 +117,11 @@ type Receipt struct {
 }
 
 func (l Library) use(ctx context.Context, c client, action, tool string, input []byte) (any, error) {
-	if len(input) > maxInput {
+	limit := maxInput
+	if tool == Nextcloud && c.container != "" {
+		limit = 1 << 20
+	}
+	if len(input) > limit {
 		return nil, invalid
 	}
 	if action == "catalog" {
@@ -125,7 +130,7 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		}
 		return l.catalog(ctx)
 	}
-	probe := action == "inspect" && c.container != "" && tool == DXExcel
+	probe := action == "inspect" && c.container != "" && (tool == DXExcel || tool == Nextcloud)
 	if (!probe && action != "call" && action != "request") || !identifier.MatchString(tool) {
 		return nil, invalid
 	}
@@ -152,6 +157,7 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 	}
 	i := state.Installs[id]
 	var result any
+	var digest string
 	switch {
 	case action == "request":
 		result = map[string]string{"requested": tool}
@@ -159,18 +165,26 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		err = denied
 	case tool == DXExcel && (!p.policy.AllowsDocumentCreate("workspace:"+DXTarget) || !l.ownsDX(ctx, id, c.container, i)):
 		err = denied
-	case probe:
-		return nil, nil
-	default:
+	case tool == Nextcloud:
+		if c.container != "" {
+			if owner, code := sandbox.OwnedID(ctx, l.Runtime.Socket, id); code != 200 || owner != c.container {
+				err = denied
+				break
+			}
+		}
+		digest, err = l.cloud(ctx, tx, id, p, i, state.Releases[i.Version], input, probe)
+	case !probe:
 		// Sign outside the runtime with the authenticated principal’s key. The container
 		// receives one framed payload and never sees the token or signing key.
-		var digest string
 		digest, err = l.Runtime.execute(ctx, tool, i, hex.EncodeToString(input), state.Releases[i.Version])
-		if err == nil {
-			mac := hmac.New(sha256.New, []byte(p.Keys[tool]))
-			mac.Write([]byte(strings.Join([]string{id, tool, i.Version, digest}, "\x00")))
-			result = Receipt{id, i.Version, digest, hex.EncodeToString(mac.Sum(nil))}
-		}
+	}
+	if err == nil && action == "call" {
+		mac := hmac.New(sha256.New, []byte(p.Keys[tool]))
+		mac.Write([]byte(strings.Join([]string{id, tool, i.Version, digest}, "\x00")))
+		result = Receipt{id, i.Version, digest, hex.EncodeToString(mac.Sum(nil))}
+	}
+	if probe {
+		return nil, err
 	}
 	if history(ctx, tx, tool, id, action, i.Version, err) != nil || tx.Commit(ctx) != nil {
 		return nil, unavailable

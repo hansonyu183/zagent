@@ -60,7 +60,7 @@ func (p Proxy) Serve(ctx context.Context) error {
 func (p Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	target, ok := p.authorize(ctx, r)
+	target, ok := p.AuthorizeTarget(ctx, r)
 	if !ok {
 		w.WriteHeader(403)
 		return
@@ -85,7 +85,8 @@ func (p Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tunnel.Join(client, rw.Reader, upstream)
 }
 
-func (p Proxy) authorize(ctx context.Context, r *http.Request) (string, bool) {
+// AuthorizeTarget audits a CONNECT destination and returns the pinned dial address.
+func (p Proxy) AuthorizeTarget(ctx context.Context, r *http.Request) (string, bool) {
 	tx, err := p.DB.Begin(ctx)
 	if err != nil {
 		return "", false
@@ -129,8 +130,8 @@ func (p Proxy) target(ctx context.Context, tx pgx.Tx, r *http.Request) string {
 	if err != nil {
 		return ""
 	}
-	_, err = governance.CheckPolicy(ctx, tx, governance.Check{Agent: p.Agent, Resource: resource, IP: ip.String(), Peer: peer})
-	if err != nil {
+	decision, err := governance.CheckPolicy(ctx, tx, governance.Check{Agent: p.Agent, Resource: resource, IP: ip.String(), Peer: peer})
+	if err != nil || decision.(map[string]string)["decision"] != "allow" {
 		return ""
 	}
 	return net.JoinHostPort(ip.String(), port)

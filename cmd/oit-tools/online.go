@@ -106,12 +106,15 @@ type agentQuery struct {
 
 type trustedLogin struct {
 	browserLogin
-	Context struct{ Filters payableScope }
+	Context struct {
+		Filters  payableScope
+		Document string
+	}
 }
 
 func (h *host) sandboxRead(ctx context.Context, login trustedLogin, version string, q agentQuery) reply {
 	d := login.Data
-	if q.Module == "excel" {
+	if q.Module == "excel" || q.Module == "nextcloud" {
 		return h.workbook(ctx, login, version, q)
 	}
 	if q.Module == "rep_ds" {
