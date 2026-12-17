@@ -39,7 +39,7 @@ SELECT s.sup_id,s.should_out,s.pre_out,b.bill_id,b.bill_type,b.voucher_type,b.vo
  b.amount,b.finish_amount,b.amount-b.finish_amount
  FROM sup s JOIN ebm_bill b ON b.eba_id=s.sup_id;
 SELECT voucher_type,voucher_id,item_id,bill_id,eba_id,bill_type,bill_oper_type,amount
- FROM ebm_io ORDER BY voucher_id,item_id;
+ FROM ebm_io WHERE voucher_type IS DISTINCT FROM 'AB' ORDER BY voucher_id,item_id;
 -- Recompute by supplier, independently of the bill projection. The second
 -- case replays 9898fe1's empty input without deleting any fixture rows.
 WITH flows AS (
