@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hansonyu183/zagent/internal/recovery"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -22,6 +23,7 @@ type session struct {
 	expires                 time.Time
 }
 type service struct {
+	backup   *recovery.Service
 	db       *pgxpool.Pool
 	password string
 	started  time.Time
@@ -50,7 +52,10 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
 			}
 		}
 	}
-	return s.governance(mux)
+	if err := s.governance(mux); err != nil {
+		return err
+	}
+	return s.backups(mux)
 }
 
 func reply(w http.ResponseWriter, v any) {

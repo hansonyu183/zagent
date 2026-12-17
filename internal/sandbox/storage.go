@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -75,4 +76,23 @@ func (m *manager) rebuild(ctx context.Context, id string, c container) int {
 		return 502
 	}
 	return 204
+}
+
+// Recreate uses current host image and sandbox restrictions, never a saved
+// Docker HostConfig, command, network, label set or mount supplied by a backup.
+func Recreate(ctx context.Context, socket, image, id string, cpu, memory int64, labels map[string]string) (string, error) {
+	disk, err := strconv.ParseInt(labels[diskLabel], 10, 64)
+	if !ValidAgentID(id) || labels[owner] != id || cpu < 1e9 || memory < 16<<20 || labels[diskLabel] != "" && (err != nil || disk < 16) {
+		return "", errors.New("invalid environment")
+	}
+	m := newManager(socket, image)
+	defer m.client.CloseIdleConnections()
+	if m.create(ctx, id, resources{cpu, memory, memory, disk}) != 200 {
+		return "", errors.New("create failed")
+	}
+	c, code := m.inspect(ctx, id)
+	if code != 200 || c.State.Status != "created" {
+		return "", errors.New("container unavailable")
+	}
+	return c.ID, nil
 }
