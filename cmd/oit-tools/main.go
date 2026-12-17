@@ -1,4 +1,4 @@
-// oit-tools runs on the trusted host with one private stdio pipe per Agent.
+// oit-tools runs on the trusted host. Tool calls use a private stdio pipe per Agent.
 // Only the host chooses the principal. Never run this binary in the sandbox.
 package main
 
@@ -134,6 +134,7 @@ func (h *host) freehand(ctx context.Context) error {
 var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 
 func main() {
+	reference := flag.Bool("ab-reference", false, "serve private AB source checks for trusted hosts")
 	deliver := flag.Bool("deliver", false, "consume one approved AB read on private host stdout: agent request-key")
 	begin := flag.Bool("begin", false, "start one confirmation on private host stdin and return its execution key")
 	resume := flag.Bool("resume", false, "reconcile one trusted AB execution: agent request-key")
@@ -155,7 +156,11 @@ func main() {
 		return
 	}
 	byKey := *resume || *deliver
-	if flag.Arg(0) == "" || (byKey && (flag.NArg() != 2 || flag.Arg(1) == "")) || (!byKey && flag.NArg() != 1) {
+	if *reference {
+		if flag.NArg() != 0 {
+			log.Fatal("unexpected reference arguments")
+		}
+	} else if flag.Arg(0) == "" || (byKey && (flag.NArg() != 2 || flag.Arg(1) == "")) || (!byKey && flag.NArg() != 1) {
 		log.Fatal("invalid host arguments")
 	}
 	out := json.NewEncoder(os.Stdout)
@@ -179,6 +184,12 @@ func main() {
 		log.Fatal("authorization unavailable")
 	}
 	h := host{agent: flag.Arg(0), db: db, service: service}
+	if *reference {
+		if h.serveReferences(ctx) != nil {
+			log.Fatal("AB reference service unavailable")
+		}
+		return
+	}
 	if *begin || byKey || managementWait != nil {
 		h.requests, err = newExecutions(ctx, db, key)
 		if err != nil {

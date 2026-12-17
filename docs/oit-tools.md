@@ -33,7 +33,7 @@ contracts 套件使用独立回环端口 39435，核对 oit-go 构建提交和�
 
 ## 独立进程隔离验证
 
-[oit-tools](../cmd/oit-tools) 只供受信主机按已核实的单一 Agent 启动，使用独占标准输入输出管道。默认模式由宿主传 Agent 编号作为唯一参数，提供平台 PostgreSQL 环境、回环 OIT_URL、OIT_AGENT_KEY 及独立随机 32 字节十六进制 ZAGENT_OIT_SEAL_KEY。不得把主机命令、环境或身份选择权交给沙箱。先按 #39 建立授权，管理侧按 [治理规则](governance.md) 核对 tool:oit 与 operation:oit:sup.v_ab.by-number。每行一个 JSON 请求。
+[oit-tools](../cmd/oit-tools) 的工具调用模式只供受信主机按已核实的单一 Agent 启动，使用独占标准输入输出管道。默认模式由宿主传 Agent 编号作为唯一参数，提供平台 PostgreSQL 环境、回环 OIT_URL、OIT_AGENT_KEY 及独立随机 32 字节十六进制 ZAGENT_OIT_SEAL_KEY。不得把主机命令、环境或身份选择权交给沙箱。先按 #39 建立授权，管理侧按 [治理规则](governance.md) 核对 tool:oit 与 operation:oit:sup.v_ab.by-number。每行一个 JSON 请求。
 
 ```json
 {"action":"catalog","module":"sup","ledger":"east"}
@@ -76,6 +76,21 @@ TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工
 
 1. #235 仅交付部分契约。缺动态账套完整组合、服务装配、请求体子操作及全量人员权限投影。脚本源码、角色与成员管理、报表和写操作等仍缺可用的逐操作权限及离线范围。不得以登录资源、原始角色行、管理员标记或浏览器重叠路径补权。
 2. 当前实现只消费 identity-ab-v1，新增映射需核对适配器后才能开放。未验正式部署、通用工具并存、审批恢复和全量动态对象。合成客户端与 Freehand 为此前版本联验记录，本轮只做发布契约及主机侧验收。保留草稿，不关闭 #43。
+
+## 单张 AB 引用现权复核（#43、#40）
+
+受信主机以既有工具端环境运行 `oit-tools -ab-reference`。工具进程与 C 宿主同一系统账号，设置相同的 `ZAGENT_AB_REFERENCE_SOCKET` 绝对路径，使用独占 0700 目录，与恢复和确认套接字分开。OIT 凭证和发布检出留在工具端，不把套接字或身份选择权交给沙箱。该模式只处理来源复核，按连接隔离 Agent，不接收普通工具调用。
+
+C 每次交付、重试、回读均须先按 [#250 契约](https://github.com/hansonyu183/oit-go/blob/0c4a8fd16b4e9d2bca6f531a409200853393613a/docs/message-proof.md) 验证证明、用途及原消息，解析本人 scope，按原消息映射取出唯一的 AB 引用 doc。在 CheckSource 中调用
+
+```go
+caller := oit.Binding{Agent: scope.Agent, Identity: oit.Identity{Ledger: scope.Ledger, Operator: scope.Operator}}
+return oit.CheckABReference(ctx, caller, doc.Ledger, doc.Number)
+```
+
+仅本次返回 nil 可以继续。不能从当前文本或主账套补全、替换引用。工具端要求引用账套与本人账套一致，验证发布契约、本人绑定、用户 Agent、平台 allow 和离线按号读取的现权及单据范围。只回布尔值。confirm 在此入口始终停止，不登记或消费确认。校验失败或无法核实均停止，不得复用结论或剥离引用继续。
+
+在专用 PostgreSQL 上设置 PGHOST 和指向干净 0c4a8fd 的 OIT_SRC，运行 `tests/oit/identity.sh reference`（回环 39495）。合成 west/worker 的 AB-1 可用，跨账套、错操作员和 confirm 均停止。仅收窄创建人范围后复核停止，独立本人 API 返回 404，账套 SQL 确认原单与角色读取动作仍在。未验 C 的消息验签、原引用映射及正式渠道联动。
 
 ## AB 原请求等待（#43 与 #46 分支联验）
 
