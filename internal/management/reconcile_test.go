@@ -19,6 +19,26 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+func newABWaitHost(t *testing.T, db *pgxpool.Pool, requests map[string]string) Confirmations {
+	t.Helper()
+	tool := abprobe.New(t, db, "buyer")
+	_, err := db.Exec(context.Background(), `INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES('buyer','test','east','worker',true);
+ INSERT INTO gov_templates VALUES('read','{"tool:oit":"confirm","operation:oit:sup.v_ab.by-number":"confirm"}');
+ INSERT INTO gov_assignments VALUES('agent:buyer','read')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Confirmations{DB: db, Current: func(ctx context.Context, k string) (OperationEvidence, error) {
+		ledger, ok := requests[k]
+		if !ok {
+			return OperationEvidence{}, oit.ErrDenied
+		}
+		b := oit.Binding{Agent: "buyer", Identity: oit.Identity{Ledger: ledger, Operator: "worker"}}
+		n, p, err := tool.Read(ctx, b)
+		return OperationEvidence{Binding: b, Operation: "operation:oit:sup.v_ab.by-number", Target: n, Parameters: n, Baseline: p}, err
+	}}
+}
+
 // This process is the trusted tool host. Only zagent owns the private listener.
 func TestReconcile(t *testing.T) {
 	name := os.Getenv("ZA39_DATABASE")
@@ -75,21 +95,9 @@ func TestReconcile(t *testing.T) {
 	observer, err := pgx.Connect(ctx, "dbname="+name)
 	check(err)
 	defer observer.Close(ctx)
-	tool := abprobe.New(t, db, "buyer")
-	_, err = db.Exec(ctx, `INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES('buyer','test','east','worker',true);
- INSERT INTO gov_templates VALUES('read','{"tool:oit":"confirm","operation:oit:sup.v_ab.by-number":"confirm"}');
- INSERT INTO gov_assignments VALUES('agent:buyer','read')`)
-	check(err)
 	const key = "execution-1"
 	const interrupted = "execution-2"
-	host := Confirmations{DB: db, Current: func(ctx context.Context, k string) (OperationEvidence, error) {
-		if k != key && k != interrupted {
-			return OperationEvidence{}, oit.ErrDenied
-		}
-		b := oit.Binding{Agent: "buyer", Identity: oit.Identity{Ledger: "east", Operator: "worker"}}
-		n, p, err := tool.Read(ctx, b)
-		return OperationEvidence{Binding: b, Operation: "operation:oit:sup.v_ab.by-number", Target: n, Parameters: n, Baseline: p}, err
-	}}
+	host := newABWaitHost(t, db, map[string]string{key: "east", interrupted: "east"})
 	if _, err = host.Reconcile(ctx, key); !errors.Is(err, governance.Conflict) {
 		t.Fatal("missing request", err)
 	}

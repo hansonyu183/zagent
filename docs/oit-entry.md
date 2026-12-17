@@ -186,7 +186,7 @@ B 在首次调用前持久化原执行键及恢复材料。用原 `Confirmations
 
 [验签](../internal/management/confirmation_proof.go)先核对原编码签名，再核对受众、用途、原 ID、本人选择和最长 60 秒时效。锁定 waiting 后按原执行键用受信 Current 复核来源现权，重查启用的本人绑定、确认策略、处理人与原摘要，并在决定前复核过期时间。签名不替代绑定或授权。首次有效决定生效。未新增路由，等待和对账接口不接收证明。
 
-将上述固定版本的 `internal/confirmation/testdata/confirmation-v1.json` 路径设为 OIT_CONFIRM_VECTOR，运行 `go test -race -count=1 -run '^TestConfirmationVector$' ./internal/management`。向量只在测试中按样本时钟验签。前述数据库和 AB 验收改用临时测试密钥签发合成选择，额外核对签发后解绑或来源撤权不产生决定。尚无受信员工交互、跨进程证明递交或真实业务消费联验。
+将上述固定版本的 `internal/confirmation/testdata/confirmation-v1.json` 路径设为 OIT_CONFIRM_VECTOR，运行 `go test -race -count=1 -run '^TestConfirmationVector$' ./internal/management`。向量只在测试中按样本时钟验签。前述数据库和 AB 验收改用临时测试密钥签发合成选择，额外核对签发后解绑或来源撤权不产生决定。向量验收不含跨进程递交。下文单独验证隔离进程间的证明传递，正式渠道、受信员工交互和真实业务消费仍待联验。
 
 ### #46 消费期间的管理实例核验
 
@@ -205,3 +205,11 @@ if err := watch.Ready(); err != nil { return err }
 每次检查在同一已连接的 Unix 流上发送新的 32 字节随机挑战。信任来自专用宿主目录、账号和进程持有的连接。管理生命周期结束时关闭连接，旧连接无法转到重启后的监听者。检查失败即废弃，不重连。挑战不传业务信息，不证明批准。每次成功只能证明对端在该检查时响应，无法把进程存活、数据库提交和最终披露做成一次原子操作。
 
 `tests/oit/identity.sh reconcile` 还使用临时 Ed25519 测试密钥在 D 验收代码内完成签名决定。管理停机、来源复核期间重启均未消费，新连接核对原记录后只成功一次。另一次在独立 SQL 可见消费提交后停止管理，Consume 返回错误，重启回读仍为 consumed。未执行真实员工操作或 B 的数据返回。
+
+### #46 上游签发到原等待记录的隔离联验
+
+在专用回环 PostgreSQL 上设置 PGHOST=127.0.0.1、PGPORT、PGUSER、PGPASSWORD，确保 39466 空闲。运行 `tests/management/employee.sh`。OIT_SRC 默认指向相邻的 oit-go Git 库。脚本只读归档 #245 合并提交 29df540，临时 overlay 在启动监听前调用原生登录处理器和 `signConfirmation`，不增加签发路由。专用临时公钥经子进程管道先行固定，私钥、会话、CSRF 和口令留在签发进程。
+
+[验收](../internal/management/employee_test.go)限定合成 west/worker、buyer 按号读取 AB-1。控件动作由测试用例明确给出，不代表真实员工操作。缺 CSRF 或当次口令错误均不签发。D 对同一实际 waiting ID 先提交同意，再提交相反的拒绝，复核当前来源、原记录及 SQL 决定时间，未消费。
+
+B 的临时集成检出可用 `tests/management/employee.sh <验收命令及参数>` 提供签发测试二进制，沿用 identity.sh 的 ZA39_BIN/config。在 `internal/management` 同包测试中以 `decideEmployeeAB(t, store, key)` 接入已登记的原执行键及其受信 Current。该函数只读定位原记录，不能补建。不得向工具暴露决定入口。实际员工界面、正式公钥部署、跨项目递交和 B 的消费另验。

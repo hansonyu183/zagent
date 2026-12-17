@@ -7,6 +7,7 @@ case "${1:-identity}" in
   recovery) export ZA39_PORT=39552; suite=(-run '^TestOITRecovery$' ./internal/recovery) ;;
   configuration) export ZA39_PORT=39526 ZAGENT_CONFIG_RESTORE_TEST=1; suite=(-run '^TestConfigurationRecovery$' ./internal/recovery) ;;
   confirmation) export ZA39_PORT=39467; suite=(-run '^TestABConfirmation$' ./internal/management) ;;
+  employee) export ZA39_PORT=39466; suite=(-run '^TestEmployeeDecision$' ./internal/management) ;;
   reconcile) export ZA39_PORT=39468; suite=(-run '^TestReconcile$' ./internal/management) ;;
   *) exit 2 ;;
 esac
