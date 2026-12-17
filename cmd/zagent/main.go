@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -39,30 +40,43 @@ func main() {
 	}
 
 	server := http.Server{Addr: endpoint.Address(), Handler: mux, ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
-	path := os.Getenv("ZAGENT_PRESENCE_SOCKET")
-	if path == "" {
-		log.Fatal(server.ListenAndServe())
-	}
-	httpListener, err := net.Listen("tcp", server.Addr)
-	if err != nil {
+	if err := serve(&server, db); err != nil {
 		log.Fatal(err)
 	}
-	private, err := abgate.Listen(path)
+}
+
+func serve(server *http.Server, db *pgxpool.Pool) error {
+	httpListener, err := net.Listen("tcp", server.Addr)
 	if err != nil {
-		log.Fatal("private presence socket unavailable")
+		return err
 	}
+	defer httpListener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	failed := make(chan error, 2)
-	go func() { failed <- management.ServePresence(ctx, private, db) }()
+	services := map[string]func(context.Context, net.Listener, *pgxpool.Pool) error{
+		"ZAGENT_DECISION_SOCKET": management.ServeDecisions,
+		"ZAGENT_CONFIRM_SOCKET":  management.ServeReceipts,
+		"ZAGENT_PRESENCE_SOCKET": management.ServePresence,
+	}
+	failed := make(chan error, len(services)+1)
+	for name, run := range services {
+		path := os.Getenv(name)
+		if path == "" {
+			continue
+		}
+		listener, err := abgate.Listen(path)
+		if err != nil {
+			return fmt.Errorf("%s unavailable: %w", name, err)
+		}
+		defer listener.Close()
+		go func() { failed <- run(ctx, listener, db) }()
+	}
+	defer server.Close()
 	go func() { failed <- server.Serve(httpListener) }()
 	select {
 	case <-ctx.Done():
-	case err = <-failed:
-	}
-	private.Close()
-	server.Close()
-	if err != nil {
-		log.Fatal(err)
+		return nil
+	case err := <-failed:
+		return err
 	}
 }

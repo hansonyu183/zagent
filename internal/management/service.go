@@ -40,7 +40,7 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, password string, read ReadPr
 }
 
 func (s *service) register(mux *http.ServeMux) error {
-	if _, err := s.db.Exec(context.Background(), schema); err != nil {
+	if _, err := s.db.Exec(context.Background(), schema+confirmationSchema); err != nil {
 		return err
 	}
 	s.started = time.Now().UTC()

@@ -37,14 +37,28 @@ func Manage(ctx context.Context, action, proof string) (string, error) {
 	if !validFrame(action, proof) {
 		return "", unavailable
 	}
-	path := os.Getenv("ZAGENT_PRESENCE_SOCKET")
+	result, err := exchange(ctx, "ZAGENT_PRESENCE_SOCKET", action+" "+proof)
+	switch result {
+	case Sleeping, Pending, Probe, Denied:
+		return result, err
+	}
+	return "", unavailable
+}
+
+// DialPrivate restricts requests to Unix sockets owned by this trusted account.
+func DialPrivate(ctx context.Context, path string, timeout time.Duration) (net.Conn, error) {
+	// abgate.Listen checks the private directory at bind time. Check the actual socket here.
 	node, err := os.Lstat(path)
 	if err != nil || !filepath.IsAbs(path) || node.Mode()&os.ModeSocket == 0 || node.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return "", unavailable
+		return nil, unavailable
 	}
+	return (&net.Dialer{Timeout: timeout}).DialContext(ctx, "unix", path)
+}
+
+func exchange(ctx context.Context, env, frame string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, PresenceTimeout)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	conn, err := DialPrivate(ctx, os.Getenv(env), PresenceTimeout)
 	if err != nil {
 		return "", unavailable
 	}
@@ -55,17 +69,14 @@ func Manage(ctx context.Context, action, proof string) (string, error) {
 	if conn.SetDeadline(end) != nil {
 		return "", unavailable
 	}
-	if _, err = io.WriteString(conn, action+" "+proof); err != nil || conn.(*net.UnixConn).CloseWrite() != nil {
+	if _, err = io.WriteString(conn, frame); err != nil || conn.(*net.UnixConn).CloseWrite() != nil {
 		return "", unavailable
 	}
 	raw, err := io.ReadAll(io.LimitReader(conn, 16))
-	if err == nil && ctx.Err() == nil {
-		switch string(raw) {
-		case Sleeping, Pending, Probe, Denied:
-			return string(raw), nil
-		}
+	if err != nil || ctx.Err() != nil {
+		return "", unavailable
 	}
-	return "", unavailable
+	return string(raw), nil
 }
 
 // ReadPresence accepts one bounded frame, never a forwarded HTTP request.
