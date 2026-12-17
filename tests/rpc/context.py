@@ -1,13 +1,13 @@
 """Run via context.sh. Only the trusted host sees both offline targets."""
 import json
 import os
+import secrets
 from contextlib import ExitStack
 from pathlib import Path
 
 from tests.freehand import configuration
 from tests.freehand.ab import exercise, fixture, source
 from tests.freehand.acceptance import docker
-from tests.rpc.inbox import configure
 
 
 def overlay(root):
@@ -15,10 +15,15 @@ def overlay(root):
     code = original.read_text().split("_, err = r.Inbox.SummarizeAB(ctx, mixed)")[0]
     code = code.replace("import (", '''import (
         "encoding/json"
-        "github.com/hansonyu183/zagent/adapters/rpc"
+        "strings"
+        "github.com/hansonyu183/zagent/internal/sandbox"
         "github.com/hansonyu183/zagent/internal/governance"''')
     probe = root / "context_test.go"
-    probe.write_text(code + Path("tests/rpc/testdata/context_turns.go.inc").read_text())
+    install = Path("tests/rpc/install.inc").read_text()
+    install = install[install.index("t.Chdir("):install.index("checkInput :=")]
+    install = install.replace('"agent:" + peer.ID', '"department:test"').replace("peer.ID", "s.Agent")
+    body = Path("tests/rpc/testdata/context_turns.go.inc").read_text()
+    probe.write_text(code + body.replace("// INSTALL", install.replace("check-history", "check-context")))
     config = root / "context.json"
     config.write_text(json.dumps({"Replace": {str(original): str(probe)}}))
     os.environ["GOFLAGS"] = f"-overlay={config}"
@@ -34,19 +39,12 @@ def verify(stack):
                 reply = "freehand-updated"
             elif b"mixed-purple" in data:
                 reply = "baseline"
-            elif b"green-note" in data:
-                reply = "pi-progress"
             elif b"green-original" in data and b"violet-followup" not in data:
                 reply = "green-note"
-            elif b"history-next" in data:''').replace('if sys.argv[1] in ("--tool", "--inbox"):',
-                                                        'if len(sys.argv) == 2:')
+            elif b"history-next" in data:''')
     root, env, box = fixture(stack)
-    pi = configuration.offline_sandbox(stack, "za56:pi", agent="buyer", cold_command=("python", "/tmp/capture.py", "--history"))
-    configure(pi, "probe")
-    docker("start", pi)
-    for cid in (box, pi):
-        assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) == "none"
-    env.update(ZA44_HISTORY="1", ZA44_ROOT=str(Path.cwd()), ZA40_INBOX_BOX=box, ZA49_TARGET=pi)
+    env.update(ZA44_HISTORY="1", ZA44_ROOT=str(Path.cwd()), ZA40_INBOX_BOX=box,
+               ZAGENT_VAULT_KEY=secrets.token_hex(32))
     overlay(root)
     exercise(source(), root, env)
     original = inputs(box)
@@ -55,7 +53,7 @@ def verify(stack):
     assert all(mark in baseline for mark in (
         "AB-1", "AB-2", "history-next", "violet-original", "violet-followup", "green-original", "mixed-purple", "green-note",
     ))
-    (target,) = inputs(pi)
+    (target,) = [json.loads(line)["messages"] for line in (root / "pi.calls").read_text().splitlines()]
     for messages, summary in [(target, "green-note"), (original[-1], "pi-progress")]:
         raw = json.dumps(messages, ensure_ascii=False)
         assert not any(mark in raw for mark in ("AB-1", "violet", "history-next", "mixed-purple"))

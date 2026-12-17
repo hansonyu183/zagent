@@ -1,12 +1,19 @@
-	// #114's synthetic RPC policy and pinned target, independent of the
-	// Freehand workspace. This is not an installation or migration.
-	check(pgx.BeginFunc(ctx, r.Platform, func(tx pgx.Tx) error {
-		if _, e := governance.SaveTemplate(ctx, tx, governance.Template{Name: "runtime", Rules: map[string]string{"tool:shell": "allow"}}); e != nil {
-			return e
-		}
-		_, e := governance.Assign(ctx, tx, governance.Assignment{Scope: "department:test", Template: "runtime"})
-		return e
+	// #69 starts with the online buyer already bound. Associate that
+	// existing identity in governance for the normal first installer.
+	commit := func(fn func(pgx.Tx) error) error { return pgx.BeginFunc(ctx, r.Platform, fn) }
+	dir := governance.Directory{Identities: service}
+	check(commit(func(tx pgx.Tx) error {
+		enabled := false
+		q := governance.Activation{Agent: s.Agent, Enabled: &enabled}
+		_, err := dir.Activate(ctx, tx, q)
+		check(err)
+		_, err = dir.Associate(ctx, tx, governance.Association{Agent: s.Agent, Ledger: s.Ledger, Operator: s.Operator})
+		check(err)
+		enabled = true
+		_, err = dir.Activate(ctx, tx, q)
+		return err
 	}))
+	// INSTALL
 
 	// Two recent conversations, a mixed summary and a separable one.
 	clean, err := r.Inbox.SummarizeAB(ctx, b)
@@ -16,7 +23,7 @@
 		check(json.Unmarshal(signed.Message, &recent[n]))
 	}
 	initial := []freehand.HistoryCopy{mixed, clean}
-	_, err = r.Inbox.ProbeContext(ctx, recent, initial, "baseline")
+	_, err = r.Inbox.HandoffAB(ctx, recent, initial...)
 	check(err)
 	fmt.Println("held")
 	var signal string
@@ -24,24 +31,43 @@
 		t.Fatal("missing restriction")
 	}
 
-	check(pgx.BeginFunc(ctx, r.Platform, func(tx pgx.Tx) error {
-		policies, e := governance.Policies(ctx, tx, []string{s.Agent})
-		if e != nil || !policies[s.Agent].AllowsCall("shell") {
-			return governance.Forbidden
+	var target governance.Configuration
+	check(commit(func(tx pgx.Tx) error {
+		value, e := governance.ReadConfiguration(ctx, tx, governance.Target{Agent: s.Agent})
+		if e == nil {
+			target = value.(governance.Configuration)
 		}
-		return nil
+		return e
 	}))
-	pi := r.Inbox
-	pi.Command = rpc.Command(os.Getenv("ZAGENT_SOCKET"), os.Getenv("ZA49_TARGET"))
-	handoff := func(target freehand.Inbox, summaries []freehand.HistoryCopy, want string) freehand.HistoryCopy {
-		checked = nil
-		result, e := target.ProbeContext(ctx, recent, summaries, want)
-		check(e)
+	handoff := func(c governance.Configuration, messages []freehand.Message) (freehand.HistoryCopy, error) {
+		return freehandhost.HandoffAB(ctx, r.Platform, r.Inbox, c, messages, initial...)
+	}
+	stale := target
+	stale.AppliedVersion++
+	if _, e := handoff(stale, recent); e == nil {
+		t.Fatal("wrong version admitted")
+	}
+	changed := recent[0]
+	changed.Text += "changed"
+	if _, e := handoff(target, []freehand.Message{changed}); e == nil {
+		t.Fatal("wrong question admitted")
+	}
+	checkSources := func() {
 		if !slices.Contains(checked, "AB-1") || !slices.Contains(checked, "AB-2") {
 			t.Fatal("missing current source check")
 		}
-		return result
 	}
-	progress := handoff(pi, initial, "pi-progress")
-	handoff(r.Inbox, []freehand.HistoryCopy{mixed, progress}, "freehand-updated")
+	checked = nil
+	progress, err := handoff(target, recent)
+	check(err)
+	checkSources()
+	data, err := exec.CommandContext(ctx, "docker", "exec", box, "cat", "/workspace/context.calls").Output()
+	check(err)
+	check(os.WriteFile(os.Getenv("PGHOST")+"/pi.calls", data, 0600))
+	// Exercise the return adapter in the isolated source fixture. No
+	// platform switch or workspace migration is implied by this call.
+	checked = nil
+	_, err = r.Inbox.HandoffAB(ctx, recent, mixed, progress)
+	check(err)
+	checkSources()
 }

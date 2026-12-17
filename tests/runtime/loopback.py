@@ -76,6 +76,10 @@ class Gateway(Chat, Responses):
             assert b"cold-marker" in data
             return self.respond(None, "continued" if b"hot-marker" in data else "recorded", 1)
         assert self.path == "/v1/chat/completions"
+        if Path("/workspace/check-context").exists():
+            with open("/workspace/context.calls", "ab") as log:
+                log.write(data + b"\n")
+            return self.stream(None, "pi-progress")
         if b"fresh-marker" in data:
             messages = json.loads(data)["messages"]
             assert b"cold-marker" not in data and b"hot-marker" not in data
