@@ -1,4 +1,4 @@
-"""Disposable PostgreSQL acceptance only. No platform schema or background writer."""
+"""Freehand history acceptance in a disposable PostgreSQL cluster."""
 
 import argparse
 import json
