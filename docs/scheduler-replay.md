@@ -200,3 +200,20 @@ macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2（专用虚拟机 2 vC
 - 每个沙箱从本批任务取得单号。受信宿主核对容器归属和 ID，沿 ServeClient 标准流将请求交给本人 oit-tools。每张单据一次工具调用。回环计数代理只转发真实请求，核实按号读取共十次，每个单号一次。另由验收端逐人独立登录，直接访问 API 并核对账套 SQL。十个原沙箱回包均为 ok，各一条，来源、单号 AB-10 至 AB-19、金额 10.25 至 19.25 逐笔匹配。调度各领取一轮，每个账本仅有原批次 ID。
 - 初测 P95 为 1951.403 ms。复用冷启动核对并沿用 #43 的工具策略后，[复测十笔明细](scheduler-oit.json)总时长 1898.619 至 1957.575 ms，入队至领取 171.343 至 282.598 ms。升序第十项 **P95 为 1957.575 ms**，本段低于 #29 的 15 秒目标。两轮分开统计。
 - 本轮由调度测试客户端发起预定义 AB 按号读，终点为沙箱接收结果后的完成记录。未经过用户渠道、模型理解或对话回送，不能据此判定用户端完整业务 P95。未重复停机、审批或其他故障演练。
+
+## 员工端计时接线（#46、#55）
+
+受信渠道宿主用 [channel.Manage](../adapters/channel/manage.go) 适配 [#142 私有命令](management.md#oit-员工本人状态和唤醒)。在 oit-go 的 httpapi 包内按下式装配。两个绝对路径由宿主固定，OIT 服务和沙箱均不持有管理套接字。命令只继承套接字配置，证明走 stdin。ErrDenied 停止，ErrUnconfirmed 保留未确认，probe 仍由原 Dispatch 复探。
+
+```go
+c.Manage = channel.Manage(binary, socket, EntryPending, EntrySleeping, EntryReady)
+```
+
+[员工客户端计时](../adapters/channel/timing.go)每次提交在本地排队前调用一次 `s := channel.Begin(clientRequestID)`。同一员工、同一原请求跨等待、唤醒、重试和回读复用 s。在客户端串行处理已核权、匹配原请求的接收事件。渠道内部 Dispatch 返回、SQL 登记和管理响应都不能替客户端打点。
+
+- 客户端收到已核验的原消息和会话映射时调用 `s.Receive(clientRequestID, messageID, conversationID, state, hasContent)`。未就绪时传空状态绑定两个 ID。只有首次有效打点返回 true。
+- 实际收到 accepted 反馈记 Accepted。收到带可见任务进度的 running 记 Progress。收到已核实的完整查询结果 completed 记 Completed。hasContent 只表示对应的有效内容。状态标签、空包、失败或未知均不补点。
+- 普通对话收到第一段可见模型文本时用同一方法传本地事件 reply 和 true，记 FirstReply。整段回复是首次可见文本时也在此刻显式打点。不可从完成状态推断首响或已接收。
+- `s.Times()` 只输出四个单调时钟耗时，JSON 单位纳秒，零表示缺失。每轮按十个不同的额定 Agent 各保留一行，增加合成 slot（load0 至 load9）组成 JSON 数组。运行 `python3 -B tests/scheduler/employee.py Completed < wave.json`，其余三项传对应字段名。缺席、重复、缺点或超过上表目标时退出非零。另核同轮并发、调度记录、用户可见内容与独立业务回读。不得混合不同场景、超额组、跨进程断点或只取成功子集。
+
+从仓库根目录设置 OIT_SRC 指向本地只读 oit-go，执行 `tests/scheduler/channel.sh`。临时归档 ae86e70、隔离 PostgreSQL、真实 Channel.Dispatch、签名和 zagent-presence 子进程。测试管理端验两份证明，首次复探仍冷，原键再次调用后由上游测试接收端回复，重读不重投。SQL 核实唯一尝试记录。此处只计到测试渠道返回，未接员工客户端、实际管理唤醒或真实推理，不进入额定报告。
