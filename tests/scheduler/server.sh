@@ -4,7 +4,7 @@ set -eu
 umask 077
 test "$(hostname -s)" = colima-za55boot
 cd ~/za55
-. tests/scheduler/guest.sh
+sh tests/scheduler/guest.sh
 mkdir -p ~/.config/systemd/user
 for svc in manager worker; do
 (

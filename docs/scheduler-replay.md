@@ -117,7 +117,7 @@ LC_ALL=C GOPROXY=off ZAGENT_IMAGE=za47:alpine python3 -B tests/scheduler/restart
 2026-12-17，主线 6eb223d。沿用上述整机重启的来宾规格、工具版本和预载镜像，另建一次性私有配置 za55rated（独立 COLIMA_HOME、LIMA_HOME、DOCKER_CONFIG）。不启用自启动服务，不注入故障。按上一节复制测试目录和两个可执行文件。在该来宾普通用户的 ~/za55 目录执行下列命令，确认本轮独占空引擎。测完保存输出并销毁专用虚拟机和临时盘。
 
 ```sh
-. tests/scheduler/guest.sh
+sh tests/scheduler/guest.sh
 until docker exec za55pg sh -c 'test "$(cat /proc/1/comm)" = postgres && pg_isready -U postgres' >/dev/null; do sleep 0.25; done
 python3 -B tests/scheduler/rated.py > rated.json
 ```
