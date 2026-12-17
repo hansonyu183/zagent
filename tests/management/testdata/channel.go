@@ -110,23 +110,26 @@ func exerciseChannel(deps Dependencies, router http.Handler) {
 		}
 		return endpoint{target, &steps}, nil
 	}
-	send := func(input firstsend.Request, path, reply string) ChannelReceipt {
+	send := func(input firstsend.Request, path string) ChannelReceipt {
 		steps = nil
 		got, err := c.Dispatch(r, deps, input)
 		check(err)
-		if strings.Join(steps, " ") != path || got.State != "completed" || got.Reply != reply {
+		if strings.Join(steps, " ") != path {
 			log.Fatal("unexpected dispatch result ", steps)
 		}
 		log.Print(path)
 		return got
 	}
 	cold := firstsend.Request{ClientRequestID: "one", Entry: "chat", Text: "首轮 cold-marker"}
-	first := send(cold, "probe status wake probe deliver read", "recorded")
+	first := send(cold, "probe status wake probe deliver read")
 	hot := firstsend.Request{ClientRequestID: "two", Entry: "business", Text: "续聊 hot-marker", ConversationID: first.ConversationID}
-	second := send(hot, "probe deliver read", "continued")
+	second := send(hot, "probe deliver read")
+	if first.State != "completed" || first.Reply != "recorded" || second.State != "completed" || second.Reply != "continued" {
+		log.Fatal("unexpected initial replies")
+	}
 	cold.Entry = "business"
 	hot.Entry = "chat"
-	if send(cold, "probe read", "recorded") != first || send(hot, "probe read", "continued") != second || host.Calls != 2 {
+	if send(cold, "probe read") != first || send(hot, "probe read") != second || host.Calls != 2 {
 		log.Fatal("retry changed receipt or executed again")
 	}
 	inbox.Close()
