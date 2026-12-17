@@ -1,19 +1,7 @@
 #!/usr/bin/env bash
-# Unlike tests/recovery/integration.bash the driver provisions its own PostgreSQL and ports.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-umask 077
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/za49.XXXXXXXX")
-trap 'rm -r "$tmp"' EXIT
-export TMPDIR=$tmp
-tree=$(git merge-tree --write-tree HEAD 6d85533ae1b038b98c00e03bd3a2ff82aaffdf3c)
-mkdir "$tmp/src"
-git archive "$tree" | tar -xf - -C "$tmp/src"
-mkdir "$tmp/source"
-git -C "${OIT_SRC:-../oit-go}" archive 225a0a465a8a6fc81c84e1dda63d3ac1e238560a | tar -xf - -C "$tmp/source"
-export OIT_SRC="$tmp/source"
-cd -P "$tmp/src"
-cp tests/recovery/testdata/task.go internal/scheduler/task.go
+source tests/rpc/integration.bash 6d85533ae1b038b98c00e03bd3a2ff82aaffdf3c 225a0a465a8a6fc81c84e1dda63d3ac1e238560a
 cp tests/rpc/testdata/collaboration.go tests/rpc/collaboration_test.go
 # Reuse D's private pipe client and no-listener overlay. Each test employee
 # has a separate binary with a fixed login, never an operator from the proof.

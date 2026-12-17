@@ -1,18 +1,7 @@
 #!/usr/bin/env bash
-# Only the disposable driver depends on D's unpublished report gate.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-umask 077
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/za49.XXXXXXXX")
-trap 'rm -r "$tmp"' EXIT
-export TMPDIR=$tmp
-tree=$(git merge-tree --write-tree HEAD c2e7678b16ab77e33be86e31cb7257e554854b28)
-mkdir "$tmp/src" "$tmp/oit"
-git archive "$tree" | tar -xf - -C "$tmp/src"
-git -C "${OIT_SRC:-../oit-go}" archive 7c31386c0200c1d895a436dac12e310b9c5b155e | tar -xf - -C "$tmp/oit"
-export OIT_SRC="$tmp/oit"
-cd -P "$tmp/src"
-cp tests/recovery/testdata/task.go internal/scheduler/task.go
+source tests/rpc/integration.bash c2e7678b16ab77e33be86e31cb7257e554854b28 7c31386c0200c1d895a436dac12e310b9c5b155e
 # Use the same #72 setup as tests/management/report.sh and its actual
 # readOwn/send helpers. Leave D's separate permission matrix out of this run.
 python3 - <<'PY'
