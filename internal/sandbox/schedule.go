@@ -38,32 +38,46 @@ func (m *manager) scheduled(w http.ResponseWriter, r *http.Request, id, action s
 			return
 		}
 	}
-	ctx := r.Context()
+	current, code := m.schedule(r.Context(), id, action, p, r.Method == "PUT")
+	if code == 200 {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(current)
+		return
+	}
+	w.WriteHeader(code)
+}
+
+// Wake is used after admission by trusted host schedulers. It does not
+// acknowledge business readiness or consume work.
+func Wake(ctx context.Context, db *pgxpool.Pool, socket, id string) int {
+	m := newManager(socket, "")
+	defer m.client.CloseIdleConnections()
+	m.db = db
+	_, code := m.schedule(ctx, id, "wake", policy{}, false)
+	return code
+}
+
+func (m *manager) schedule(ctx context.Context, id, action string, p policy, write bool) (current policy, status int) {
+
 	tx, err := m.db.Begin(ctx)
 	if err != nil {
-		w.WriteHeader(503)
-		return
+		return current, 503
 	}
 	defer tx.Rollback(context.Background())
 	if _, err = tx.Exec(ctx, "INSERT INTO sandbox_schedule(agent) VALUES($1) ON CONFLICT DO NOTHING", id); err != nil {
-		w.WriteHeader(503)
-		return
+		return current, 503
 	}
-	var current policy
+
 	if tx.QueryRow(ctx, "SELECT idle_seconds,resident FROM sandbox_schedule WHERE agent=$1 FOR UPDATE", id).Scan(&current.Idle, &current.Resident) != nil {
-		w.WriteHeader(503)
-		return
+		return current, 503
 	}
 	c, code := m.inspect(ctx, id)
 	if code != 200 {
-		w.WriteHeader(code)
-		return
+		return current, code
 	}
 	if action == "policy" {
-		if r.Method != "PUT" {
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(current)
-			return
+		if !write {
+			return current, 200
 		}
 		_, err = tx.Exec(ctx, "UPDATE sandbox_schedule SET idle_seconds=$2,resident=$3 WHERE agent=$1", id, p.Idle, p.Resident)
 		code = 204
@@ -74,10 +88,9 @@ func (m *manager) scheduled(w http.ResponseWriter, r *http.Request, id, action s
 		}
 	}
 	if err != nil || tx.Commit(ctx) != nil {
-		w.WriteHeader(503)
-		return
+		return current, 503
 	}
-	w.WriteHeader(code)
+	return current, code
 }
 
 const due = "active AND (resident OR touched+idle_seconds*interval '1 second'<=now())"

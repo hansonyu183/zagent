@@ -1,0 +1,120 @@
+package scheduler
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// A submit checkpoint must commit before any non-idempotent external action.
+// A missing receipt cannot be downgraded to a retryable transport failure.
+func report(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) error {
+	var resource, ref, phase string
+	var network, model int
+	err := tx.QueryRow(ctx, `SELECT b.state,p.resource,b.operation_ref,b.network_count,b.model_count
+ FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
+ WHERE b.agent=$1 AND id=$2 AND attempt=$3 AND state IN ('running','checking') AND expires>clock_timestamp()`, agent, q.ID, q.Attempt).Scan(&phase, &resource, &ref, &network, &model)
+	if err == pgx.ErrNoRows {
+		return conflict
+	}
+	if err != nil {
+		return err
+	}
+	if err = allowed(ctx, tx, agent, resource); err != nil {
+		return err
+	}
+	if phase == "checking" {
+		if q.Evidence == "" {
+			return invalid
+		}
+		state := "held"
+		switch q.Action {
+		case "verified":
+			state = "done"
+		case "absent":
+			state = "queued"
+		case "unresolved":
+		default:
+			return invalid
+		}
+		return changed(tx.Exec(ctx, `UPDATE scheduler_batches SET state=$2,expires=NULL,evidence=$3,
+  operation_ref=CASE WHEN $2='queued' THEN '' ELSE operation_ref END, available=clock_timestamp() WHERE id=$1`, q.ID, state, q.Evidence))
+	}
+	state := "running"
+	delay := 0
+	switch q.Action {
+	case "progress":
+	case "submit":
+		if ref != "" || q.Reference == "" {
+			return conflict
+		}
+		ref = q.Reference
+	case "done":
+		if ref != "" && q.Evidence == "" {
+			return invalid
+		}
+		state = "done"
+	case "denied":
+		if q.Progress == "" {
+			return invalid
+		}
+		state = "denied"
+	case "unknown":
+		state = "verify"
+	case "wait":
+		if ref != "" {
+			return conflict
+		}
+		state = "waiting"
+	case "network", "model":
+		state = "failed"
+		if ref != "" {
+			state = "verify"
+		} else if q.Action == "network" && network < l.networkLimit {
+			network++
+			state = "queued"
+			delay = l.networkDelay
+		} else if q.Action == "model" && model < l.modelLimit {
+			model++
+			state = "queued"
+			delay = l.modelDelay
+		}
+	default:
+		return invalid
+	}
+	return changed(tx.Exec(ctx, `UPDATE scheduler_batches SET state=$2,
+ progress=coalesce(nullif($3,''),progress),operation_ref=$4,evidence=coalesce(nullif($5,''),evidence),
+ network_count=$6,model_count=$7,available=clock_timestamp()+$8*interval '1 second',
+ expires=CASE WHEN $2='running' THEN clock_timestamp()+$9*interval '1 second' END WHERE id=$1`,
+		q.ID, state, q.Progress, ref, q.Evidence, network, model, delay, l.lease))
+}
+
+// Only the host adapter consumes an authoritative reply or recheck request.
+// Pair the batch ID with the attempt so old replies cannot satisfy a later wait.
+func resolve(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
+	from, state := "waiting", "queued"
+	switch q.Action {
+	case "reject":
+		state = "denied"
+	case "recheck":
+		from, state = "held", "verify"
+	}
+	return changed(tx.Exec(ctx, `UPDATE scheduler_batches SET state=$5,available=clock_timestamp(),
+ progress=coalesce(nullif($6,''),progress)
+ WHERE agent=$1 AND id=$2 AND attempt=$3 AND state=$4`, agent, q.ID, q.Attempt, from, state, q.Progress))
+}
+
+func cancel(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
+	if q.ID == 0 {
+		if err := changed(tx.Exec(ctx, `UPDATE scheduler_plans SET cancelled=true,next_at=NULL
+ WHERE agent=$1 AND plan=$2 AND NOT cancelled`, agent, q.Plan)); err != nil {
+			return err
+		}
+	}
+	tag, err := tx.Exec(ctx, `UPDATE scheduler_batches SET state='cancelled',expires=NULL
+ WHERE agent=$1 AND (($2::bigint=0 AND plan=$3) OR id=$2) AND state IN ('queued','running','waiting','verify','checking','held')`, agent, q.ID, q.Plan)
+	if q.ID != 0 {
+		return changed(tag, err)
+	}
+	return err
+}

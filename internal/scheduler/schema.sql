@@ -1,0 +1,31 @@
+CREATE TABLE IF NOT EXISTS scheduler_agents (
+ agent text PRIMARY KEY REFERENCES gov_agents,
+ slots integer NOT NULL DEFAULT 1,
+ network_limit integer NOT NULL DEFAULT 3,
+ model_limit integer NOT NULL DEFAULT 3,
+ network_delay integer NOT NULL DEFAULT 5,
+ model_delay integer NOT NULL DEFAULT 30,
+ lease_seconds integer NOT NULL DEFAULT 60
+);
+
+CREATE TABLE IF NOT EXISTS scheduler_plans (
+ created_order bigint GENERATED ALWAYS AS IDENTITY,
+ agent text REFERENCES scheduler_agents, plan text, task text NOT NULL,
+ resource text NOT NULL, priority integer NOT NULL,
+ trigger_kind text NOT NULL, next_at timestamptz, period_seconds integer NOT NULL,
+ cancelled boolean NOT NULL DEFAULT false,
+ PRIMARY KEY(agent,plan)
+);
+
+CREATE TABLE IF NOT EXISTS scheduler_batches (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ agent text, plan text, occurrence text NOT NULL,
+ scheduled timestamptz NOT NULL, available timestamptz NOT NULL,
+ state text NOT NULL DEFAULT 'queued', attempt integer NOT NULL DEFAULT 0,
+ expires timestamptz, network_count integer NOT NULL DEFAULT 0,
+ model_count integer NOT NULL DEFAULT 0, progress text NOT NULL DEFAULT '',
+ operation_ref text NOT NULL DEFAULT '', evidence text NOT NULL DEFAULT '',
+ FOREIGN KEY(agent,plan) REFERENCES scheduler_plans,
+ UNIQUE(agent,plan,occurrence)
+);
+CREATE INDEX IF NOT EXISTS scheduler_pending ON scheduler_batches(agent,state,available);
