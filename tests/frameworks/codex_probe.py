@@ -9,6 +9,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+VISIBILITY = 'if test -n "$PROBE_KEY"; then echo exposed; else echo filtered; fi'
+
 
 class Responses(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -22,7 +24,6 @@ class Responses(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        message = {"id": "msg_1", "type": "message", "role": "assistant", "content": []}
         self.event("response.created", response={"id": "resp_1"})
         if len(self.server.inputs) in (1, 3):
             message = {
@@ -32,12 +33,13 @@ class Responses(BaseHTTPRequestHandler):
                 "name": "exec_command",
                 "arguments": json.dumps(
                     {
-                        "cmd": 'pwd; if test -n "$PROBE_KEY"; then echo exposed; else echo filtered; fi',
+                        "cmd": "pwd; " + VISIBILITY,
                         "login": False,
                     }
                 ),
             }
         else:
+            message = {"id": "msg_1", "type": "message", "role": "assistant", "content": []}
             self.event("response.output_item.added", item=message, output_index=0)
             self.event(
                 "response.output_text.delta",
@@ -84,7 +86,7 @@ def install(home, env):
                         "command": "/bin/sh",
                         "args": [
                             "-c",
-                            'if test -n "$PROBE_KEY"; then echo exposed; else echo filtered; fi > "$1"',
+                            VISIBILITY + ' > "$1"',
                             "sh",
                             str(home / "visibility"),
                         ],
@@ -214,7 +216,16 @@ wire_api = "responses"
             assert output.endswith(f"{home}\n{expected}\n")
             print("Codex plugin filtered, shell", expected)
         assert len(server.inputs) == 4
-        resumed = json.dumps(server.inputs[2])
-        assert all(text in resumed for text in ("first-probe", "ack", "second-probe"))
+        dialogue = [
+            (item["role"], part["text"])
+            for item in server.inputs[2]
+            if item.get("role") in ("user", "assistant")
+            for part in item["content"]
+        ]
+        assert dialogue[-3:] == [
+            ("user", "first-probe"),
+            ("assistant", "ack"),
+            ("user", "second-probe"),
+        ]
     finally:
         server.shutdown()
