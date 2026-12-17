@@ -70,11 +70,12 @@ ZA40_LOAD=1 ZAGENT_FREEHAND_GATEWAY=https://gateway.test/v1 tests/management/run
 
 ### #82 发布故障对照
 
-[定向测试](../tests/management/publication_faults_test.go)只调用受信宿主入口。按[安装验收](freehand-install.md#定向验收)准备独占引擎、镜像、专用 PostgreSQL 端口和空数据库，配额卷换为 `d40fault`，256 MiB，属主 10001:10001。使用无账套的合成独立 Agent，不启动渠道、任务客户端或模型推理。在仓库根目录运行，完成后销毁专用数据库和测试卷。
+[定向测试](../tests/management/publication_faults_test.go)只调用受信宿主入口。按[安装验收](freehand-install.md#定向验收)准备独占引擎、镜像、专用 PostgreSQL 端口和预建空数据库 `za40fault`，配额卷换为 `d40fault`，256 MiB，属主 10001:10001。使用无账套的合成独立 Agent，不启动渠道、任务客户端或模型推理。在仓库根目录运行，完成后销毁专用数据库和测试卷。
 
 ```sh
 export DOCKER_HOST="unix://$ZAGENT_SOCKET"
 export ZAGENT_IMAGE="$(docker image inspect -f '{{.Id}}' za40:install)"
+export PGDATABASE=za40fault
 bin="$(mktemp -d)"
 go test -race -c -o "$bin/fault" ./tests/management
 ZA40_FAULTS=1 "$bin/fault" -test.run '^TestPublicationFaults$' -test.v -test.timeout=90s
