@@ -17,6 +17,16 @@ tests/oit/identity.sh
 - operations 和 checks 是人工核查索引。字母为 MUP 动作，竖线表示任选，scope 包括对象和数据范围，owner、delegation、workflow 标记归属、委派或流程条件。review 标记 93 行仍有细项待核，包括来源、写入、报表和动态配置。其余行也不能据此发放权限。脚本源码要求专门的管理资格，服务用 If-Match，浏览器用 revision。MUP 角色、成员、组和授权两套动作名、管理范围、基线约束不同，权限项维护不能从服务读路径推导写权。
 - [路由注册](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/cmd/oit/httpapi/router.go)、[权限管理](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/internal/usecase/access.go)、[工作流](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/internal/usecase/approval.go) 和 [会话限制](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/cmd/oit/httpapi/session.go) 可交叉复核。服务 GET sup/v_ab/{key}/{value} 分三个分支，只有 by-number/{number} 获短令牌许可，编号和过账查询均关闭。浏览器同类查询不能替代。
 
+### 合成路由未覆盖的动态分支
+
+按 [账套目录构造](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/internal/store/catalog.go) 和 [MUP 设计](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/plans/mup-api.md) 核查。以下仅列注册条件，不能补成某个账套已发布的 URL。
+
+| 分支 | 待核对项 |
+| --- | --- |
+| 资料 | 合成配置仅七种。服务侧联系人不注册，资金账户、币种另加 master-data 子路径。浏览器编辑与服务读路径不能合并。逐账套核模块、对象、子资源、写入开关与父记录范围。 |
+| 单据、期初和库存 | 样本含 AB、BB、VA 和 CX、CY。实际单据随凭证类型变化，需核对解析器及操作装配。供应商 DX、DY 和各库存视图依对象登记，另查期初基线、成本和联查目标权限。 |
+| 报表 | [报表注册](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/cmd/oit/httpapi/report.go) 对 ds_edt_io_pair、ds_012 另注册 GET 查询、导出、下钻。实际对象由目录确定，库存下钻按目标、仓库、单据、行定位，应付下钻按账单定位。合成样本只有资格查询和目录，未验证报表数据、底层资格、导出或下钻。 |
+
 ## 独立进程隔离验证
 
 [oit-tools](../cmd/oit-tools) 只供受信主机按已核实的单一 Agent 启动，使用独占标准输入输出管道。宿主传 Agent 编号作为唯一参数，提供平台 PostgreSQL 环境、回环 OIT_URL、OIT_AGENT_KEY 及独立随机 32 字节十六进制 ZAGENT_OIT_SEAL_KEY。不得把主机命令、环境或身份选择权交给沙箱。先按 #39 建立授权，管理侧按 [治理规则](governance.md) 核对 tool:oit 与 operation:oit:sup.v_ab.by-number。每行一个 JSON 请求。
