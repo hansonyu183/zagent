@@ -177,10 +177,7 @@ func main() {
 		return
 	}
 	byKey := *resume || *deliver
-	if *planCheck {
-		*monitor = true
-	}
-	if *monitor {
+	if *planCheck || *monitor {
 		if flag.NArg() != 6 || slices.Contains(flag.Args(), "") {
 			log.Fatal("invalid monitor arguments")
 		}
@@ -211,20 +208,16 @@ func main() {
 		log.Fatal("invalid database configuration")
 	}
 	defer db.Close()
-	if *monitor || *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
+	if *planCheck || *monitor || *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
 		service, err := oit.New(ctx, db, os.Getenv("OIT_URL"), nil, nil)
 		h := host{agent: flag.Arg(0), db: db, service: service}
 		if err != nil {
 			log.Fatal("online database unavailable")
 		}
-		if *planCheck {
-			if err := out.Encode(h.monitorPlan(ctx, flag.Args(), json.NewDecoder(os.Stdin))); err != nil {
-				log.Fatal("output failed")
-			}
-			return
-		}
 		in := json.NewDecoder(os.Stdin)
-		if *monitor {
+		if *planCheck {
+			err = out.Encode(h.monitorPlan(ctx, flag.Args(), in))
+		} else if *monitor {
 			err = h.monitorOnline(ctx, flag.Args(), in, out)
 		} else if *agentOnline {
 			err = h.freehandOnline(ctx, flag.Arg(1), flag.Arg(2), in, out)
