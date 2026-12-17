@@ -1,10 +1,12 @@
-"""#35 and #45. Only for the disposable za35 ledger described in docs/research/oit-go.md."""
+"""#35 and #45. Live tests require the disposable za35 ledger in docs/research/oit-go.md."""
+import hashlib
 import http.client
 import json
 import os
 import subprocess
 import unittest
 from decimal import Decimal
+from pathlib import Path
 from urllib.parse import urlencode
 
 AB = "/sup/v_ab"
@@ -32,6 +34,63 @@ def database_lines():
     """
     return [(no, int(item), Decimal(qty), Decimal(amount))
             for no, item, qty, amount in mysql_rows(sql)]
+
+
+@unittest.skipUnless(os.environ.get("ZA45_CONTRACTS"), "requires published oit-go contracts")
+class ReceiptContract(unittest.TestCase):
+    """Offline evidence requirements only. No login, submission or retry."""
+
+    def test_aa_workflow(self):
+        directory = Path(os.environ["ZA45_CONTRACTS"])
+        manifest = json.loads((directory / "manifest.json").read_bytes())
+        name = "service.openapi.json"
+        raw = (directory / name).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), manifest["sha256"][name])
+        service = json.loads(raw)
+
+        def operation(method, suffix):
+            return service["paths"]["/api/v1" + AB + suffix][method]
+
+        def response(op):
+            return op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+
+        by_number = response(operation("get", "/by-number/{number}"))
+        posting = response(operation("get", "/{id}/posting"))
+        self.assertEqual(by_number, "#/components/schemas/Receipt")
+        self.assertEqual(posting, "#/components/schemas/PostingResult")
+        schemas = service["components"]["schemas"]
+        receipt = schemas["Receipt"]
+        self.assertLessEqual({"id", "number", "date", "state", "supplier", "warehouse",
+                              "currency", "nativeAmount", "lines"}, set(receipt["required"]))
+        line = receipt["properties"]["lines"]["items"]
+        self.assertLessEqual({"id", "sourceVoucherId", "sourceItemId", "product", "quantity",
+                              "unit", "nativeTaxPrice", "nativeTaxAmount"}, set(line["required"]))
+        result = schemas["PostingResult"]
+        self.assertLessEqual({"receipt", "revision"}, set(result["required"]))
+        self.assertEqual(result["properties"]["receipt"], receipt)
+
+        for method, suffix, fields, readback, actions in [
+            ("post", "", {"number", "date", "sourceNumber", "sourceItemId", "quantity"}, by_number, "ABSTU"),
+            ("put", "/{id}", {"baseline", "quantity"}, posting, "A"),
+            ("post", "/{id}/approve", {"baseline"}, posting, "ABSTUC"),
+            ("post", "/{id}/unapprove", {"baseline"}, posting, "ABSTUD"),
+        ]:
+            with self.subTest(method=method, suffix=suffix):
+                op = operation(method, suffix)
+                self.assertEqual(op["x-mapping"], "unmapped")
+                self.assertEqual(op["security"], [{"bearer": []}])
+                headers = {p["name"]: p["schema"] for p in op["parameters"]
+                           if p["in"] == "header" and p["required"]}
+                self.assertEqual(headers["X-OIT-Client"]["enum"], ["service"])
+                self.assertIn("X-OIT-Ledger", headers)
+                self.assertIn("X-CSRF-Token", headers)
+                body = op["requestBody"]["content"]["application/json"]["schema"]
+                self.assertEqual(set(body["required"]), fields)
+                self.assertEqual(response(op), readback)
+                permissions = op["x-online-permissions"]
+                self.assertEqual(permissions["requiredActions"], {"AA": "A", "AB": actions})
+                if method == "put":
+                    self.assertEqual(permissions["anyOfActions"], {"AB": "BU"})
 
 
 class Receipt(unittest.TestCase):
