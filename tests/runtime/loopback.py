@@ -24,6 +24,17 @@ class Loopback(HTTPServer):
 class Gateway(Chat, Responses):
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
+        if Path("/workspace/check-report").exists():
+            # Read the actual inference body. Retain only synthetic field markers.
+            matches = re.findall(rb"report49:([a-z-]+):([0-9]+[.][0-9]+)", data)
+            phase, amount = matches[0] if len(matches) == 1 else (b"unexpected", b"-")
+            fields = [token for token in (b"AB-1", b"worker-private") if token in data]
+            with open("/workspace/collab.calls", "ab") as log:
+                log.write(b" ".join([phase, amount, *fields]) + b"\n")
+            reply = amount.decode() if fields else "received"
+            if self.path == "/v1/responses":
+                return self.respond(None, reply, 1)
+            return self.stream(None, reply)
         if b"collab:" in data:
             # Synthetic trace only. Do not persist the prompt or headers.
             (task, phase, value), = re.findall(rb"collab:([a-z0-9-]+):(work|return):([a-z0-9-]+)", data)
