@@ -89,6 +89,6 @@ tests/rpc/collaboration.sh --signed
 沿用业务 5 的四个角色、回环镜像和专用隔离引擎，使用全新空卷运行 [tests/rpc/transfer.sh](transfer.sh)。主线 46f2034，临时组合 D #125 eb87d52、A #133 662bcdf 调度、B #137 cd3a0b2 组织门禁和只读 oit-go 7c31386。使用 D 的 report.sh resume 生成器、真实管理登录和接收确认，构建标签为 collaboration,transfer。使用合成人员关系、无业务操作的等待点和 TLS 回环模拟推理。
 
 - manager 派给 lead，第 1 轮干净等待后选择性转交 peer。ResumeTransfer 后 peer 领取第 2 轮。TaskAttempt 保留原 UUID、批次，执行方与轮次来自实际领取。各任务提交后由 Directory.RunTask 调用同一宿主的 TaskRuns。后续动作及回送前复核 Directory.CheckAttempt。
-- peer 的 Pi 先产生合成进度摘要。宿主校验输出，复核双方轮次，仅将指定字段交给 DeliverReport。事务中只暂存，提交后原父任务 manager 的 Codex 消费一次 pong-handoff。独立 SQL 核对父子关系、任务与批次 UUID、执行方和交接 ID。未改变接收人的业务查询权。
+- peer 的 Pi 先产生合成进度摘要。宿主校验输出，复核双方轮次，仅将指定字段交给 DeliverReport。事务中只暂存，提交后原父任务 manager 的 Codex 消费一次 pong-handoff。独立 SQL 核对父子关系、任务 UUID、批次 ID、执行方和交接 ID。未改变接收人的业务查询权。
 - 同一子任务同一轮次继续运行长命令。原派发方调用 WithdrawAndNotify，提交后仅命中该轮。原生 cancelled 和退出码 130 匹配，进程恢复到启动前清单。已写标记保留，迟到标记未生成。子任务已取消且无完成证据。父任务仍可用，子任务的 CheckAttempt、相同摘要的 DeliverReport 和迟到 done 均被拒。父任务输入没有增加，原端 lead 的另一项 Pi 任务、无关 worker 的 Freehand 任务均完成。
 - 仅验同进程受信宿主。未验跨进程通知、持久投递、真实员工渠道、供应商推理或业务副作用恢复。旧版仅验证中断的基准保留在 1917485。
