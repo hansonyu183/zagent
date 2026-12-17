@@ -27,7 +27,8 @@
 
 [Inbox](../adapters/freehand/inbox.go) 只供 Agent 受信宿主进程内调用。宿主在独立私有 PostgreSQL 库一次安装 Schema，所有调用共享同一持久库，换版保留记录。不得把库交给沙箱或管理服务。Current 每次按 deliver 或 read 核实当前身份、绑定、目标启用、策略和相关来源权限（含续接历史或回读结果），缺少证明时拒绝。Command 只按已核定的 Agent 定位上述单轮入口。
 
-- [Inbox.DeliverPrepared](../adapters/freehand/firstsend.go) 在本地接收 [oit-go 8adcc11 的 firstsend.Message](https://github.com/hansonyu183/oit-go/blob/8adcc11ce3e1c87d5d6eb41a3dc6489b567f4aec/docs/first-send.md) JSON。只收 messageId、conversationId、entry、text 和空对象 context，按原入口及原文交给 Deliver。身份仍由 Current 单独核验，报文不能携带身份、原生会话或回复目标。原 ID 回读仍用 Read。下述镜像准备好后，指定该版干净的只读 OIT_SRC，运行 [`python3 -B -m tests.freehand.firstsend`](../tests/freehand/firstsend.py)。独立进程调用真实 Prepare，核对两库映射与续聊。合成身份、回环推理，未验在线证明、真实渠道或宿主唤醒。
+- [firstsend.Receiver](../adapters/freehand/firstsend/receiver.go) 供受信宿主接收 [oit-go 消息证明 v1](https://github.com/hansonyu183/oit-go/blob/bbf57716a5b14a6e18f55b8410ec68643c238f9c/docs/message-proof.md)。单独预置消息专用 Ed25519 公钥 MessageKey，无默认值。DeliverPrepared 接收原始五字段 JSON 与 deliver 证明，核对两项 ID、首次入口和原文指纹。Read 只收两项 ID 和 read 证明。两者每次都在 Inbox 副本内绑定本次用途及 ID，按已验账套、操作员调用 ResolveSelf 并独立调用宿主 CheckSource。缺少核验即拒绝，消息证明不能替代审批。
+- 准备下述镜像、可用的本机 18737 端口及只读 OIT_SRC（干净的 bbf5771），运行 [`python3 -B -m tests.freehand.firstsend`](../tests/freehand/firstsend.py)。通过测试 overlay 调用真实 prepareText 和 signMessage，使用合成员工目录、临时会话和密钥。核对正式向量、双入口重试、两库映射、原生续聊、来源撤权和解绑。来源许可与推理为模拟，未接外部渠道或宿主唤醒。
 - Deliver 仅支持 chat 或 business 纯文本，沿用首次入口，暂拒非空 context 与 replyTo。认证账套、操作员和 messageId 唯一，登记时固定目标、conversationId 及入口与正文摘要。提交后才启动。已完成的同一交付返回成功，异内容或目标、会话冲突返回 ErrConflict。Read 按原消息及会话回读回复，原生 ID 留在宿主与沙箱间。
 - 可选的 Inbox.Observe 只在实际执行时同步通知受信宿主，按本次身份范围、messageId 和 conversationId 区分。运行中逐条传递 model_call、tool_start、tool_end 和 text 增量。进程成功退出且回复入库后才发 completed 和原生会话累计 usage。未知费用保留 null。增量是私有内容，不能进入管理日志或代替最终回执。重复投递和 Read 不回放事件，通知不持久化。
 - 未决记录阻止同会话新轮次。ErrUnknown 只用原 ID 对账，不换号或自动重发。没有记录也不证明未接收。尚无未决裁定与业务回读，不能据此恢复业务操作。
