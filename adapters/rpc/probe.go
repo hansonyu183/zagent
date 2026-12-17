@@ -26,10 +26,7 @@ func Probe(ctx context.Context, socket, agent, containerID, digest string) (runn
 	if code != 200 || id != containerID {
 		return false, false, unavailable
 	}
-	docker := func(args ...string) *exec.Cmd {
-		return exec.CommandContext(ctx, "docker", append([]string{"-H", "unix://" + socket}, args...)...)
-	}
-	state, err := docker("inspect", "--type=container", "-f", "{{.State.Status}} {{.State.StartedAt}}", id).Output()
+	state, err := exec.CommandContext(ctx, "docker", "-H", "unix://"+socket, "inspect", "--type=container", "-f", "{{.State.Status}} {{.State.StartedAt}}", id).Output()
 	if err != nil {
 		return false, false, unavailable
 	}
@@ -41,13 +38,7 @@ func Probe(ctx context.Context, socket, agent, containerID, digest string) (runn
 	default:
 		return false, false, unavailable
 	}
-	started, err := time.Parse(time.RFC3339Nano, stamp)
-	if err != nil || started.IsZero() {
-		return false, false, unavailable
-	}
-	got, err := docker("exec", id, "python", "-I", "/opt/agent-runtime.py", "--probe").Output()
-	if !sandbox.StartedAt(ctx, socket, agent, id).Equal(started) {
-		return false, false, unavailable
-	}
-	return true, err == nil && strings.TrimSpace(string(got)) == digest, nil
+	started, _ := time.Parse(time.RFC3339Nano, stamp)
+	result, err := sandbox.ProbeRunningRPC(ctx, socket, agent, id, digest, started)
+	return result.Running, result.AdapterReady, err
 }

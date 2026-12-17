@@ -1,4 +1,4 @@
-// Trusted host only. Publish Freehand on a new or explicitly stopped sandbox.
+// Trusted host only. Publish a governed runtime on a new or explicitly stopped sandbox.
 package main
 
 import (
@@ -37,11 +37,6 @@ func run() error {
 			}
 		})
 	}
-	f := sandbox.FreehandInstaller{Socket: os.Getenv("ZAGENT_SOCKET"), Image: os.Getenv("ZAGENT_IMAGE"),
-		Gateway: os.Getenv("ZAGENT_FREEHAND_GATEWAY"), Adapter: governance.FreehandAdapter, FrameworkVersion: "0.1.5"}
-	if *version < 1 || f.Socket == "" || f.Image == "" || f.Gateway == "" {
-		return errors.New("missing target, version or trusted deployment settings")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	db, err := pgx.Connect(ctx, "")
@@ -65,6 +60,10 @@ func run() error {
  FOR NO KEY UPDATE OF a`, *agent)
 	if err != nil || tag.RowsAffected() != 1 {
 		return errors.New("requires an enabled target with applicable bindings")
+	}
+	f, err := governance.DesiredDeployment(ctx, tx, *agent, *version)
+	if err != nil || *version < 1 || f.Socket == "" || f.Image == "" || f.Gateway == "" {
+		return errors.New("missing target, version or trusted deployment settings")
 	}
 	install := func(private context.Context, id string) error {
 		receipt, err = governance.InstallPaused(private, tx, f, *agent, id, *version)

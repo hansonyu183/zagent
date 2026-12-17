@@ -71,7 +71,11 @@ docker image rm za49:linked-pi za49:linked-codex za49:pi za49:codex
 | Codex CLI 0.177.1 | thread/start 或 thread/resume 的 model、modelProvider=assigned、approvalPolicy=never、sandbox.type=workspaceWrite、networkAccess=false | Responses 的 model 和 developer 消息中的三级指令。线程设置与上文 turn/start 的 externalSandbox 分属两个阶段 |
 | Pi 1.10.0 | get_state 的 model.id、provider=assigned、api=openai-completions、baseUrl | Chat Completions 的 model、system 消息中的三级指令及工具列表仅含 bash |
 
-**给 D/A 的边界**。以上原生字段可供核验，两个 RPC 均未在这些返回值中提供完整指令回显。版本由容器内 CLI 单独查询。快照摘要用于选择会话目录，不能证明加载成功。#82 的框架保存仅接受 Freehand，Codex 和 Pi 当前没有适配 [Freehand 安装器](freehand-install.md)的无推理加载回执，不能据此登记 appliedVersion。受信目标、版本和现行授权仍由宿主核实。
+**安装阶段的宿主调用**。复用[安装回执](freehand-install.md)中的 configuration 事件。只允许受信宿主在封闭准入期间加载，消息和渠道不能传入启动参数。
+
+1. 宿主执行 `python3 -I adapters/rpc/runtime.py --validate "$model" "$gateway"`，标准输入只给快照。校验六项字段、治理模型和受信 HTTPS 网关，成功返回 valid=true、loaded=false 及下文探测所用摘要。HTTP 示例仅用于隔离测试。
+2. 安装方核实不可变镜像、目标和只读快照后，在容器执行 `python -I /opt/agent-runtime.py --load`。与单轮共用互斥锁和原生启动路径。Codex 创建临时线程，Pi 读取 get_state，不发送 turn/start 或 prompt。成功回执含 valid=true、loaded=true、framework、frameworkVersion、model、digest。版本取自同一环境的 CLI。两个协议均没有完整指令回显，指令仍由请求侧验收。
+3. 宿主须逐项比对预期值，摘要本身不能区分框架。错误退出或缺项一律拒绝。由下述安装路径登记，单独调用加载命令不会写入 appliedVersion。未登记或状态未知不得按冷态处理。
 
 在上节专用引擎和合成账套环境执行[定向验收](../tests/rpc/configuration.py)，无需外部网关。保留本机 18737 端口，使用只读 ../oit-go 或 OIT_SRC。
 
@@ -83,6 +87,7 @@ python3 -B -m tests.rpc.configuration
 docker image rm za49:cfg-pi za49:cfg-codex
 ```
 
+- **安装加载实测**。2026-12-17，oit-go ce56d94，两个框架各覆盖用户和独立 Agent。拒绝 shell 禁用及网关不符的快照，合法快照的校验、原生加载与只读探测摘要一致，未产生 JSONL 历史。另换回环配置执行下述单轮测试。
 - **实测**。oit-go d323679、隔离 PostgreSQL、管理 CLI 及真实框架。经 [#82 公共指令入口](governance.md#freehand-管理配置40)写入并回读三级指令。两类绑定分别在两个框架中按 Agent 回读治理模型，按企业、部门、Agent 顺序检查实际请求。同配置续接原会话成功。仅换模型（gpt-5.4 → gpt-5.2）和仅换部门指令分别拒绝原会话，新会话使用新值。四组的两次旧会话和一次未知字段拒绝均未向回环端发送推理请求。
 - **合成与模拟**。测试复用单框架验收的 shell 模板，仅在临时账套配置。验收端将管理端回读的合成指令和模型装入快照。容器使用 none 网络，回环端只返回模拟文本，未执行工具。模型名称仅用作测试标识，未验证供应商可用性、计费或管理员自动发布。
 
@@ -162,8 +167,32 @@ docker image rm za49:dispatch-pi za49:dispatch-codex
 
 临时 PostgreSQL 18.4、Docker 29.5.2、Go 1.26.6 竞态检测。合成员工身份 trial/worker → alice，真实登录、签发及逐用途验签。另核正式向量，跨用途、错误受众、附带目标、过期和篡改均拒绝。各框架渠道与 Inbox 独立 SQL 核对身份、消息和会话 ID、指纹一致，两次 attempted、两条回复、一个原生会话，调度为活动。容器断网，回环模拟端各收到两次推理请求。此为进程内组合，未验正式 RPC 安装登记、并发换容器、跨进程渠道传输或生产客户端。
 
+## 受信宿主安装与唤醒
+
+沿用[管理配置](governance.md#freehand-管理配置40)与[首次安装](freehand-install.md#新建-agent-的首次安装)。[管理服务](management.md)仍须设置 ZAGENT_SOCKET 和 ZAGENT_IMAGE 以初始化沙箱表并回读目标。管理服务与受信宿主使用同一 ZAGENT_RPC_GATEWAY（HTTPS）。宿主设置 ZAGENT_SOCKET 和对应的 ZAGENT_CODEX_IMAGE、ZAGENT_PI_IMAGE，值为本机不可变镜像 ID。Freehand 仍用原部署变量。下面以 Codex 为例，Pi 替换框架名及镜像变量。
+
+```sh
+f=codex
+docker build --build-arg FRAMEWORK="$f" -t "za49:base-$f" adapters/rpc
+docker build -f internal/sandbox/rpc.Dockerfile --build-arg BASE="za49:base-$f" --build-arg FRAMEWORK="$f" -t "za49:install-$f" internal/sandbox
+export ZAGENT_CODEX_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:install-$f")
+```
+
+在已有模型、身份和 shell 授权的目标上以 framework 操作提交 `{"agent":"alice","framework":"codex","native":{},"expectedVersion":0}`。准备全新配额卷后执行 `go run ./cmd/zagent-first-install -agent alice -disk 256 -version 1`，参数按实际目标、容量和版本填写。只读配置卷内为 runtime.json。切换框架会使原安装失效，禁止直接用另一框架接管原工作区。
+
+宿主直接复用 [LocalStatus、Wake](../internal/freehandhost/status.go) 与 [Inbox.Command](../internal/freehandhost/command.go)。本人入口仅接受已认证身份，独立 Agent 不走本人唤醒。调用方仍须逐条核权。治理解析时核实 shell 现权，调度锁内核实登记、镜像及状态，命令绑定容器及启动代次。缺失或未知返回不可用。启动后网关及工具仍须独立准入。
+
+[定向验收](../tests/rpc/installed.py)只用专用引擎。按上方先构建安装镜像，再从仓库根运行下列命令。每次准备全新的 alice、bot 256 MiB 配额卷，卷根属主 10001:10001。设定 OIT_SRC、ZAGENT_SOCKET，预留本机 18737。测试镜像内置临时 TLS 回环端，只用于模拟推理。
+
+```sh
+docker build -f tests/runtime/host.Dockerfile --build-arg BASE="za49:install-$f" -t "za49:host-$f" .
+ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:host-$f") python3 -B -m tests.rpc.installed "$f"
+```
+
+2026-12-17，Docker 29.5.2、隔离 PostgreSQL 和 oit-go ce56d94 合成账套。Codex 0.177.1 和 Pi 1.10.0 各覆盖用户和独立 Agent。首次安装后核对治理回读、安装表及加载表，断网回环完成冷发和同一启动代次热续聊。用户未安装时拒绝探测和唤醒，撤销 shell 后保持停止。独立 Agent 换到相同摘要的另一框架后版本递增、旧安装不可用。未执行跨框架业务交接。
+
 ## 待联验
 
-- 两类 Agent 由验收端按框架分别部署。生产网关、真实供应商和管理员统一框架选择仍待验证。
+- 生产网关、真实供应商、已有工作区的跨框架迁移仍待验证。
 - #46 仍需正式宿主接线及逐渠道端到端验收。结果未知时只按原 ID 对账，原生线程续接不能证明业务完成。
 - #51 四种协作组合、批准后限定披露、未批拒绝和任务审批记录独立回读待联验。未进行 OIT 业务读写。
