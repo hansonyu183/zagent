@@ -75,10 +75,20 @@ tests/rpc/collaboration.sh --signed
 - 逐级派发时，worker 的 Freehand 输入含单号、11.25 和私有测试标记。lead 的 Pi 仅收单号和金额，单笔汇总后 manager 的 Codex 仅收金额。manager 跨级直派 worker 时，金额直接回到 Codex，lead 无新增调用。旁支 peer 的 Pi 全程零调用。
 - 在两阶段分别读取四个断网容器的回环请求记录，检查阶段、金额与已知明细标记，不保存完整输入或凭证。独立平台 SQL 核四条任务与原批次、派发方和父子关系。限定范围为上述六次真实框架输入和合成字段，回环推理不证明真实模型表现。未验真实员工、外部渠道、持久投递或重启去重。上级直查和撤回等权限对照沿用 D 的证据。
 
-## #57 选择性转交后的原生中断（独立准备）
+## 业务 6 财务本人查询与采购框架消费
 
-按上节业务 5 的四个角色使用全新空卷、同版镜像和隔离引擎。运行 [tests/rpc/transfer.sh](transfer.sh)。基于 4dee9d6，仅临时组合 D #125 9108f9c、A #133 662bcdf 的调度代码和只读 oit-go 7c31386。使用 D 的 report.sh resume 生成器、真实管理登录和接收确认，构建标签为 collaboration,transfer。合成人员关系、空业务等待点和 TLS 回环模拟推理，不转交凭证、历史或业务数据。
+在 4dee9d6 上运行 [tests/rpc/balance.sh](balance.sh)，仅临时组合 D #122 c2e7678。复用该版 tests/management/balance.sh 生成器、签批范围、在线工具和交付复核。oit-go ea08acb 为报表来源，#263 225a0a4 只用于私有测试签发。沿用上文隔离引擎、三种回环镜像构建方式和 OIT_SRC 设置，使用 finance、procurement 两个全新卷。
 
-- manager 派给 lead。原任务在第 1 轮干净等待，选择性转交 peer。ResumeTransfer 后由 peer 实际领取第 2 轮，保留原批次和 UUID。受信测试宿主按各自领取提交检查点后调用 #123 TaskRuns。原端 lead 另一个 Pi 任务和 worker 的 Freehand 任务同时处于推理中。
-- 接收方 Pi 已启动长命令后，原派发方调用 WithdrawAndNotify。回调复核已提交撤回，按任务 UUID、批次、实际执行方和轮次命中一次。原生取消回执与退出码 130 匹配，进程回到启动前清单。已写标记仍在，迟到标记未生成。独立 SQL 核对 lead → peer 的交接 ID、第 2 轮 cancelled、提交保留且无完成证据。迟到 done 被拒，汇报回调未放行。其余两轮分别完成，manager 无框架调用。
-- 只验同进程通知和中断。该组合的 DeliverReport 拒绝有转交记录的任务，无法把拒绝归因于撤回，也未验证转交后正常汇报。正式 Directory.CheckAttempt 仍按原批次 agent 匹配，后续需支持对照 executor 和 execution_transfer 复核新归属与现权。未接跨进程通知、持久重送、生产身份或业务副作用恢复。
+- 合成采购 manager 发起两笔独立请求，财务 worker 逐笔签批。实际展示的范围限定 trial、ds_012、供应商 S1、单据日期从 2025-10-01 起且到期日不晚于 2026-01-31。调度从等待点重新领取，按原请求提交。财务 Codex 根据该范围返回供应商参数，受信 oit-tools 在本人在线会话下校验参数并查询。模型不接触登录凭证。
+- 第一笔在交付和实际消费前复核批准，现权复核通过后回送给指定采购。断网沙箱的 TLS 回环端逐次比对 Pi 的全部非系统消息，仅一条用户消息、一个文本块，内容精确为 `ds_012 报表余额合计 10.0000`。独立浏览器 API 与账套 SQL 一致。该数字仅为所选报表的余额合计，不代表未结应付、付款或到账。
+- 第二笔财务取数后签名撤销，未释放结果。两次回读采购输入记录均为一次，财务共两次。平台 SQL 核对两组审批、原任务和第 2 轮批次，分别为 approved/done 和 revoked/denied。已完成的读取不回滚。
+- 真实框架与工具，合成账套、员工和回环模拟推理。未验真实员工意图、渠道、供应商模型或外部送达。未注册其他工具。
+
+## #57 转交后向原父任务汇报与原生中断（独立准备）
+
+沿用业务 5 的四个角色、回环镜像和专用隔离引擎，使用全新空卷运行 [tests/rpc/transfer.sh](transfer.sh)。主线 46f2034，临时组合 D #125 eb87d52、A #133 662bcdf 调度、B #137 cd3a0b2 组织门禁和只读 oit-go 7c31386。使用 D 的 report.sh resume 生成器、真实管理登录和接收确认，构建标签为 collaboration,transfer。使用合成人员关系、无业务操作的等待点和 TLS 回环模拟推理。
+
+- manager 派给 lead，第 1 轮干净等待后选择性转交 peer。ResumeTransfer 后 peer 领取第 2 轮。TaskAttempt 保留原 UUID、批次，执行方与轮次来自实际领取。各任务提交后由 Directory.RunTask 调用同一宿主的 TaskRuns。后续动作及回送前复核 Directory.CheckAttempt。
+- peer 的 Pi 先产生合成进度摘要。宿主校验输出，复核双方轮次，仅将指定字段交给 DeliverReport。事务中只暂存，提交后原父任务 manager 的 Codex 消费一次 pong-handoff。独立 SQL 核对父子关系、任务与批次 UUID、执行方和交接 ID。未改变接收人的业务查询权。
+- 同一子任务同一轮次继续运行长命令。原派发方调用 WithdrawAndNotify，提交后仅命中该轮。原生 cancelled 和退出码 130 匹配，进程恢复到启动前清单。已写标记保留，迟到标记未生成。子任务已取消且无完成证据。父任务仍可用，子任务的 CheckAttempt、相同摘要的 DeliverReport 和迟到 done 均被拒。父任务输入没有增加，原端 lead 的另一项 Pi 任务、无关 worker 的 Freehand 任务均完成。
+- 仅验同进程受信宿主。未验跨进程通知、持久投递、真实员工渠道、供应商推理或业务副作用恢复。旧版仅验证中断的基准保留在 1917485。
