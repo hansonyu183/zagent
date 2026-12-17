@@ -43,7 +43,7 @@ func TestSandboxAB(t *testing.T) {
 			if len(r.Rows) != 1 {
 				t.Fatal("missing receipt")
 			}
-			verifyReceipt(t, r.Rows[0], b.Ledger)
+			verifyReceipt(t, r.Rows[0], b.Ledger, ledger)
 		}
 		t.Logf("step %d: %s", step, r.State)
 		// Change conditions before the client can send its next request.

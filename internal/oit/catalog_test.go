@@ -154,7 +154,7 @@ func startTools(t *testing.T, db *pgxpool.Pool, key []byte) func(string, string,
 			if len(r.Rows) != 1 {
 				t.Fatal("unexpected row count")
 			}
-			verifyReceipt(t, r.Rows[0], ledger)
+			verifyReceipt(t, r.Rows[0], ledger, database(t, "_"+ledger))
 		}
 	}
 	probe("east", "spoof", "invalid")

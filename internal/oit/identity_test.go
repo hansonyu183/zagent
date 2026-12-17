@@ -50,13 +50,13 @@ func checkReceipts(t *testing.T, s *Service, r Request, ledgers ...string) {
 		t.Fatal("wrong count")
 	}
 	for i, l := range ledgers {
-		verifyReceipt(t, got[i], l)
+		verifyReceipt(t, got[i], l, database(t, "_"+l))
 	}
 }
 
-func verifyReceipt(t *testing.T, got Receipt, l string) {
+func verifyReceipt(t *testing.T, got Receipt, l string, db *pgxpool.Pool) {
 	t.Helper()
-	stored := oittest.ReceiptAmount(t, l, database(t, "_"+l))
+	stored := oittest.ReceiptAmount(t, l, db)
 	if got.Source != (Identity{l, "worker"}) || got.Number != "AB-1" || got.NativeAmount != stored {
 		t.Fatal("source mismatch")
 	}
