@@ -56,12 +56,14 @@ def replay_stop(stack):
     assert services() == started
     result.update(lease_seconds=int(lease), lease_remaining_ms=round((float(expiry)-trigger)*1000, 3),
                   kill_return_ms=round((killed-trigger)*1000, 3), restart_seen_ms=round((seen-trigger)*1000, 3))
-    assert 0 < result["lease_remaining_ms"] <= result["verify_ms"] <= result["checking_ms"]
+    assert 0 < result["verify_ms"] <= result["checking_ms"]
     assert result["checking_ms"] <= result["resume_ms"] <= result["done_ms"]
     result["within_60s"] = result["resume_ms"] <= 60000
     print(json.dumps(result), flush=True)
     if not result["within_60s"]:
         sys.exit("sandbox task did not resume within 60 seconds")
+    if result["verify_ms"] >= result["lease_remaining_ms"]:
+        sys.exit("sandbox restart did not trigger verification before lease expiry")
 
 
 if __name__ == "__main__":
