@@ -11,7 +11,10 @@ from tests.scheduler.acceptance import wait
 from tests.tools.acceptance import docker, http
 
 
-def prepare(stack, agent, framework="freehand"):
+def prepare(stack, agent, framework=None):
+    if framework is None:
+        framework = os.getenv("ZA49_TEST_FRAMEWORK", "freehand")
+    assert framework in ("freehand", "codex", "pi")
     assert not docker("ps", "-aq")
     settings = {k: os.environ[k] for k in ("ZAGENT_SOCKET", "ZAGENT_IMAGE")}
     if framework == "freehand":
@@ -29,6 +32,7 @@ def prepare(stack, agent, framework="freehand"):
         shell_fixture(govern, [agent])
     govern("framework", agent=agent, framework=framework, native={}, expectedVersion=0)
     desired = govern("configuration", agent=agent)
+    assert desired["framework"] == framework
     assert desired["desiredVersion"] == 1 and not desired.get("appliedVersion")
     subprocess.run(["go", "build", "-o", root / "first", "./cmd/zagent-first-install"], check=True)
     host = {**settings, **{k: env[k] for k in ("PATH", "PGUSER", "PGDATABASE", "PGHOST")}}
