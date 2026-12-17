@@ -88,12 +88,16 @@ func (m *manager) routes(isAdmin func(*http.Request) bool) http.Handler {
 }
 
 type container struct {
-	ID         string
+	ID, Image  string
 	Mounts     []struct{ Name, Destination, Type string }
-	HostConfig resources
-	Config     struct{ Labels map[string]string }
-	State      struct {
+	HostConfig struct {
+		resources
+		ReadonlyRootfs bool
+	}
+	Config struct{ Labels map[string]string }
+	State  struct {
 		Status                string
+		Running, Paused       bool
 		ExitCode              int
 		OOMKilled             bool
 		Error                 string
@@ -149,7 +153,7 @@ func (m *manager) operation(action string) http.HandlerFunc {
 				w.WriteHeader(400)
 				return
 			}
-			m.createResponse(w, ctx, target, c.HostConfig)
+			m.createResponse(w, ctx, target, c.HostConfig.resources)
 			return
 		case "logs":
 			m.logs(w, ctx, c)

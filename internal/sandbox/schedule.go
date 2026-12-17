@@ -14,6 +14,7 @@ const Schema = `CREATE TABLE IF NOT EXISTS sandbox_schedule(
  agent text PRIMARY KEY,idle_seconds integer NOT NULL DEFAULT 1800,
  resident boolean NOT NULL DEFAULT false,active boolean NOT NULL DEFAULT false,
  touched timestamptz NOT NULL DEFAULT now());
+ CREATE TABLE IF NOT EXISTS sandbox_holds(agent text PRIMARY KEY,phase text NOT NULL);
  CREATE TABLE IF NOT EXISTS sandbox_events(
  at timestamptz NOT NULL DEFAULT now(),agent text NOT NULL,action text NOT NULL,code integer NOT NULL);`
 
@@ -70,6 +71,15 @@ func (m *manager) schedule(ctx context.Context, id, action string, p policy, wri
 
 	if tx.QueryRow(ctx, "SELECT idle_seconds,resident FROM sandbox_schedule WHERE agent=$1 FOR UPDATE", id).Scan(&current.Idle, &current.Resident) != nil {
 		return current, 503
+	}
+	if action != "stop" && action != "policy" {
+		var held bool
+		if tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM sandbox_holds WHERE agent=$1)", id).Scan(&held) != nil {
+			return current, 503
+		}
+		if held {
+			return current, 409
+		}
 	}
 	c, code := m.inspect(ctx, id)
 	if code != 200 {
