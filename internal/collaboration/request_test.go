@@ -223,6 +223,55 @@ func TestCollaboration(t *testing.T) {
 	inspect(id, want.TaskID, "audit", false, none)
 	denied(decide(id, "alice", "approved"))
 
+	if os.Getenv("ZA51_VECTOR") != "" {
+		key, sign := signer(t)
+		submit := func(i collaboration.Intent, proof string) error {
+			return commit(func(tx pgx.Tx) error { return collaboration.ApplySignedIntent(ctx, tx, i, key, proof) })
+		}
+		id, want := ask("bob", batch("alice", "signed-reject"))
+		reject := review(id, "alice", want)
+		reject.Action = "rejected"
+		check(submit(reject, sign(reject)))
+		id, want = ask("bob", batch("audit", "signed-revoke"))
+		original := review(id, "alice", want)
+		display := func(actor string) (collaboration.Request, error) {
+			var shown collaboration.Request
+			err := commit(func(tx pgx.Tx) error {
+				var e error
+				shown, e = collaboration.ReviewRevocation(ctx, tx, id, users[actor])
+				return e
+			})
+			return shown, err
+		}
+		_, err := display("alice")
+		denied(err)
+		proof := sign(original)
+		changed := original
+		changed.Shown.Responder = "alice"
+		denied(submit(changed, proof))
+		denied(submit(changed, sign(changed)))
+		check(submit(original, proof))
+		denied(submit(original, proof))
+		inspect(id, want.TaskID, "audit", false, want)
+		// Restore the synthetic manager. This must not transfer revocation visibility.
+		_, err = db.Exec(ctx, "UPDATE gov_agents SET owner_id='bob' WHERE id='audit'")
+		check(err)
+		if got, e := display("bob"); !errors.Is(e, governance.Forbidden) || got != (collaboration.Request{}) {
+			t.Fatal("revocation display disclosed")
+		}
+		shown, err := display("alice")
+		check(err)
+		if shown != want {
+			t.Fatal("wrong revocation display")
+		}
+		revoke := collaboration.Intent{Employee: users["alice"], RequestID: id, Action: "revoked", Shown: shown}
+		denied(submit(revoke, proof))
+		check(submit(revoke, sign(revoke)))
+		_, err = display("alice")
+		denied(err)
+		inspect(id, want.TaskID, "audit", false, none)
+		t.Log("oit-go #263 signed rejection, approval and fresh revocation")
+	}
 	// Two actual batches of the same plan have separate approvals.
 	ref := batch("bob", "first")
 	id, want = ask("buyer", ref)

@@ -92,10 +92,17 @@ func Cancel(ctx context.Context, tx pgx.Tx, id, requester string) error {
  WHERE id=$1 AND state='pending' AND requester=$2`, id, requester)
 }
 
+const revocable = ` WHERE r.id=$1 AND r.state='approved' AND r.decided_by IN (
+ SELECT p.id FROM collaboration_participants p` + employee + ` WHERE p.id=b.agent AND p.responsible=p.id FOR SHARE)`
+
+// ReviewRevocation returns only the original display, never execution data.
+// Being the responder's current manager alone does not authorize this read.
+func ReviewRevocation(ctx context.Context, tx pgx.Tx, id string, user oit.Identity) (Request, error) {
+	return read(tx.QueryRow(ctx, `SELECT r.task_id::text,r.requester,r.department,r.responder,r.scope`+linked+revocable+` FOR SHARE`, id, user.Ledger, user.Operator))
+}
+
 func Revoke(ctx context.Context, tx pgx.Tx, id string, user oit.Identity) error {
-	return change(ctx, tx, `UPDATE collaboration_requests SET state='revoked',stopped_at=now()
- WHERE id=$1 AND state='approved' AND decided_by IN (
- SELECT p.id FROM collaboration_participants p`+employee+` WHERE p.id=b.agent AND p.responsible=p.id FOR SHARE)`, id, user.Ledger, user.Operator)
+	return change(ctx, tx, `UPDATE collaboration_requests r SET state='revoked',stopped_at=now()`+revocable, id, user.Ledger, user.Operator)
 }
 
 func change(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {

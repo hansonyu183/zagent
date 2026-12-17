@@ -14,7 +14,7 @@
 
 ## 受信宿主调用
 
-[internal/collaboration](../internal/collaboration/request.go) 各入口的前两个参数为 ctx 和调用者持有的 pgx.Tx。下列身份由宿主逐次核实。不得从模型、沙箱或请求正文读取调用者身份。员工决定还须有绑定本次请求 ID 和动作的明确意图证明，本包只校验当前绑定和处理资格，不签发或验证渠道证明。
+[internal/collaboration](../internal/collaboration/request.go) 各入口的前两个参数为 ctx 和调用者持有的 pgx.Tx。下列身份由宿主逐次核实。不得从模型、沙箱或请求正文读取调用者身份。员工决定还须有绑定本次请求 ID 和动作的明确意图证明，本包核验协作证明、当前绑定和处理资格，不签发证明。
 
 1. 用 `Ask(ctx, tx, requester, responder, task.ID, scope)` 取得新 ID，与登记一起提交。collaboration_requests.task_id 外键指向 collaboration_tasks.id，responder 必须和当前任务归属一致。Request.TaskID 随审批摘要返回。范围描述目的、工作、数据类别、操作和预计结果，直接接收方固定为请求 Agent。只保存脱敏描述，禁止写入凭证、原单、记忆或实际结果。再求助另建请求。提交未知时先对账，不盲目重建。
 2. `Review(ctx, tx, id, user)` 仅让当前审批人查看待批摘要。user 是已核验的 oit.Identity。用户 Agent 由本人处理，独立 Agent 由当前负责人处理。当前负责人取自治理记录，不推断上下级。待批无超时，负责人变更不改 ID。审批摘要必须显示请求方身份、请求时部门及完整范围。Department 为空时明确显示“部门未登记”，不得推断为直属公司或补造人员关系。展示后结束事务，不跨人员等待持锁。
@@ -24,11 +24,11 @@
 
 ## 员工明确意图（仅受信宿主准备）
 
-先用在线本人身份调用 Review，固定原请求 ID 和完整展示摘要，结束事务再等待员工。受信宿主单独核实渠道资格和当前登录身份，再在新事务调用 [ApplyIntent](../internal/collaboration/intent.go)。expected 来自受信展示记录、本人身份和本次明确动作。verify 只能由宿主配置，依据独立的协作凭据取得核验结果。Intent 是进程内比较值，禁止从客户端反序列化为核验结果。未配置、验签失败、身份或选择不一致均拒绝。对任务归属加共享锁并核对原请求展示范围后复用 Decide 或 Revoke 复核当前资格。原批准人撤销须另有当次明确意图。丢回执按原 ID 核对状态，不能把历史批准重放为撤销。
+1. 宿主核实渠道资格与在线身份，批准或拒绝前用 Review 读取待批展示。撤销前用 `ReviewRevocation(ctx, tx, id, user)` 重新读取权威完整 Request。仅限仍关联当前任务的已批准请求，复用 Revoke 的原批准人、启用状态和有效本人绑定检查。接任负责人不能据此查看前任批准的展示。仅返回原展示，不能读取执行结果。展示后结束事务，不跨员工等待持锁。
+2. 宿主独立固定本人、原请求 ID、展示原值和明确动作组成 expected。按 [oit-go #263 固定候选](https://github.com/hansonyu183/oit-go/blob/225a0a465a8a6fc81c84e1dda63d3ac1e238560a/tests/collabintent/README.md) 另取当次证明。使用受信配置中的专用 Ed25519 公钥在新事务调用 [ApplySignedIntent(ctx, tx, expected, key, proof)](../internal/collaboration/proof.go)。禁止使用请求携带的公钥、身份、摘要或核验结果，禁止复用 #67 操作确认用途和密钥。协作批准不替代业务确认。
+3. 验签后以签出的身份、原请求 ID、动作和摘要匹配的展示交给 [ApplyIntent](../internal/collaboration/intent.go)。在任务共享锁下与数据库重新比较，转交沿用原 ID 时旧展示不能授权新范围。Decide 和 Revoke 仅为内部事务原语。撤销须新证明。响应未知先按原 ID 对账，过期重新操作。
 
-[#67](https://github.com/hansonyu183/zagent/pull/67) 的操作确认用途及密钥均不可用于协作。待上游提供独立用途、独立密钥和验签向量，证明在线本人账套、操作员、原协作请求 ID 及明确批准、拒绝或撤销批准，并保证 ID 对应的展示范围可信且不可替换。转交沿用原 ID 时，处理人和被请求方可能改变，旧展示不能授权新范围。这里未约定签名字段或编码，未接入渠道、路由或签发器。既有 Decide、Revoke 保留为内部事务原语，不能用登录直接调用来代替意图核验。
-
-下方隔离测试使用真实合成登录和绑定，测试替身只提供核验结果。核对请求或动作错配、范围变化、换负责人、解绑、批准、拒绝、单独撤销和重放。用 Approved 与独立 SQL 回读，不计真实员工签发验收。
+按下方隔离库设置执行 `tests/management/collaboration.sh intent`。OIT_SRC 须包含上述固定提交。脚本从 git archive 读取源码和固定向量，另用测试 overlay 在监听前通过私有管道调用原 signCollaboration。合成员工在线登录、CSRF、当次口令复核和临时密钥仅在签发进程内。核对批准、拒绝、换负责人后原批准人重新展示和撤销、重放和范围变化。默认协作回归保留独立的核验结果替身。正式员工渠道、生产信任配置与可信展示界面未验，未开放路由。
 
 ## 父任务撤回
 

@@ -11,7 +11,7 @@ import (
 // Intent is a host-side comparison, not a wire format. The trusted host pins
 // the online employee and the exact Review shown for this request. A separate
 // verifier must derive the same choice from collaboration-only evidence.
-// No signer or verifier is configured in this package.
+// The host supplies the trusted public key to ApplySignedIntent.
 type Intent struct {
 	Employee          oit.Identity
 	RequestID, Action string
