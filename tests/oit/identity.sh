@@ -1,12 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ ${1:-} == restart ]]; then
+if [[ ${1:-} == restart || ${1:-} == restart-freehand ]]; then
+  repo=$(cd "$(dirname "$0")/../.." && pwd)
   export ZA52_PORT=39553
   source "$(dirname "$0")/../recovery/integration.bash" 3c0ff5d4e804cfce4d8ed3ea3c742b25e6feb133 7c31386c0200c1d895a436dac12e310b9c5b155e
   cp tests/recovery/testdata/task.go internal/scheduler/task.go
+  export ZA53_TEST=TestQueuedRestart
+  if [[ $1 == restart-freehand ]]; then
+    export ZA53_TEST=TestFreehandRestart ZA53_REVOKE=west
+    [[ -z ${ZA53_CHANGE:-} && -S ${ZAGENT_SOCKET:?dedicated engine required} ]]
+    export DOCKER_HOST="unix://$ZAGENT_SOCKET" ZAGENT_FREEHAND_GATEWAY=https://gateway.test/v1
+    unset DOCKER_CONTEXT
+    [[ -z $(docker ps -aq) ]]
+    ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' za53:host)
+    export ZAGENT_IMAGE
+    git -C "$repo" archive 1f480bf687483c1ea85f5da6f066f5076901f956 internal/taskclient | tar -xf -
+    cp tests/oit/testdata/freehand_restart.go internal/oit/freehand_restart_test.go
+  fi
   go vet -tags collaboration ./internal/oit
   tests/oit/identity.sh registered | tee "$tmp/result"
-  grep -q '^--- PASS: TestQueuedRestart ' "$tmp/result"
+  grep -q "^--- PASS: $ZA53_TEST " "$tmp/result"
   exit 0
 fi
 cd "$(dirname "$0")/../.."
@@ -18,7 +31,7 @@ case "${1:-identity}" in
     done
     exit 0
     ;;
-  registered) export ZA39_PORT="${ZA52_PORT:?run tests/oit/identity.sh restart}" ZA53_RESTART=1; suite=(-tags collaboration -run '^TestQueuedRestart$' ./internal/oit) ;;
+  registered) export ZA39_PORT="${ZA52_PORT:?run tests/oit/identity.sh restart}" ZA53_RESTART=1; suite=(-tags collaboration -run "^${ZA53_TEST}$" ./internal/oit) ;;
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
   payables) export ZA39_PORT=39497 ZA43_PAYABLES=1; suite=(-run '^TestOnlinePayables$' ./internal/oit) ;;
   dispatch) export ZA39_PORT="${ZA52_PORT:?run tests/oit/dispatch.sh}"; suite=(-tags collaboration -run '^TestPersonnelDispatch$' ./internal/organization) ;;
@@ -84,6 +97,10 @@ elif [[ ${1:-identity} == sandbox ]]; then
   export ZA43_CONTAINER="$container"
 fi
 databases=("$db" "${db}_grants")
+if [[ ${ZA53_TEST:-} == TestFreehandRestart ]]; then
+  databases+=("${db}_inbox")
+  go build -o "$tmp/" ./cmd/zagent-first-install
+fi
 if [[ ${1:-} != login ]]; then databases+=("${db}_east" "${db}_west"); fi
 for name in "${databases[@]}"; do
   createdb "$name"
