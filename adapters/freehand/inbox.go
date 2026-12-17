@@ -35,6 +35,13 @@ type Message struct {
 	ReplyTo                                string
 }
 
+// Progress is private to the trusted host. Usage is the cumulative native
+// session receipt, not a per-turn charge.
+type Progress struct {
+	Type, Delta string
+	Usage       map[string]json.RawMessage
+}
+
 type Inbox struct {
 	DB *pgxpool.Pool
 	// Current must verify the present caller, purpose, active target and source
@@ -42,6 +49,8 @@ type Inbox struct {
 	Current func(ctx context.Context, purpose, messageID, conversationID string) (Scope, error)
 	// Command resolves the verified Agent to its private Freehand runtime stdin/stdout.
 	Command func(ctx context.Context, agent string) *exec.Cmd
+	// Observe runs synchronously only on the executing delivery.
+	Observe func(scope Scope, messageID, conversationID string, progress Progress)
 }
 
 var ErrConflict = errors.New("conflicting delivery")
@@ -99,7 +108,12 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return ErrUnknown
 	}
-	result, err := run(b.Command(ctx, s.Agent), m.Text, sid)
+	notify := func(p Progress) {
+		if b.Observe != nil {
+			b.Observe(s, m.MessageID, m.ConversationID, p)
+		}
+	}
+	result, err := run(b.Command(ctx, s.Agent), m.Text, sid, notify)
 	if err != nil {
 		return ErrUnknown
 	}
@@ -109,6 +123,7 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrUnknown
 	}
+	notify(Progress{Type: result.Type, Usage: result.Usage})
 	return nil
 }
 
@@ -129,12 +144,13 @@ func (b Inbox) Read(ctx context.Context, id, conversation string) (string, error
 }
 
 type event struct {
-	Type, Session string
-	Resumed       bool
-	Reply         *string
+	Progress
+	Session string
+	Resumed bool
+	Reply   *string
 }
 
-func run(cmd *exec.Cmd, text, sid string) (event, error) {
+func run(cmd *exec.Cmd, text, sid string, notify func(Progress)) (event, error) {
 	request := map[string]string{"message": text}
 	if sid != "" {
 		request["session"] = sid
@@ -147,29 +163,43 @@ func run(cmd *exec.Cmd, text, sid string) (event, error) {
 		return event{}, err
 	}
 	cmd.Stdin = &input
-	out, err := cmd.Output()
+	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return event{}, err
 	}
-	stream := json.NewDecoder(bytes.NewReader(out))
-	var start, last event
+	if err = cmd.Start(); err != nil {
+		return event{}, err
+	}
+	result, err := consume(out, sid, notify)
+	out.Close()
+	if waitErr := cmd.Wait(); waitErr != nil {
+		return event{}, waitErr
+	}
+	return result, err
+}
+
+func consume(out io.Reader, sid string, notify func(Progress)) (event, error) {
+	stream := json.NewDecoder(out)
+	var start event
 	if stream.Decode(&start) != nil || start.Type != "session" || start.Session == "" ||
 		start.Resumed != (sid != "") || sid != "" && start.Session != sid {
 		return event{}, ErrUnknown
 	}
 	for {
 		var next event
-		err := stream.Decode(&next)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
+		if stream.Decode(&next) != nil {
 			return event{}, ErrUnknown
 		}
-		last = next
+		switch next.Type {
+		case "model_call", "tool_start", "tool_end", "text":
+			notify(Progress{Type: next.Type, Delta: next.Delta})
+		case "completed":
+			if next.Session != start.Session || next.Reply == nil || next.Usage == nil || stream.Decode(&event{}) != io.EOF {
+				return event{}, ErrUnknown
+			}
+			return next, nil
+		default:
+			return event{}, ErrUnknown
+		}
 	}
-	if last.Type != "completed" || last.Session != start.Session || last.Reply == nil {
-		return event{}, ErrUnknown
-	}
-	return last, nil
 }
