@@ -58,7 +58,7 @@ def verify(stack):
     assert delta(cid, sid[:8]) is None
     other = sandbox(stack)
     assert delta(other, sid) is None
-    turn(other, {"message": "foreign", "session": sid}, 1, run=RUN)
+    turn(other, {"message": "foreign", "session": sid}, 1)
 
     docker("exec", cid, "sh", "-c", "echo pending > work")
     fork = docker(
@@ -73,7 +73,7 @@ def verify(stack):
     assert fork != sid and delta(cid, fork) is None
     for file in ("task.md", "revision"):
         docker("exec", cid, "test", "!", "-e", f".freehand/sessions/{fork}/{file}")
-    turn(cid, {"message": "branch", "session": fork}, 1, run=RUN)
+    turn(cid, {"message": "branch", "session": fork}, 1)
     docker("restart", cid, "-t", "1")
     assert docker("exec", cid, "cat", "work") == "pending"
     assert delta(cid, sid) == [rows, cursor]
@@ -112,7 +112,7 @@ def verify(stack):
     assert MESSAGES[0].splitlines()[0] in branch and MESSAGES[1] not in branch and CANARY not in branch
     print("native branch survived removal of original without later messages")
     assert delta(cid, sid, latest) is None
-    turn(cid, {"message": "removed", "session": sid}, 1, run=RUN)
+    turn(cid, {"message": "removed", "session": sid}, 1)
     assert docker("exec", cid, "cat", "work") == "completed"
     print("unapproved text rejected and synthetic session removed")
 
