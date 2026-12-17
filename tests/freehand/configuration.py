@@ -32,6 +32,8 @@ class Capture(Chat, Responses):
         reply = "recorded"
         if sys.argv[1] == "--inbox":
             assert b"cold-marker" in data
+            if len(sys.argv) > 2 and sys.argv[2] == "ab":
+                assert data.index(b"AB-2") < data.index(b"AB-1")
             if b"hot-marker" in data:
                 assert b"recorded" in data
                 reply = "continued"
@@ -57,10 +59,11 @@ with HTTPServer(("127.0.0.1", 8080), Capture) as server:
 """
 
 
-def offline_sandbox(stack, image, *, agent=None):
+def offline_sandbox(stack, image, *, agent=None, cold_command=()):
     owner = ["--name", "zagent-" + agent, "--label", "com.zagent.agent=" + agent] if agent else []
     name = docker(
-        "run", "-d", *owner, "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", image
+        *(["create"] if cold_command else ["run", "-d"]),
+        *owner, "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", image, *cold_command
     )
     stack.callback(docker, "rm", "-f", name)
     for script in ("chat.py", "codex_probe.py"):

@@ -1,14 +1,6 @@
-# Synthetic client inside the network-disabled sandbox. Only stdout carries RPC.
-set -eu
 test -f ready || exit 0
-rpc() {
-    echo "$1"
-    read -r reply
-    case "$reply" in *'"code":200'*) ;; *) exit 1;; esac
-}
-rpc '{"action":"claim"}'
+claim
 case "$reply" in *'"data"'*) ;; *) exit 0;; esac
-id=$(echo "$reply" | sed -n 's/.*"ID":\([0-9]*\).*/\1/p')
 attempt=$(echo "$reply" | sed -n 's/.*"Attempt":\([0-9]*\).*/\1/p')
 key="\"id\":$id,\"attempt\":$attempt"
 case "$reply" in

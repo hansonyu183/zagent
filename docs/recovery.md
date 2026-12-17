@@ -185,4 +185,48 @@ GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/r
 
 2026-12-17 在同一物理 Mac 上的两个独立 Linux 虚拟机引擎实测。源平台 PostgreSQL 18.4，目标 Ubuntu 24.04、PostgreSQL 18.7，Docker 29.5.2、Freehand 0.1.5、VersityGW 1.12.0、restic 0.20.0、oit-go ea08acb。快照 c5569a1e6d64。新库来源一致，用户停用、未核权、调度非活动且非常驻，绑定和旧策略分配均为空。工具版本摘要、工具包文件、可移植配置及原镜像 ID 一致，断网独立运行 Freehand 版本检查通过。原策略检查由成功变为 403。核对后仍未启用，新容器保持 created，唤醒返回 409。独立复制 64 KiB 文件，SHA-256 为 ab3e339592009a231470c6986f1f619fd5daedebe934104c640b88201ad466e0，与源容器一致。
 
-此项覆盖新虚拟服务器，未验证异地物理机、NAS、真实云或生产恢复时间。现有调度验收核对旧轮次拒绝、已取消及已完成任务不再执行，归属验收核对负责人变更后拒绝放行。真实协作审批及人员转交仍需 [#51](https://github.com/hansonyu183/zagent/issues/51) 和 [#57](https://github.com/hansonyu183/zagent/issues/57) 提供当前记录与业务入口后联验。
+此项覆盖新虚拟服务器，未验证异地物理机、NAS、真实云或生产恢复时间。现有调度验收核对旧轮次拒绝、已取消及已完成任务不再执行，归属验收核对负责人变更后拒绝放行。协作审批和转交记录的联验见下文。
+
+## AB 操作确认消费后的历史恢复（#52，依赖 #67 草稿）
+
+2026-12-17，主线 7227bb3，macOS arm64、Go 1.26.6、PostgreSQL 18.4。查重范围包括 [#90 的平台重启](https://github.com/hansonyu183/zagent/pull/90)、[#67 的等待对账](https://github.com/hansonyu183/zagent/blob/a256123/docs/oit-entry.md)和本页离线 AB 门禁。本次只验消费完成后导入旧平台库。沿用 #90 的合成账套、真实 TestABEmployeeDelivery 和员工签发入口。临时合并树使用 [#67 a256123](https://github.com/hansonyu183/zagent/commit/a25612394440bf631de9cebcdcdf8471ac41049c)，oit-go 29df54019e8692fb668f0454d8875a0deccf6f7d 构建回读 vcs.modified=false。
+
+在空白专用 PostgreSQL 集群设置 PGHOST=127.0.0.1、PGPORT、PGUSER、PGPASSWORD，ZA52_PORT 设为另一个空闲回环端口。TMPDIR 指向本轮短路径私有目录，OIT_SRC 指向本地已有的 oit-go 仓库。运行 `GOPROXY=off tests/recovery/operation.sh`，结束后销毁专用集群和临时目录。脚本从已提交的 HEAD 及上述 D 提交构建一次性副本，原检出不变。
+
+- 同一 west/worker 的 AB-1 只读请求，按原执行键、确认 ID 先核对 waiting，再经员工测试入口签发同意并核对 approved。两处各调用一次 Service.dump。随后原库发放一笔结果，金额 22.50 与独立本人 API、账套 SQL 相符。确认状态 consumed，重放无数据。
+- 原管理实例退出后，两份历史库分别以平台库导出文件的 SHA-256 标记快照，调用 restoreDatabase 导入不同的新库。恢复子进程没有工具密钥。两库 buyer 均停用并隔离，未保留身份、策略分配、执行记录或确认行。备份白名单只保留这两张操作表的结构。
+- 分别对照当前库执行 Reconcile，使用新密封密钥、同一操作员重新登录、授权、关联、启用并重新配置确认策略。管理实例可用时，原确认 ID 和执行键调用 Consume 均返回 Conflict。按原键执行 -resume 和 -deliver 均返回 unavailable，未披露数据，也未补建记录。同参数重新发起请求，得到新执行键、新确认 ID 和未消费的 waiting。当前库仍为 consumed。waiting、approved 两个子测试均通过。
+
+本项只核实数据库快照恢复后的只读操作确认隔离。未重复 restic、整机、性能或故障矩阵。未验证 [#51](https://github.com/hansonyu183/zagent/issues/51) 协作审批或 [#57](https://github.com/hansonyu183/zagent/issues/57) 实际转交。
+
+### 协作审批快照隔离（#52 与 #122 草稿联验）
+
+在专用回环 PostgreSQL 18.4 设置 PGHOST、PGPORT、PGUSER、PGPASSWORD 和空闲的 ZA52_PORT，运行 `tests/recovery/collaboration.sh`。脚本在临时目录合成当前提交与 [#122](https://github.com/hansonyu183/zagent/pull/122) 已审候选 `f47fd6e`，复用其合成 trial 账套、oit-go `7c31386` 登录和协作接口夹具。只运行带竞态检测的 TestCollaborationRollback。
+
+- buyer 向 bob 的一条请求待批、一条已批准，向独立 Agent audit 的一条请求由当时负责人 bob 待审。分别通过 Review 和 Approved 核实范围后导出同一份平台库快照。
+- 当前库拒绝第一条、撤销第二条。按 #122 夹具将 audit 负责人改为 alice，原待批 ID 仍在，bob 无法查看或批准，alice 可查看。恢复后按原 ID 查当前库并由独立 psql 回读，三条分别为 rejected、revoked、pending。前两条由 bob 决定并记录决定时间，只有 revoked 记录停止时间，待批无决定人或时间。
+- 恢复库仅保留审批表结构，身份绑定为空且全部停用。对照当前库核实 alice、bob 和 buyer，用户重新登录绑定并启用，buyer 启用。audit 核对返回 Conflict，启用被隔离触发器拒绝。相同范围新申请可查看、仍待批，三个旧 ID 均不能查看或批准，原批准无法读取范围或再次撤销。
+
+仅验证内部协作接口和平台库恢复，未验证人员渠道、业务执行或实际任务转交。负责人变化只用于核对审批权。实际转交见下文独立验收。
+
+### 协作任务的调度和恢复门禁（#52 隔离组合）
+
+本节固定 [#122 的 7c2cafc](https://github.com/hansonyu183/zagent/tree/7c2cafc5118fc98b41baf72e9e564dc3877b44ce)，上节的旧审批回放继续使用 f47fd6e。只在临时树组合 A 和 7c2cafc。主线未引入 D 包，在组合树执行 `cp tests/recovery/testdata/task.go internal/scheduler/` 和 `cp tests/recovery/testdata/task_test.go internal/recovery/`，用 `-tags collaboration` 构建。C/D 在新隔离库准备治理和 OIT 身份表后，依次执行 `scheduler.Schema`、`collaboration.Schema`、`scheduler.TaskSchema`。须在首次登记前完成。沿用 D 的 [RegisterTask](https://github.com/hansonyu183/zagent/blob/7c2cafc5118fc98b41baf72e9e564dc3877b44ce/docs/collaboration.md)，同一事务由触发器按原 agent、plan、occurrence 及本库批次号固定 UUID 到 scheduler_batches.collaboration_id。普通批次留空。未带标签的二进制拒绝带标记的批次。
+
+- tick 和 claim 的事务对已登记批次分别调用 LockTask，核对 UUID、归属和暂停。领取写入时核对预期轮次和 UUID。等待、租约、权限、操作确认和业务核实仍遵循原规则。
+- 历史恢复先隔离旧执行端并保持权威库静止。Reconcile 对照原批次、UUID 和轮次，在权威库只读事务用 CurrentTask 核对未完任务。缺失、错配、暂停或轮次倒退会阻止整份计划放行。恢复库不补登记。即使恢复计划通过核对，带 recovery_source 的库仍不能为已登记批次提供在线领取授权。跨库核对没有原子切换保证。
+- 专用回环 PostgreSQL 18.4，合成治理与调度记录。在组合树的两个独立空库分别设置 PGDATABASE，执行 `ZA52_TASK_TEST=1 go test -tags collaboration -race -count=1 -run '^TestTaskGate$' ./internal/recovery` 和 `ZAGENT_QUEUE_TEST=1 go test -tags collaboration -race -count=1 -run '^TestQueue$' ./internal/scheduler`。同计划第一批暂停，第二批可领。暂停中的活动批次、登记丢失及唤醒后 UUID 错配均无法继续唤醒或领取。恢复拒绝暂停及缺登记的计划。合法对照保留 waiting 和 queued，轮次分别从 1、0 推进至 2、1，旧轮次回复返回 409。恢复库登记数为零，调度不放行。普通队列回归通过。
+
+本项只验证调度决策和平台库恢复，未启动业务沙箱或执行审批。转交后原端隔离见下文。
+
+### 转交生效和接收确认前后的历史恢复（#52 与 #125）
+
+在专用空白回环 PostgreSQL 集群设置 PGHOST、PGPORT、PGUSER、PGPASSWORD 和空闲的 ZA52_PORT，OIT_SRC 指向本地 oit-go 检出，执行 [tests/recovery/transfer.sh](../tests/recovery/transfer.sh)。脚本仅在临时归档树组合 [#125 固定版本](https://github.com/hansonyu183/zagent/tree/f0be2ce0de19797f5d59e1f02ebdd3dbdda62008)（含 #122）及上节的 A 适配器，使用合成 trial 账套。主线不引入 D 的实现或外部路由。
+
+2026-12-17，macOS arm64、PostgreSQL 18.4、oit-go 7c31386。A 基准 f4bc87c 上复现交接生效后旧端凭正确轮次仍能 resume，返回 200 并破坏接收所需的等待点。修复后调度在处理等待回复和重新核实时锁定原批次，复核已登记任务的归属和暂停。TestTransferHistory 带竞态检测通过。
+
+- 在 bob 的两条待批和两条排队记录上导出同一份平台库快照。管理登录后经受保护的 Transfer 选中第一条待批及 move 排队任务，原用户提交返回 403，管理员提交成功。alice 批准第一条后，再以本人在线会话明确接收该等待任务。SQL 按交接、任务和审批原 ID 核对，确认前后负责人均为 alice，交接暂停由真转假。独立 psql 回读第一条由 alice 批准，第二条仍由 bob 待审，两批均保持 waiting。
+- 原端能实际领取未选中的 keep，随后将其置为等待。确认前后原端回复已转出的同一等待批次均为 403，tick 和 claim 均无结果。另一个已转出的 move 在原库保持 queued、轮次 0，未接收。它与 keep 使用相同的已授权 tool:scheduler 资源，用于验证真实排队候选和恢复归属核对。仅调度权限的本人 review 计划还受既有 OIT 范围限制。
+- 两个时点分别从转交前快照恢复到独立新库。按当前权威库核对 bob，重新登录、绑定、启用并重授相同调度权限。review 和 move 放行冲突，旧回复返回 409，唤醒及领取均为空。SQL 读到两项原 UUID 仍在历史区，任务、审批和交接权威表均空，唯一在线批次为 keep，保持 waiting、轮次 2。
+
+本项覆盖 #52 的原端防复活。未验接收端业务续办、文件记忆迁移或原用户归档，仍由 #57 跟进。未将隔离组合视作 D 功能上线。

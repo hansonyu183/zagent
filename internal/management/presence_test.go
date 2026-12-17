@@ -5,13 +5,15 @@ import (
 	"os"
 	"testing"
 
+	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/sandbox"
 )
 
 func TestPresenceVector(t *testing.T) {
 	path := os.Getenv("OIT_PRESENCE_VECTOR")
 	if path == "" {
-		t.Skip("see docs/oit-entry.md")
+		t.Skip("see docs/management.md")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -39,6 +41,25 @@ func TestPresenceVector(t *testing.T) {
 	} {
 		if id, err := verifyPresence(v.PublicKey, bad.action, bad.proof, bad.now); err == nil || id != (oit.Identity{}) {
 			t.Fatal("invalid presence accepted")
+		}
+	}
+}
+
+func TestPresenceResult(t *testing.T) {
+	ready := sandbox.FreehandState{Running: true, AdapterReady: true}
+	for _, tt := range []struct {
+		state sandbox.FreehandState
+		err   error
+		want  string
+	}{
+		{sandbox.FreehandState{}, nil, "sleeping"},
+		{sandbox.FreehandState{Running: true}, nil, "pending"},
+		{ready, nil, "probe"},
+		{ready, governance.Forbidden, "denied"},
+		{ready, governance.Conflict, ""},
+	} {
+		if got := presenceResult(tt.state, tt.err); got != tt.want {
+			t.Errorf("got %q, want %q", got, tt.want)
 		}
 	}
 }

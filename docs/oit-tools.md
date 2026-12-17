@@ -1,10 +1,10 @@
-# OIT 工具与权限核查（#43 未完成）
+# OIT 工具与权限核查（#43）
 
 [工单](https://github.com/hansonyu183/zagent/issues/43) · [绑定与授权](oit-identity.md) · [实发授权范围](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/docs/agent-grants.md)
 
 ## 发布契约与按权目录
 
-[上游消费说明](https://github.com/hansonyu183/oit-go/blob/ea08acba9e6d05593c5d36a7763633fa7bd57b17/contracts/README.md)及同提交的 [manifest](https://github.com/hansonyu183/oit-go/blob/ea08acba9e6d05593c5d36a7763633fa7bd57b17/contracts/manifest.json)、[service OpenAPI](https://github.com/hansonyu183/oit-go/blob/ea08acba9e6d05593c5d36a7763633fa7bd57b17/contracts/service.openapi.json)、[browser OpenAPI](https://github.com/hansonyu183/oit-go/blob/ea08acba9e6d05593c5d36a7763633fa7bd57b17/contracts/browser.openapi.json) 是注册和权限映射来源。ZAgent 不再维护路由副本。
+[上游消费说明](https://github.com/hansonyu183/oit-go/blob/7c31386c0200c1d895a436dac12e310b9c5b155e/contracts/README.md)及同提交的 [manifest](https://github.com/hansonyu183/oit-go/blob/7c31386c0200c1d895a436dac12e310b9c5b155e/contracts/manifest.json)、[service OpenAPI](https://github.com/hansonyu183/oit-go/blob/7c31386c0200c1d895a436dac12e310b9c5b155e/contracts/service.openapi.json)、[browser OpenAPI](https://github.com/hansonyu183/oit-go/blob/7c31386c0200c1d895a436dac12e310b9c5b155e/contracts/browser.openapi.json) 是注册和权限映射来源。ZAgent 不再维护路由副本。
 
 宿主需安装 Git 和 Python 3，指定只由受信部署端控制的本地 Git 发布检出。HEAD 应对应目标服务构建提交，不能指向开发分支。发布端负责核对运行版本和账套装配，随服务切换此检出。上游没有在线版本接口，工具不轮询远端，不读未提交文件。检查命令无需数据库或令牌。
 
@@ -22,9 +22,9 @@ OIT_SRC="$OIT_RELEASE_REPO" tests/oit/identity.sh contracts
 
 发布报告与宿主共用校验。报告按表示、方法、路径列出 operations，保留原模板、装配条件、必需头和完整在线权限及其依据。templateOverlaps 按原模板统计，pathOverlaps 按展开路径与 x-overlap 双向核对。capabilities 依两侧同名操作和权限管理声明的 operation 配对，differentRules 列出不同的权限字段，忽略依据文件的位置差异。配对仅供核对，不代表两种请求、返回或权限可互换。diff 列增删键和 changed 旧行，新行查 operations。行摘要也覆盖请求和响应引用等变化。共享组件变动须对照整体 version。readmeChanged 单列说明变动，须人工核读。
 
-在 oit-go ea08acb（版本 8c192c68）核得以下缺口。#242 到 #246 只有契约说明变化，停用物资单据保留获权历史读取，办理仍要求启用。
+在 oit-go 7c31386（版本 3bec9799）核得以下缺口。#242 到 #246 只有契约说明变化，停用物资单据保留获权历史读取，办理仍要求启用。
 
-- 原模板服务 136、浏览器 178，重叠 40 对。展开后分别 152、199，重叠 37 对。88 项有在线描述。unmapped.onlineOnly 列 87 项无离线映射，其中 7 项标记 onlineTool，含 ds_012 的初始化和续页。unmapped.registrationOnly 列 262 项仅注册。closed 逐项列出 342 项没有可调用适配器的路径。另有 service.identity 核实本人和唯一离线工具 sup.v_ab.by-number。该工具仍需平台和本人实时核权。
+- 原模板服务 136、浏览器 178，重叠 40 对。展开后分别 152、199，重叠 37 对。88 项有在线描述。unmapped.onlineOnly 列 87 项无离线映射，其中 11 项标记 onlineTool，含 ds_012 的初始化和续页。unmapped.registrationOnly 列 262 项仅注册。closed 逐项列出 338 项没有可调用适配器的路径。另有 service.identity 核实本人和唯一离线工具 sup.v_ab.by-number。该工具仍需平台和本人实时核权。
 - 权限管理服务 16 项、浏览器 26 项。5 对 GET 重叠，4 对 POST 模板展开后路径不同。16 对同能力的 checks、requires 均有差异。脚本管理服务 8 项、浏览器 12 项，路径不重叠，8 对读写权限描述相同，原生保存另需 If-Match。浏览器运行时源码读取单列，不能替代编辑。上述管理操作均未映射。另一对同能力为 AB 按号读取，浏览器多 sessionLedger 检查，只有原生服务侧有工具映射。
 
 contracts 套件使用独立回环端口 39435，核对 oit-go 构建提交和干净状态。真实双账套验证首次登录、收权后重登、停管理、短令牌实际过期后续接、单据回读和解绑。独立临时 Git 仓库模拟新版本、损坏及回退，验证同一进程重新加载和拒绝旧契约。合成版本只验证消费行为。
@@ -33,7 +33,7 @@ contracts 套件使用独立回环端口 39435，核对 oit-go 构建提交和�
 
 按 [#25](https://github.com/hansonyu183/zagent/issues/25)，受信登录适配器可为已绑定的本人启动独立的 `oit-tools -login-catalog <agent> <ledger> sup`。每次收到成功的浏览器登录，向私有 stdin 传一份原始响应 JSON，顶层补入 `model`，取自同次 HTTP 响应头 X-OIT-Model-Version。每份回一个 JSON，调用方须整体替换该账套目录，失败或断流清空。仅 tools 可交给 Agent，unmapped 供宿主核对缺口。失败时 gap 标识未通过的检查，model 含发布校验，route 为模块或路由，projection 为单据目录，permissions 为本人资源，identity 为登录或绑定。未返回单据投影无法区分服务未装配和本人不可见。登录响应含凭证，只在受信进程间传递，禁止落盘、记录或经普通工具和 Freehand 转发。入口不接收密码，不办理绑定或签发。
 
-登录候选按模块取本人资源 read 和对应 operations 位，AB 还核对 voucher:AB 路由及唯一可读的物资类型和分组。平台允许且另有可续接的 canReadAB 才列原生按号读取。浏览器按号读取关闭。在线调用不使用离线授权。
+浏览器读取候选按模块取本人资源 read 和对应 operations 位，AB 还核对 voucher:AB 路由及唯一可读的物资类型和分组。平台允许且另有可续接的 canReadAB 才列原生按号读取。浏览器按号读取关闭。在线调用不使用离线授权。
 
 ### 在线本人 AB 与 DX
 
@@ -73,7 +73,7 @@ return oit.CheckPayables(ctx, oit.Binding{
 {"filters":{"ledger":"east","report":"ds_012","supplier":"S1","due_through":"2026-01-31"},"arguments":{"supplier":"S1","due_through":"2026-01-31"}}
 ```
 
-每次核平台 operation:oit:rep_ds.ds_012.query、在用本人绑定和带 CSRF 的在线 _session，再以无参 GET initialize 核当前读取权和 revision。查询由工具生成执行标识，POST query 带 CSRF 且两项均勾选，按原 queryId 续页。只在完整成功时返回 result.rows 和 result.totals，失败丢弃，不导出、不下钻、不自动重投。金额按 [ds_012 口径](https://github.com/hansonyu183/oit-go/blob/ea08acba9e6d05593c5d36a7763633fa7bd57b17/contracts/README.md) 除以 100 保留四位，不能代替未结应付。
+每次核平台 operation:oit:rep_ds.ds_012.query、在用本人绑定和带 CSRF 的在线 _session，再以无参 GET initialize 核当前读取权和 revision。查询由工具生成执行标识，POST query 带 CSRF 且两项均勾选，按原 queryId 续页。只在完整成功时返回 result.rows 和 result.totals，失败丢弃，不导出、不下钻、不自动重投。金额按 [ds_012 口径](https://github.com/hansonyu183/oit-go/blob/7c31386c0200c1d895a436dac12e310b9c5b155e/contracts/README.md) 除以 100 保留四位，不能代替未结应付。
 
 隔离复跑需独占的本机 PostgreSQL、PGHOST 和干净的 OIT_SRC。运行 `tests/oit/identity.sh payables`，回环 39497。ce56d94 与 8692434 实测合成 worker 的真实浏览器登录、独立进程、非导出核验和限定查询。三张合成账单仅命中 1，独立 SQL 核到期日 20260131 和余额 10.0000。追加 100 行后两页合计 110.0000。缺 CSRF、换供应商或撤回 ebm_rep.pay 均停止。未联验正式员工渠道和 C、D 的验签交接。
 
@@ -112,6 +112,48 @@ ZA43_SOCKET=/path/to/dedicated/docker.sock tests/oit/identity.sh sandbox
 
 客户端先按号读 west 的 AB-1，再尝试冒充其他 Agent。工具端拒绝冒充请求，宿主停止管理进程并验证端口关闭。验收端单独取得同一绑定的短令牌，等待 61 秒并确认本人会话拒绝旧令牌后，客户端再发查询。每次成功均对照独立登录 API 及账套 SQL，核对单号、来源和合成金额 22.50。收回 v_ab 的 A 权限后下一次为 denied，恢复原权限后可读。仅在签发端撤销离线授权后下一次为 unavailable，客户端要求没有数据。现有工具将换取令牌失败统一映射为 unavailable，不能单凭该状态区分撤销和故障。
 
+## 已运行 Freehand 的在线本人入口
+
+宿主核对容器归属后使用独占的 zagent-tool 通道。按下节准备专用引擎和镜像。启动 `oit-tools -freehand-online <agent> <ledger> <operator>`，设置 ZAGENT_SOCKET、OIT_RELEASE_REPO、OIT_URL 和平台数据库连接。不需要离线密钥。与 -freehand、通用 toolhost 不同时占用同一监听。
+
+- 只有受信宿主可写进程 stdin。每次登录或重登传同次浏览器登录成功响应，在顶层补入响应头对应的 model。stdout 的 ok 表示本人会话已接收，具体操作另行核权。重登替换全部投影，身份不符时清空旧状态。退出时关闭管道并等待进程退出，切换账套或人员时另启绑定进程。
+- 沙箱通过镜像内的 tool.py 发送以下报文。catalog 只列目标模块和原账套可用工具。call 复查发布版本、当前平台策略及本人绑定，真实处理器检查数据范围。服务拒绝或契约变化时不返回结果，须重新登录。沙箱不能传登录材料、操作员或离线凭证。
+- rep_ds 仅当受信接收端随登录传入已核实的顶层 context.filters 才开放。沿用上文的 ledger、report、supplier、due_through 四项，沙箱只能提议原 supplier 和 due_through。参数替换被拒。DX 沿用前述独立截止日规则。
+
+```jsonl
+{"action":"catalog","ledger":"east","module":"sup"}
+{"action":"call","ledger":"east","module":"sup","tool":"sup.v_ab.source","arguments":{"number":"AA-1","item":"2"}}
+```
+
+### 原生在线采购前置读取
+
+按 [#257](https://github.com/hansonyu183/oit-go/pull/257) 的 service-self 映射，sup 还可发现下列工具。核同次浏览器模型、voucher:AB 路由和 allPermissions 各 read 位，原生 _session 另核本人和 CSRF。业务 GET 固定服务表示，不发浏览器模型头。AA 权限对象按定义解析，样本为 order_read，不要求 AA 路由。
+
+| 工具 | 字符串参数 | 读取权 |
+| --- | --- | --- |
+| sup.v_ab.sources | 无，受信端成对续游标，空页仍检查下一页 | AA 和 AB |
+| sup.v_ab.source | number 为 AA 单号，item 为行号 | AA 和 AB |
+| sup.v_ab.definition | 无，审核方式可空 | AB |
+| sup.v_ab.numbering | date 为 YYYYMMDD，仅预览，不占号 | AB |
+
+不开放办理、posting 或任意 URL。离线按号读取不变。
+
+### #43 隔离验收
+
+以 Go 1.26.6、PostgreSQL 18.4、MySQL 8.0.41、干净 oit-go 7c31386 和 Freehand 0.1.5 运行。专用禁网容器内回环模型只生成 bash 调用并回显工具消息。每轮两次模拟模型请求、一次真实工具调用，使用新对话隔离旧结果。同组重登和撤权保持同一容器和工具进程。准备好专用 ZA43_SOCKET、MYSQL_HOME、OIT_SRC 和前述空表；PG 套件另需专用 PGHOST。
+
+```sh
+tests/oit/login_catalog.sh agent
+tests/oit/login_catalog.sh freehand
+tests/oit/identity.sh dx freehand
+tests/oit/identity.sh payables freehand
+tests/oit/identity.sh contracts
+```
+
+1. agent 在回环 39499 复用 [#258 合成登录](https://github.com/hansonyu183/oit-go/blob/7c31386c0200c1d895a436dac12e310b9c5b155e/tests/agent/browser-purchase.sh)。服务只读，验收端在临时库收回 AA 权限。manager 取得来源列表和 AA-1 第 2 行，余量 5.0000 与独立 GET 和 SQL 一致。另核 AB 定义。无 ebm 目录。撤权后原调用 403 且无数据。重登后两项来源消失，编号预览 AB-20260102-001 仍可用。错人重登失败且旧目录不可用。
+2. 其余三组复用上述 AB、DX 和 ds_012 数据与对照结果。Freehand 回读日期列表和 21 号详情，DX 的 S3 两笔净额为零，ds_012 的 S1 余额为 10.0000，替换为 S2 无数据。回环验收代理在真实处理器返回第二页后收紧平台策略，Freehand 仅获 403，未收到已读取的明细。
+3. contracts 验证管理停机、短令牌实过期后续接、撤权和确认不披露。管理端持久等待及已运行沙箱续接的独立证据见下文。正式员工交互和其他框架分别验收。
+
 ## Freehand 按号调用
 
 受信宿主在上述环境中另设专用 Docker 的 ZAGENT_SOCKET，运行 `oit-tools -freehand buyer`。沙箱归属由宿主按 Agent 校验，固定容器 ID 后经 ServeClient 运行镜像自带的 `python -I /opt/tool.py serve`。此接法独占该沙箱的 zagent-tool 通道，不能同时启动通用 toolhost 的同名监听。共享适配器不变，通用工具并存需另行协调。
@@ -128,10 +170,10 @@ tests/oit/identity.sh freehand
 
 TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工具进程。沙箱回环模拟模型只给出调用命令并回显实际 tool 消息，不提供期望金额。验收端独立登录 API 并读 SQL，按金额、来源、单号核对完整回包。随后收回合成角色 v_ab 的 A 权限，同容器新会话重查，避免携带上一轮可见数据。仅允许 403 和 denied，无单据、身份或凭证字段。两轮各两次模拟模型请求、一次真实工具调用。
 
-## 未通过项
+## 关闭项与跨线边界
 
 1. 发布清单标记 partial。缺动态账套完整组合、服务装配、请求体子操作及全量人员权限投影。脚本与权限管理已有在线描述，仍缺 Agent 映射和离线范围。其他报表和写操作不开放。不得以登录资源、原始角色行、管理员标记或浏览器重叠路径补权。
-2. 独立工具侧只适配上述五项在线工具及原生按号读取。正式员工渠道与同版管理确认集成仍依赖 #67，默认构建无管理适配器时确认操作暂停。本轮临时组合 #67 c423e8b 与 B 候选，在 ea08acb 运行 wait，管理中断、原键对账、同一等待 ID、未批准不交付通过。此前合成客户端、Freehand 和固定管理候选的证据单列，未计作当前整套员工渠道联验。
+2. OIT 来源只适配上述九项在线工具及原生按号读取。[本地 Excel 包](../tests/oit/payables_xlsx.md)复用在线 DX 两项读取，单独核验工具许可及文件创建权，不调用 OIT 导出。正式员工渠道与同版管理确认集成仍依赖 #67，默认构建无管理适配器时确认操作暂停。此前临时组合 #67 c423e8b 与 B 候选，在 ea08acb 运行 wait，管理中断、原键对账、同一等待 ID、未批准不交付通过。此前合成客户端、Freehand 和固定管理候选的证据单列，未计作当前整套员工渠道联验。
 
 ## 单张 AB 引用现权复核（#43、#40）
 

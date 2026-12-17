@@ -1,5 +1,6 @@
 """Signed text delivery to an already running Codex or Pi sandbox."""
 
+import hashlib
 import json
 import os
 import secrets
@@ -12,6 +13,22 @@ from tests.freehand.firstsend import check_messages, signer, source
 from tests.freehand.linked import OIT, bind
 from tests.freehand.quota import governance, management
 from tests.rpc.acceptance import shell_fixture
+
+
+def configure(cid, model):
+    snapshot = json.dumps(
+        {
+            "model": model,
+            "gateway": "http://127.0.0.1:8080/v1",
+            "shell": "allow",
+            "enterprise": "company",
+            "department": "sales",
+            "agent": "trial",
+        },
+        sort_keys=True,
+    )
+    upload(cid, "/etc/zagent-runtime.json", snapshot)
+    return hashlib.sha256(snapshot.encode()).hexdigest()
 
 
 def verify(stack, framework):
@@ -35,20 +52,7 @@ def verify(stack, framework):
     (model,) = [r["model"] for r in govern("models") if r["agent"] == "alice"]
     cid = offline_sandbox(stack, "za49:inbox-" + framework, agent="alice")
     print(docker("exec", cid, framework, "--version"), flush=True)
-    upload(
-        cid,
-        "/etc/zagent-runtime.json",
-        json.dumps(
-            {
-                "model": model,
-                "gateway": "http://127.0.0.1:8080/v1",
-                "shell": "allow",
-                "enterprise": "company",
-                "department": "sales",
-                "agent": "trial",
-            }
-        ),
-    )
+    configure(cid, model)
     subprocess.run(["createdb", "inbox"], env=host, check=True)
     probe = root / "receiver"
     subprocess.run(

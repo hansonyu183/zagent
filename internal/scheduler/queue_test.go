@@ -52,7 +52,7 @@ func TestQueue(t *testing.T) {
  INSERT INTO gov_agents(id,department,enabled) VALUES('a','sales',true);
  INSERT INTO gov_templates VALUES ('work','{"tool:scheduler":"allow","tool:files":"allow"}');
  INSERT INTO gov_assignments VALUES ('agent:a','work');`)
-	s := Queue{db}
+	s := Queue{DB: db}
 	run := func(q Request) any {
 		t.Helper()
 		v, e := s.run(ctx, "a", true, q)

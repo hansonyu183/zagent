@@ -64,7 +64,10 @@ func lockSchedule(ctx context.Context, tx pgx.Tx, id string, checkHold bool) (cu
 	if _, err := tx.Exec(ctx, "INSERT INTO sandbox_schedule(agent) VALUES($1) ON CONFLICT DO NOTHING", id); err != nil {
 		return current, 503
 	}
+	return lockExistingSchedule(ctx, tx, id, checkHold)
+}
 
+func lockExistingSchedule(ctx context.Context, tx pgx.Tx, id string, checkHold bool) (current policy, status int) {
 	if tx.QueryRow(ctx, "SELECT idle_seconds,resident FROM sandbox_schedule WHERE agent=$1 FOR UPDATE", id).Scan(&current.Idle, &current.Resident) != nil {
 		return current, 503
 	}

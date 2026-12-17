@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -39,29 +40,42 @@ func main() {
 	}
 
 	server := http.Server{Addr: endpoint.Address(), Handler: mux, ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
-	if path := os.Getenv("ZAGENT_CONFIRM_SOCKET"); path != "" {
-		httpListener, err := net.Listen("tcp", server.Addr)
-		if err != nil {
-			log.Fatal(err)
-		}
-		receipts, err := abgate.Listen(path)
-		if err != nil {
-			log.Fatal("private confirmation socket unavailable")
-		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		defer receipts.Close()
-		defer server.Close()
-		failed := make(chan error, 2)
-		go func() { failed <- management.ServeReceipts(ctx, receipts, db) }()
-		go func() { failed <- server.Serve(httpListener) }()
-		select {
-		case <-ctx.Done():
-		case err := <-failed:
-			receipts.Close()
-			log.Fatal(err)
-		}
-		return
+	if err := serve(&server, db); err != nil {
+		log.Fatal(err)
 	}
-	log.Fatal(server.ListenAndServe())
+}
+
+func serve(server *http.Server, db *pgxpool.Pool) error {
+	httpListener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	defer httpListener.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	services := map[string]func(context.Context, net.Listener, *pgxpool.Pool) error{
+		"ZAGENT_CONFIRM_SOCKET":  management.ServeReceipts,
+		"ZAGENT_PRESENCE_SOCKET": management.ServePresence,
+	}
+	failed := make(chan error, len(services)+1)
+	for name, run := range services {
+		path := os.Getenv(name)
+		if path == "" {
+			continue
+		}
+		listener, err := abgate.Listen(path)
+		if err != nil {
+			return fmt.Errorf("%s unavailable: %w", name, err)
+		}
+		defer listener.Close()
+		go func() { failed <- run(ctx, listener, db) }()
+	}
+	defer server.Close()
+	go func() { failed <- server.Serve(httpListener) }()
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-failed:
+		return err
+	}
 }

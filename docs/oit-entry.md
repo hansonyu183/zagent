@@ -23,7 +23,7 @@ oit-go 为不同受众和用途分别签发独立短期证明。D、C 各自验�
 
 ### 本人状态与唤醒 · 内部接法
 
-按 [oit-go #249](https://github.com/hansonyu183/oit-go/blob/b1acdd7166183e9e6fa46f3748e57b0d0bcef6ac/docs/presence-proof.md)，受信管理进程调用 [management.Presence(ctx, platform, action, proof)](../internal/management/presence.go)。platform 是宿主已有的平台连接池。渠道只提供由操作选定的 `status` 或 `wake` 及对应证明。部署单独预置 `ZAGENT_PRESENCE_PUBLIC_KEY`（32 字节 Ed25519 公钥，无填充 base64url），与确认、消息和会话密钥分开，私钥留在 OIT。缺失、无效或与本进程确认公钥相同均拒绝。
+正式管理宿主和渠道侧命令见 [#142 接线](management.md#oit-员工本人状态和唤醒)。本人证明与确认回执使用不同的私有套接字，可以同时启用。按 [oit-go #249](https://github.com/hansonyu183/oit-go/blob/b1acdd7166183e9e6fa46f3748e57b0d0bcef6ac/docs/presence-proof.md)，受信管理进程调用 [management.Presence(ctx, platform, action, proof)](../internal/management/presence.go)。platform 是宿主已有的平台连接池。渠道只提供由操作选定的 `status` 或 `wake` 及对应证明。部署单独预置 `ZAGENT_PRESENCE_PUBLIC_KEY`（32 字节 Ed25519 公钥，无填充 base64url），与确认、消息和会话密钥分开，私钥留在 OIT。缺失、无效或与本进程确认公钥相同均拒绝。
 
 验签后仅将账套和操作员交给 [freehandhost.Status / Wake](../internal/freehandhost/status.go)。Running 和 AdapterReady 只描述本地沙箱及适配器。核验不可用时等待，过期须重新在线核验。没有新增网络路由、管理员代办、渠道可达性判定或消息投递。
 
