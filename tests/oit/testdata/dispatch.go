@@ -1,4 +1,4 @@
-package scheduler_test
+package organization_test
 
 import (
 	"context"
@@ -53,11 +53,12 @@ func TestPersonnelDispatch(t *testing.T) {
 	check(err)
 	check(directory.Refresh(ctx, "east"))
 	commit := func(fn func(pgx.Tx) error) error { return pgx.BeginFunc(ctx, db, fn) }
+	queue := scheduler.Queue{DB: db}
 	run := func(agent string, q scheduler.Request) any {
 		t.Helper()
 		raw, err := json.Marshal(q)
 		check(err)
-		v := (scheduler.Queue{DB: db}).Handle(ctx, agent, false, raw)
+		v := queue.Handle(ctx, agent, false, raw)
 		if v.Code != 200 {
 			t.Fatalf("%s status %d", q.Action, v.Code)
 		}
@@ -94,32 +95,19 @@ func TestPersonnelDispatch(t *testing.T) {
 		run(a, plan)
 	}
 
-	// Queue.Handle(signal) commits independently. In this test build use the
-	// original transaction primitive under the scheduler lock, so a rejected
-	// edge can never become a claimable ordinary batch.
 	attach := func(parent collaboration.Task, from, op, event string, want bool) collaboration.Task {
 		t.Helper()
 		actor, a := agents[from], agents[op]
 		ref := collaboration.BatchRef{Agent: a, Plan: "work", Occurrence: event}
 		var task collaboration.Task
-		err := commit(func(tx pgx.Tx) error {
-			if err := tx.QueryRow(ctx, "SELECT 1 FROM scheduler_agents WHERE agent=$1 FOR UPDATE", a).Scan(nil); err != nil {
-				return err
-			}
-			if err := scheduler.SignalInTest(ctx, tx, a, scheduler.Request{Plan: ref.Plan, Kind: "event", Event: event}); err != nil {
-				return err
-			}
+		err := queue.SignalTask(ctx, ref.Agent, ref.Plan, ref.Occurrence, func(tx pgx.Tx) (string, error) {
 			var err error
 			if parent.ID == "" {
 				task, err = collaboration.RegisterTask(ctx, tx, ref)
 			} else {
-				// Hold the published snapshot until the new edge commits.
-				if err = tx.QueryRow(ctx, "SELECT 1 FROM org_snapshots WHERE ledger='east' FOR SHARE").Scan(nil); err != nil {
-					return err
-				}
-				task, err = collaboration.RegisterChild(ctx, tx, parent.ID, actor, ref, directory.CheckDispatch)
+				task, err = collaboration.RegisterChild(ctx, tx, parent.ID, actor, ref, org.CheckDispatchIn(tx))
 			}
-			return err
+			return task.ID, err
 		})
 		if !want {
 			if !errors.Is(err, oit.ErrDenied) {
@@ -131,7 +119,7 @@ func TestPersonnelDispatch(t *testing.T) {
 			if !clean {
 				t.Fatal("rejected dispatch survived rollback")
 			}
-			return task
+			return collaboration.Task{}
 		}
 		check(err)
 		check(db.QueryRow(ctx, `SELECT 1 FROM collaboration_current_tasks t JOIN scheduler_batches b ON b.id=t.batch_id
