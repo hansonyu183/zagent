@@ -45,8 +45,8 @@ func database(t *testing.T, suffix string) *pgxpool.Pool {
 
 // Separate acceptance client. Never pass login passwords to the binding service.
 type acceptanceClient struct {
-	t             *testing.T
-	ledger, token string
+	t                   *testing.T
+	ledger, token, csrf string
 }
 
 func (c acceptanceClient) call(path string, body *bytes.Buffer, out any) {
@@ -78,9 +78,9 @@ func loginAs(t *testing.T, ledger, operator string) acceptanceClient {
 	c := acceptanceClient{t: t, ledger: ledger}
 	var body bytes.Buffer
 	must(t, json.NewEncoder(&body).Encode(map[string]string{"operator": operator, "password": "abc123"}))
-	var login struct{ Token string }
+	var login struct{ Token, CSRFToken string }
 	c.call("_session/signin", &body, &login)
-	c.token = login.Token
+	c.token, c.csrf = login.Token, login.CSRFToken
 	var who Identity
 	c.call("_session", &bytes.Buffer{}, &who)
 	if who != (Identity{ledger, operator}) {
@@ -172,7 +172,7 @@ func TestBinding(t *testing.T) {
 	}
 	must(t, s.Connect(ctx, east, et))
 	must(t, s.Connect(ctx, west, wt))
-	if !errors.Is(s.Authorize(ctx, east, et), ErrOffline) {
+	if !errors.Is(s.Authorize(ctx, east, et, "unused"), ErrOffline) {
 		t.Fatal("upstream grant not available")
 	}
 	online := Request{Agent: "alice", Sessions: map[string]string{"east": et, "west": wt}}

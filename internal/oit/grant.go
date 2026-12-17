@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 )
 
-// Grants is the required issuer contract, not an assumed HTTP endpoint.
+// Grants is the independent service’s binding-level issuer contract.
 // Issue and Revoke must be idempotent per binding. Exchange must authorize
 // this binding and return current permissions, never a cached login snapshot.
 type Grants interface {
-	Issue(context.Context, Binding, string) ([]byte, error)
+	Status(context.Context, Binding) (string, error)
+	Issue(context.Context, Binding, string, string) ([]byte, error)
 	Exchange(context.Context, Binding, []byte) (Access, error)
 	Revoke(context.Context, Binding) error
 }
@@ -38,8 +39,8 @@ func (s *Service) open(b Binding, sealed []byte) ([]byte, error) {
 }
 
 // Authorize is separate from live binding. Never persist the session token.
-func (s *Service) Authorize(ctx context.Context, b Binding, token string) error {
-	if s.grants == nil {
+func (s *Service) Authorize(ctx context.Context, b Binding, token, csrf string) error {
+	if s.grants == nil || csrf == "" {
 		return ErrOffline
 	}
 	if err := s.verify(ctx, b.Identity, token); err != nil {
@@ -57,20 +58,20 @@ func (s *Service) Authorize(ctx context.Context, b Binding, token string) error 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var exists bool
-	err = tx.QueryRow(ctx, `SELECT sealed IS NOT NULL FROM oit_bindings
- WHERE agent=$1 AND ledger=$2 AND operator=$3 AND state='active' AND grant_requested FOR UPDATE`, b.Agent, b.Ledger, b.Operator).Scan(&exists)
+	// Reissue even if sealed exists. A rotated issuer key invalidates it.
+	locked, err := tx.Exec(ctx, `SELECT 1 FROM oit_bindings
+ WHERE agent=$1 AND ledger=$2 AND operator=$3 AND state='active' AND grant_requested FOR UPDATE`, b.Agent, b.Ledger, b.Operator)
 	if err != nil {
 		return err
 	}
-	if exists {
-		return tx.Commit(ctx)
+	if locked.RowsAffected() != 1 {
+		return ErrDenied
 	}
 	nonce := make([]byte, s.aead.NonceSize())
 	if _, err = rand.Read(nonce); err != nil {
 		return err
 	}
-	grant, err := s.grants.Issue(ctx, b, token)
+	grant, err := s.grants.Issue(ctx, b, token, csrf)
 	if err != nil || len(grant) == 0 {
 		return ErrOffline
 	}
@@ -79,4 +80,13 @@ func (s *Service) Authorize(ctx context.Context, b Binding, token string) error 
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// GrantStatus is for trusted reconciliation after an uncertain issue.
+// Upstream state alone never authorizes a tool call.
+func (s *Service) GrantStatus(ctx context.Context, b Binding) (string, error) {
+	if s.grants == nil {
+		return "", ErrOffline
+	}
+	return s.grants.Status(ctx, b)
 }
