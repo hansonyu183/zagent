@@ -185,10 +185,15 @@ func outcome(terminal, done bool) error {
 	return ErrUnknown
 }
 
+// Fingerprint domains are disjoint only for supported entry names.
+func (m Message) supported() bool {
+	return (m.Entry == "chat" || m.Entry == "business") && strings.TrimSpace(m.Text) != "" && m.ReplyTo == ""
+}
+
 // Cancel the delivery context to interrupt a running turn. Reconcile with
 // Read under a fresh authenticated context, never by retrying execution.
 func (b Inbox) Deliver(ctx context.Context, m Message) error {
-	if b.Command == nil || (m.Entry != "chat" && m.Entry != "business") || strings.TrimSpace(m.Text) == "" || m.ReplyTo != "" {
+	if b.Command == nil || !m.supported() {
 		return errors.New("unsupported delivery")
 	}
 	s, err := b.scope(ctx, "deliver", m.MessageID, m.ConversationID)
