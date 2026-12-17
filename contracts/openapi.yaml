@@ -45,6 +45,31 @@ paths:
             X-Operation-ID: {$ref: '#/components/headers/Operation'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /memory/{agent}:
+    get:
+      summary: Read current personal preferences as the bound employee or a system administrator
+      description: Requires a trusted host reader. No message, source data or prior revision is returned.
+      parameters:
+        - {name: agent, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Current preferences, empty when none remain
+          headers:
+            X-Operation-ID: {$ref: '#/components/headers/Operation'}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [version, preferences]
+                properties:
+                  version: {type: integer, format: int64, minimum: 0}
+                  preferences: {type: object, additionalProperties: {type: string}}
+        '400': {description: Invalid target or unexpected query or body}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Caller or host denied access}
+        '409': {description: Ambiguous target partition}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /status:
     get:
       summary: Read the host management instance

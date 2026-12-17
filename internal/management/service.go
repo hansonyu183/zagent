@@ -24,27 +24,29 @@ type session struct {
 	expires                 time.Time
 }
 type service struct {
-	backup   *recovery.Service
-	db       *pgxpool.Pool
-	password string
-	started  time.Time
-	mu       sync.Mutex
-	sessions map[string]session
+	backup          *recovery.Service
+	db              *pgxpool.Pool
+	password        string
+	started         time.Time
+	mu              sync.Mutex
+	sessions        map[string]session
+	readPreferences ReadPreferences
 	organizationSync
 }
 
-func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
-	if _, err := db.Exec(context.Background(), schema); err != nil {
-		return err
-	}
-	s := &service{db: db, password: password}
+func Register(mux *http.ServeMux, db *pgxpool.Pool, password string, read ReadPreferences) error {
+	s := &service{db: db, password: password, readPreferences: read}
 	return s.register(mux)
 }
 
 func (s *service) register(mux *http.ServeMux) error {
+	if _, err := s.db.Exec(context.Background(), schema); err != nil {
+		return err
+	}
 	s.started = time.Now().UTC()
 	s.sessions = make(map[string]session)
 	mux.HandleFunc("POST /sessions", s.login)
+	mux.HandleFunc("GET /memory/{agent}", s.memory)
 	mux.HandleFunc("GET /status", s.protected(s.status))
 	mux.HandleFunc("GET /operations/{id}", s.protected(s.history))
 	mux.HandleFunc("GET /events/{id}", s.protected(s.history))

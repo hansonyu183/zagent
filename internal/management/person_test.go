@@ -14,15 +14,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestPerson(t *testing.T) {
-	if os.Getenv("PGDATABASE") != "za44person" {
+func personDB(t *testing.T, name, admin string) (*pgxpool.Pool, func(error)) {
+	t.Helper()
+	if os.Getenv("PGDATABASE") != name {
 		t.Skip("see docs/management.md")
 	}
 	if os.Getenv("PGHOST") != "127.0.0.1" || os.Getenv("PGPORT") == "" || os.Getenv("ZA39_PORT") == "" {
 		t.Fatal("requires dedicated loopback test ports")
 	}
 	t.Setenv("OIT_URL", oittest.Server)
-	t.Setenv("OIT_ADMIN", "west:manager")
+	t.Setenv("OIT_ADMIN", admin)
 	t.Setenv("ZAGENT_SOCKET", "")
 	t.Setenv("ZAGENT_BACKUP_CONFIG", "")
 	ctx := context.Background()
@@ -34,9 +35,13 @@ func TestPerson(t *testing.T) {
 	}
 	db, err := pgxpool.New(ctx, "")
 	check(err)
-	defer db.Close()
-	_, err = db.Exec(ctx, schema)
-	check(err)
+	t.Cleanup(db.Close)
+	return db, check
+}
+
+func TestPerson(t *testing.T) {
+	db, check := personDB(t, "za44person", "west:manager")
+	ctx := context.Background()
 	mux := http.NewServeMux()
 	s := service{db: db, password: "fixture"}
 	check(s.register(mux))
@@ -99,16 +104,16 @@ func TestPerson(t *testing.T) {
 	for _, b := range []oit.Binding{alice, bob, bot} {
 		check(identities.Connect(ctx, b, oittest.LoginAs(t, b.Ledger, b.Operator).Token))
 	}
-	resolve(east, personScope{agent: "alice"}, 200)
-	resolve(west, personScope{agent: "bob"}, 200)
+	resolve(east, personScope{agent: "alice", actor: alice.Identity}, 200)
+	resolve(west, personScope{agent: "bob", actor: bob.Identity}, 200)
 	resolve(other, none, 403)
 	call("POST", "/sessions", "", `{"ledger":"east","operator":"worker","password":"abc123","agent":"bot"}`, 400)
 	call("GET", "/status", east, "", 403)
 	call("POST", "/governance/agents", east, "{}", 403)
 	local := call("POST", "/sessions", "", `{"operator":"admin","password":"fixture"}`, 200)
 	admin := login("west", "manager")
-	for _, token := range []string{local, admin} {
-		resolve(token, personScope{admin: true}, 200)
+	for token, id := range map[string]oit.Identity{local: {Operator: "admin"}, admin: {Ledger: "west", Operator: "manager"}} {
+		resolve(token, personScope{admin: true, actor: id}, 200)
 		call("GET", "/status", token, "", 200)
 	}
 	exec("UPDATE gov_agents SET enabled=false WHERE id='alice'")
@@ -125,7 +130,7 @@ func TestPerson(t *testing.T) {
 	resolve(west, none, 401)
 	state("worker", "A")
 	west = login("west", "worker")
-	resolve(west, personScope{agent: "bob"}, 200)
+	resolve(west, personScope{agent: "bob", actor: bob.Identity}, 200)
 	check(identities.Stop(ctx, bob, oit.Unbound))
 	resolve(west, none, 403)
 	state("manager", "X")

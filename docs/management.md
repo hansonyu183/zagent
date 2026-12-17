@@ -58,26 +58,6 @@ ZAGENT_IMAGE=postgres:17-alpine tests/management/run.sh
 
 两个 OIT 操作员在隔离库均启用且非 OIT 管理员。三端同身份的审计摘要一致。普通用户停机被拒后 Docker 仍为 running，管理员查询 d448247e 与真实容器 ID 一致，停机 6fe5d608 返回 204 后 Docker 为 exited。重启后旧令牌返回 401，12 条记录的 API、事件和数据库结果一致。未调用模型或运行框架。仅验证身份接口，业务账套全量结构、长期授权与业务查询见 [B1](research/oit-go.md) 及后续任务。
 
-## OIT 员工本人状态和唤醒
-
-部署 `go build -o ./bin/ ./cmd/zagent ./cmd/zagent-presence`。管理进程沿用现有数据库、沙箱引擎、已安装框架和受信网关配置。仅在管理进程预置 `ZAGENT_PRESENCE_PUBLIC_KEY`，使用 [oit-go #249](https://github.com/hansonyu183/oit-go/blob/b1acdd7166183e9e6fa46f3748e57b0d0bcef6ac/docs/presence-proof.md) 专用 Ed25519 公钥的无填充 base64url，不能复用操作确认、消息或会话密钥。私钥留在 OIT。
-
-在受信宿主同一系统账号下，给管理进程和渠道管理适配器指定同一 `ZAGENT_PRESENCE_SOCKET` 绝对路径。父目录由该账号独占，权限 0700，禁止挂进沙箱。未设置时不启用。不要把套接字、数据库、管理员密码或 Docker 权限分给 OIT。无新增 HTTP 路由。
-
-聊天和业务页面共用以下渠道适配器调用。仅冷态时由受信适配器以固定路径执行 `zagent-presence status` 或 `zagent-presence wake`。使用私有管道向标准输入写入对应动作的 proof 原字节后关闭，不加换行。不得用命令行、日志或环境变量传证明。不得传正文、目标、原会话或原 HTTP 请求。仅传所需套接字配置，调用取消时停止等待。
-
-| 命令结果 | 渠道侧 Manage 处理 |
-| --- | --- |
-| 退出 0，sleeping | EntrySleeping。仅在 status 后重新核权签发 wake |
-| 退出 0，pending | EntryPending，保留原请求等待 |
-| 退出 0，probe | EntryReady 仅触发重新 Probe，须实际探测本人入口后才可直发 |
-| 退出 3，denied | 身份、证明或绑定被拒绝，停止操作 |
-| 其他退出、断连或未知输出 | 未确认，等待重新核验，不推断交付状态 |
-
-管理端每次验签后重新核验本人绑定、启用和实际安装。管理审计只记录脱敏处理人、动作、时间与结果码，0 表示结果尚未确认。无效证明未取得员工身份。适配器不负责渠道签发、投递或回执。
-
-定向核验时将 OIT_PRESENCE_VECTOR 指向 #249 的 internal/presence/testdata/presence-v1.json，运行 `go test -race -count=1 -run '^TestPresence' ./internal/management`。
-
 ## #44 管理进程内的人员身份
 
 [身份解析](../internal/management/person.go)仅供管理包内的受信请求处理代码使用。沿用登录时的服务实例，在每次请求上调用。失败时已写入拒绝响应，立即返回。
@@ -87,12 +67,24 @@ scope, ok := s.person(w, r)
 if !ok {
     return
 }
-// 仅向同进程的受信调用方传 scope.admin 和 scope.agent。
+// 在管理进程内核对 scope.admin、scope.agent 和本次 scope.actor。
 ```
 
 本地管理员及逐请求通过 OIT 核验的 OIT_ADMIN 得到 `(true, "")`。普通用户按经复核的账套和操作员一次查询当前绑定及治理状态，只能得到 `(false, 本人用户 Agent ID)`。不沿负责人关系查找。预留、非活动绑定、独立 Agent 或已停用用户 Agent 均拒绝。请求参数和头部指定的目标不能改变身份。
 
-管理包保留请求、会话和凭证。不得缓存或从客户端反序列化范围。解析成功只确定身份，不授予内容访问。C 在检索、解析旧引用时仍需独立核验目标和来源现权。未新增路由，既有管理接口仍限管理员。
+管理包保留请求、会话和凭证。不得缓存或从客户端反序列化范围。解析成功只确定身份，不授予内容访问。C 在检索、解析旧引用时仍需独立核验目标和来源现权。既有管理接口仍限管理员。
+
+### 当前个人偏好只读入口
+
+凭管理会话调用 [GET /memory/{agent}](../contracts/openapi.yaml)。请求不带查询参数或正文。成功只返回当前 version 与 preferences，禁止缓存。管理审计使用请求人摘要、路由、状态码，目标核对阶段起在 status 记录目标摘要。审计失败不返回内容。
+
+受信部署在同一管理服务的 `management.Register(mux, platform, password, read)` 注入 [ReadPreferences](../internal/management/memory.go) 客户端。标准命令暂传 nil，符合资格的查阅请求返回 503。不得把 Inbox.DB、私有库凭证、收件器或消息交给管理服务。该接口不提供写入、历史对话或历史版本。
+
+- 普通用户的 target 必须等于本次本人 Agent。仅传经核验的 self 账套和操作员、目标及 admin=false。宿主再次 ResolveSelf 复核目标，按账套、操作员、Agent 三项精确读取。
+- 系统管理员无需另行审批。管理端传 admin=true 和空 self，宿主按指定 Agent 读取，不冒用员工身份。不得猜测多归属分区或拼接不同分区。歧义返回 governance.Conflict（409），越权返回 governance.Forbidden（403）。
+- 宿主仅交付 #146 校验通过的当前封闭偏好及版本。没有偏好时返回空 map，初始版本 0，忘记后保留当前版本。来源或依赖异常返回错误（503）。管理端不转发错误详情、员工凭证或自报身份。
+
+下述隔离环境另建空库 za44access，运行 `PGDATABASE=za44access go test -race -count=1 -run '^TestMemoryAccess$' ./internal/management`。该测试使用真实员工登录和绑定，宿主客户端只核对调用参数并返回合成偏好，未接入私有库。
 
 ### 隔离登录复验
 
@@ -122,3 +114,23 @@ psql -XAtc 'SELECT action,code,count(*) FROM management_operations GROUP BY 1,2 
 ```
 
 2026-12-17，main 968b689、oit-go 10dfd0f、PostgreSQL 18.4。[测试](../internal/management/person_test.go)用随机回环端口登录真实管理处理器，在进程内直接调用解析方法。独立 OIT 会话 API 核对身份后执行绑定。同名 worker 在 east、west 分别得到 alice、bob。预留、独立账号、停用、解绑均为 403。普通用户访问状态和治理列表仍为 403，登录夹带 Agent 为 400。两种管理员可查状态，OIT 员工和配置管理员分别停用后原会话均为 401，本地退出后同样拒绝。独立 SQL 回读 alice 绑定有效但已停用，bob 启用但已解绑，bot 启用且绑定有效、类型为 dedicated。结束后停止临时 oit-go 并清理专用集群。未读取历史或记忆。
+
+## OIT 员工本人状态和唤醒
+
+部署 `go build -o ./bin/ ./cmd/zagent ./cmd/zagent-presence`。管理进程沿用现有数据库、沙箱引擎、已安装框架和受信网关配置。仅在管理进程预置 `ZAGENT_PRESENCE_PUBLIC_KEY`，使用 [oit-go #249](https://github.com/hansonyu183/oit-go/blob/b1acdd7166183e9e6fa46f3748e57b0d0bcef6ac/docs/presence-proof.md) 专用 Ed25519 公钥的无填充 base64url，不能复用操作确认、消息或会话密钥。私钥留在 OIT。
+
+在受信宿主同一系统账号下，给管理进程和渠道管理适配器指定同一 `ZAGENT_PRESENCE_SOCKET` 绝对路径。父目录由该账号独占，权限 0700，禁止挂进沙箱。未设置时不启用。不要把套接字、数据库、管理员密码或 Docker 权限分给 OIT。无新增 HTTP 路由。
+
+聊天和业务页面共用以下渠道适配器调用。仅冷态时由受信适配器以固定路径执行 `zagent-presence status` 或 `zagent-presence wake`。使用私有管道向标准输入写入对应动作的 proof 原字节后关闭，不加换行。不得用命令行、日志或环境变量传证明。不得传正文、目标、原会话或原 HTTP 请求。仅传所需套接字配置，调用取消时停止等待。
+
+| 命令结果 | 渠道侧 Manage 处理 |
+| --- | --- |
+| 退出 0，sleeping | EntrySleeping。仅在 status 后重新核权签发 wake |
+| 退出 0，pending | EntryPending，保留原请求等待 |
+| 退出 0，probe | EntryReady 仅触发重新 Probe，须实际探测本人入口后才可直发 |
+| 退出 3，denied | 身份、证明或绑定被拒绝，停止操作 |
+| 其他退出、断连或未知输出 | 未确认，等待重新核验，不推断交付状态 |
+
+管理端每次验签后重新核验本人绑定、启用和实际安装。管理审计只记录脱敏处理人、动作、时间与结果码，0 表示结果尚未确认。无效证明未取得员工身份。适配器不负责渠道签发、投递或回执。
+
+定向核验时将 OIT_PRESENCE_VECTOR 指向 #249 的 internal/presence/testdata/presence-v1.json，运行 `go test -race -count=1 -run '^TestPresence' ./internal/management`。

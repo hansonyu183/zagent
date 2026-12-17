@@ -11,6 +11,7 @@ import (
 
 // personScope is request-local identity, never a grant to read content.
 type personScope struct {
+	actor oit.Identity
 	admin bool
 	agent string
 }
@@ -22,11 +23,12 @@ func (s *service) person(w http.ResponseWriter, r *http.Request) (personScope, b
 	if !ok {
 		return personScope{}, false
 	}
+	id := oit.Identity{Ledger: u.ledger, Operator: u.operator}
 	if u.admin() {
-		return personScope{admin: true}, true
+		return personScope{admin: true, actor: id}, true
 	}
 
-	self, err := freehandhost.ResolveSelf(r.Context(), s.db, oit.Identity{Ledger: u.ledger, Operator: u.operator})
+	self, err := freehandhost.ResolveSelf(r.Context(), s.db, id)
 	if err != nil {
 		code := 503
 		if errors.Is(err, governance.Forbidden) {
@@ -35,5 +37,5 @@ func (s *service) person(w http.ResponseWriter, r *http.Request) (personScope, b
 		s.record(w, r, u, code, "")
 		return personScope{}, false
 	}
-	return personScope{agent: self.Agent}, true
+	return personScope{agent: self.Agent, actor: id}, true
 }
