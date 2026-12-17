@@ -33,6 +33,8 @@ type execution struct {
 }
 
 type Request struct {
+	target                                                    *TimeTarget
+	handoff                                                   *TimeClaim
 	register                                                  func(pgx.Tx) (string, error)
 	source                                                    execution
 	Action, Plan, Task, Text, Kind, Event, Priority, Resource string
@@ -77,7 +79,11 @@ func Allowed(ctx context.Context, tx pgx.Tx, agent, resource string) error {
 	return err
 }
 
-type Queue struct{ DB *pgxpool.Pool }
+type Queue struct {
+	DB *pgxpool.Pool
+	// RegisterTime must bind this exact occurrence in tx and return its UUID.
+	RegisterTime func(ctx context.Context, tx pgx.Tx, agent, plan, occurrence string) (string, error)
+}
 
 // Every writer takes the same Agent row lock before checking capacity,
 // authorizations or attempt numbers. The host slot lock serializes final admission across Agents.
@@ -121,7 +127,7 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 		case "resume", "reject", "recheck":
 			return resolve(ctx, tx, agent, q)
 		case "tick":
-			if err := materialize(ctx, tx, agent); err != nil {
+			if err := s.materialize(ctx, tx, agent); err != nil {
 				return err
 			}
 		}
@@ -132,6 +138,9 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 				}
 				return err
 			}
+		}
+		if q.handoff != nil {
+			return handoff(ctx, tx, agent, q)
 		}
 		switch q.Action {
 		case "plan":
