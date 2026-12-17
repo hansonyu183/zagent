@@ -37,6 +37,11 @@ func TestIntentVectors(t *testing.T) {
 			t.Fatal(action, err)
 		}
 	}
+	changed := v.Shown
+	changed.Responder = "another"
+	if _, err := verifyIntent(key, v.Approved, changed, v.Now); err == nil {
+		t.Fatal("accepted changed responder")
+	}
 	for _, proof := range []string{v.WrongPurpose, v.WrongAudience, v.WrongAction, v.Approved + "A"} {
 		if _, err := verifyIntent(key, proof, v.Shown, v.Now); err == nil {
 			t.Fatal("accepted invalid proof")
