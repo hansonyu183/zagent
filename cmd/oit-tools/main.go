@@ -21,6 +21,7 @@ import (
 )
 
 type host struct {
+	container string
 	release
 	agent    string
 	db       *pgxpool.Pool
@@ -125,6 +126,7 @@ func (h *host) freehand(ctx context.Context) error {
 func (h *host) sandboxClient(ctx context.Context, handle func([]byte) reply) error {
 	socket := os.Getenv("ZAGENT_SOCKET")
 	id, code := sandbox.OwnedID(ctx, socket, h.agent)
+	h.container = id
 	if code != 200 || id == "" {
 		return errors.New("sandbox unavailable")
 	}

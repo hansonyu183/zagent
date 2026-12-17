@@ -6,7 +6,7 @@ case "${1:-}" in
   *) exit 2 ;;
 esac
 cd "$(dirname "$0")/../.."
-python3 -c 'import openpyxl, xlsxwriter; print("openpyxl", openpyxl.__version__, "xlsxwriter", xlsxwriter.__version__)'
+python3 -c 'import openpyxl; print("openpyxl", openpyxl.__version__)'
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/za45-test.XXXXXXXX")
 cleanup() {
   if [[ -f "$tmp/db/postmaster.pid" ]]; then pg_ctl -D "$tmp/db" -m fast stop; fi
