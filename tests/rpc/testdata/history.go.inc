@@ -1,4 +1,5 @@
 	// Install the requester on its own quota volume in this platform.
+	t.Chdir(os.Getenv("ZA44_ROOT"))
 	check(commit(func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, sandbox.Schema)
 		check(err)
@@ -14,7 +15,6 @@
 		return err
 	}))
 	first := exec.CommandContext(ctx, os.Getenv("ZA49_FIRST"), "-agent", peer.ID, "-version", "1", "-disk", "256")
-	first.Dir = os.Getenv("ZA44_ROOT")
 	first.Env = append(os.Environ(), "PGDATABASE="+os.Getenv("ZA39_DATABASE"))
 	first.Stderr = os.Stderr
 	raw, err := first.Output()
@@ -41,11 +41,19 @@
 		if err != nil || current != requester {
 			return governance.Forbidden
 		}
+		before := len(sent)
 		if err := release(hit, current.Agent); err != nil {
 			return err
 		}
 		// Only the committed projection goes to the installed requester.
-		reply, err := freehand.RunTask(ctx, freehandhost.Command(r.Platform)(ctx, current.Agent), sent)
+		if len(sent) != before+1 {
+			t.Fatal("missing release")
+		}
+		color, ok := strings.CutPrefix(sent[before], current.Agent+"/")
+		if !ok {
+			t.Fatal("wrong recipient")
+		}
+		reply, err := freehand.RunTask(ctx, freehandhost.Command(r.Platform)(ctx, current.Agent), color)
 		check(err)
 		if reply != "received" {
 			t.Fatal("missing Pi receipt")

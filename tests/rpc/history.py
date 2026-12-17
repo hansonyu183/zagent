@@ -20,7 +20,6 @@ def extend(root, env):
     ''' + code[code.index('late := ask("late")'):]
     code = code.replace('release(stale, peer.ID)', 'deliver(stale)').replace('release(held, peer.ID)', 'deliver(held)')
     code = code.replace('lost := ask("lost")', 'checkInput()\n lost := ask("lost")')
-    code = code.replace('var sent []string', 'var sent string').replace('sent = append(sent, to+"/"+color)', 'sent = color')
-    code = code.replace('if len(sent) != 1 || sent[0] != "requester/violet" {', 'checkInput()\n if sent != "violet" {')
+    code = code.replace('if len(sent) != 1', 'checkInput()\n if len(sent) != 1')
     host = Path("tests/rpc/testdata/history.go.inc").read_text()
     probe.write_text(code.replace('i := ask("marker")', host + '\n i := ask("marker")'))
