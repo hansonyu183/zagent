@@ -44,7 +44,7 @@ func TestContractSync(t *testing.T) {
 		t.Run(tag, func(t *testing.T) {
 			selectVersion(tag)
 			for _, q := range []string{`{"action":"catalog","module":"sup","ledger":"west"}`, `{"action":"call","module":"sup","ledger":"west","tool":"sup.v_ab.by-number","number":"AB-1"}`} {
-				if got := h.handle(ctx, []byte(q)); got.State != "unavailable" || len(got.Tools)+len(got.Rows) != 0 {
+				if got := h.dispatch(ctx, []byte(q), nil); got.State != "unavailable" || len(got.Tools)+len(got.Rows) != 0 {
 					t.Fatal("stale release used")
 				}
 			}

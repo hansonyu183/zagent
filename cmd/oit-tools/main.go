@@ -51,10 +51,6 @@ func (h *host) policy(ctx context.Context) string {
 
 func (h *host) operation() string { return "operation:oit:" + h.Tool }
 
-func (h *host) handle(ctx context.Context, line []byte) reply {
-	return h.dispatch(ctx, line, nil)
-}
-
 func (h *host) dispatch(ctx context.Context, line []byte, original *abRequest) reply {
 	var q struct{ Action, Ledger, Module, Tool, Number string }
 	decoder := json.NewDecoder(bytes.NewReader(line))
@@ -112,7 +108,7 @@ func (h *host) freehand(ctx context.Context) error {
 		return errors.New("sandbox unavailable")
 	}
 	return sandbox.ServeClient(ctx, socket, id, []string{"python", "-I", "/opt/tool.py", "serve"}, func(line []byte) (any, error) {
-		r := h.handle(ctx, line)
+		r := h.dispatch(ctx, line, nil)
 		status := 503
 		switch r.State {
 		case "ok":
@@ -167,7 +163,7 @@ func main() {
 	lines := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	for lines.Scan() {
-		if out.Encode(h.handle(ctx, lines.Bytes())) != nil {
+		if out.Encode(h.dispatch(ctx, lines.Bytes(), nil)) != nil {
 			return
 		}
 	}
