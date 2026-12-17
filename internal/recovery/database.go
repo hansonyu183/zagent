@@ -46,6 +46,10 @@ func (s *Service) Recover(ctx context.Context, target int, id, dir, db string) e
 	if err := s.Targets[target].restore(ctx, id, dir); err != nil {
 		return err
 	}
+	return restoreDatabase(ctx, id, dir, db)
+}
+
+func restoreDatabase(ctx context.Context, id, dir, db string) error {
 	file := filepath.Join(dir, "platform.dump")
 	if _, err := os.Stat(file); err != nil {
 		return err
