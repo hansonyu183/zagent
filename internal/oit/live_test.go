@@ -98,6 +98,9 @@ func TestLiveGrant(t *testing.T) {
 	modify("UPDATE isolated.mup_user SET pwd=(SELECT pwd FROM isolated.mup_user WHERE user_id='manager') WHERE user_id='worker'")
 	old = exchange(east, eg)
 	modify("UPDATE isolated.mup_role_priv SET actions=''")
+	// Reconnect the same identity with a fresh login after MUP changed.
+	login := oittest.LoginAs(t, east.Ledger, east.Operator)
+	must(t, s.Connect(ctx, east, login.Token))
 	probe("east", "catalog", "denied")
 	probe("east", "call", "denied")
 	if exchange(east, eg).CanReadAB {

@@ -1,31 +1,35 @@
 # OIT 工具与权限核查（#43 未完成）
 
-[工单](https://github.com/hansonyu183/zagent/issues/43) · [绑定与授权](oit-identity.md) · [实发授权范围](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/agent-grants.md)
+[工单](https://github.com/hansonyu183/zagent/issues/43) · [绑定与授权](oit-identity.md) · [实发授权范围](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/docs/agent-grants.md)
 
-## 可复核基线
+## 发布契约与按权目录
 
-在干净的 oit-go 检出上运行，OIT_SRC 默认指向相邻仓库。脚本只读指定提交的 git archive，在临时副本通过 Go overlay 观察两个 ServeMux 实际注册，保留原 HandleFunc 调用。默认核对 HEAD，可传完整提交号。版本、模型或路由变化时失败并要求复核。该检查不自动发布工具，也不验证部署站点。
+[上游消费说明](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/contracts/README.md)及同提交的 [manifest](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/contracts/manifest.json)、[service OpenAPI](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/contracts/service.openapi.json)、[browser OpenAPI](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/contracts/browser.openapi.json) 是注册和权限映射来源。ZAgent 不再维护路由副本。
+
+宿主需安装 Git 和 Python 3，指定只由受信部署端控制的本地 Git 发布检出。HEAD 应对应目标服务构建提交，不能指向开发分支。发布端负责核对运行版本和账套装配，随服务切换此检出。上游没有在线版本接口，工具不轮询远端，不读未提交文件。检查命令无需数据库或令牌。
 
 ```sh
-python3 tests/oit/catalog/check.py
-tests/oit/identity.sh
+export OIT_RELEASE_REPO=/path/to/trusted/oit-go-release
+go run ./cmd/oit-tools -contracts
+# 按身份验收环境准备专用 PGHOST 和干净的发布检出
+OIT_SRC="$OIT_RELEASE_REPO" tests/oit/identity.sh contracts
 ```
 
-2026-12-17，oit-go d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20，oit-application-model-27。[逐项清单](../tests/oit/catalog/routes.tsv) 含 135 条浏览器、129 条服务注册，其中 39 对方法和路径模板完全相同。固定注册 135 条，FixtureRouting("ky") 合成配置额外 125 条，启用 AgentGrants 额外 4 条。各账套动态对象、服务装配和数据范围可能不同。未将 264 条注册计作 264 个可用操作。
+目录和调用入口每次解析本地 HEAD。提交变化时，内嵌的[消费程序](../cmd/oit-tools/contracts.py)按同一 SHA 读取三份文件，核对格式、原始摘要、两侧版本和规范化内容版本、浏览器模型、原模板注册计数以及身份和工具的唯一操作、请求、响应及权限约束。通过后一次替换进程内契约，记录提交和版本。缺失、重复、变更不兼容或读取失败时返回 unavailable，不沿用旧许可。未缓存人员权限。登录及重登后首次按模块查目录时实时换取权限，续接同样重建。仅登录而没有离线授权不能取得工具。调用独立重验，不能拿上一次的清单当授权。
 
-- 两种表示共用 /api/v1。服务用 X-OIT-Client 为 service，浏览器带模型版本、账套、会话，写操作遵守 CSRF。按表示、方法、模板和子操作分别核对。浏览器单据工作流的 path=body 表示路由动作与请求动作的对应关系，如 approve 对 check。
-- operations 和 checks 是人工核查索引。字母为 MUP 动作，竖线表示任选，scope 包括对象和数据范围，owner、delegation、workflow 标记归属、委派或流程条件。review 标记 93 行仍有细项待核，包括来源、写入、报表和动态配置。其余行也不能据此发放权限。脚本源码要求专门的管理资格，服务用 If-Match，浏览器用 revision。MUP 角色、成员、组和授权两套动作名、管理范围、基线约束不同，权限项维护不能从服务读路径推导写权。
-- [路由注册](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/cmd/oit/httpapi/router.go)、[权限管理](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/internal/usecase/access.go)、[工作流](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/internal/usecase/approval.go) 和 [会话限制](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/cmd/oit/httpapi/session.go) 可交叉复核。服务 GET sup/v_ab/{key}/{value} 分三个分支，只有 by-number/{number} 获短令牌许可，编号和过账查询均关闭。浏览器同类查询不能替代。
+#235 基线契约版本为 `7a189fea50a04e11468c9312800f5fc6ac1cb57cb91af1ba7be5e4b8eebdc92b`。原模板为服务 129、浏览器 135，39 对同方法同模板。固定 135、合成配置新增 125、授权登记新增 4。服务 AB 原模板拆分后共 131 个服务操作，和浏览器有 40 对同方法同路径。服务侧 129 个及浏览器全部 135 个操作标记 unmapped。仅 service.identity 核实本人，唯一业务工具为 sup.v_ab.by-number，要求 sup/v_ab 的 A 动作和 permissions.canReadAB。编号、过账查询、同路径浏览器操作、权限与脚本管理均关闭。
+
+contracts 套件使用独立回环端口 39435，核对 oit-go 构建提交和干净状态。真实双账套验证首次登录、收权后重登、停管理、短令牌实际过期后续接、单据回读和解绑。独立临时 Git 仓库模拟新版本、损坏及回退，验证同一进程重新加载和拒绝旧契约。合成版本只验证消费行为。
 
 ### 合成路由未覆盖的动态分支
 
-按 [账套目录构造](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/internal/store/catalog.go) 和 [MUP 设计](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/plans/mup-api.md) 核查。以下仅列注册条件，不能补成某个账套已发布的 URL。
+按 [账套目录构造](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/internal/store/catalog.go) 和 [MUP 设计](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/docs/plans/mup-api.md) 核查。以下仅列注册条件，不能补成某个账套已发布的 URL。
 
 | 分支 | 待核对项 |
 | --- | --- |
 | 资料 | 合成配置仅七种。服务侧联系人不注册，资金账户、币种另加 master-data 子路径。浏览器编辑与服务读路径不能合并。逐账套核模块、对象、子资源、写入开关与父记录范围。 |
 | 单据、期初和库存 | 样本含 AB、BB、VA 和 CX、CY。实际单据随凭证类型变化，需核对解析器及操作装配。供应商 DX、DY 和各库存视图依对象登记，另查期初基线、成本和联查目标权限。 |
-| 报表 | [报表注册](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/cmd/oit/httpapi/report.go) 对 ds_edt_io_pair、ds_012 另注册 GET 查询、导出、下钻。实际对象由目录确定，库存下钻按目标、仓库、单据、行定位，应付下钻按账单定位。合成样本只有资格查询和目录，未验证报表数据、底层资格、导出或下钻。 |
+| 报表 | [报表注册](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/cmd/oit/httpapi/report.go) 对 ds_edt_io_pair、ds_012 另注册 GET 查询、导出、下钻。实际对象由目录确定，库存下钻按目标、仓库、单据、行定位，应付下钻按账单定位。合成样本只有资格查询和目录，未验证报表数据、底层资格、导出或下钻。 |
 
 ## 独立进程隔离验证
 
@@ -70,5 +74,5 @@ TestFreehandAB 使用禁网容器、Freehand 0.1.5、真实适配器与独立工
 
 ## 未通过项
 
-1. 上游未发布完整 OpenAPI、逐操作权限映射和可同步的版本化清单。登录资源、原始角色行和管理员标记不足以生成授权。离线仅开放本人会话及上述 AB 读取，缺其他业务、浏览器、脚本、权限管理、报表和写操作的令牌范围。
-2. ZAgent 尚未完成基于上游发布物自动同步、登录与重登全量重建、全部动态对象核对。已验合成客户端和 Freehand 的 AB 只读路径，未验真实付费模型、正式工具包部署、平台审批等待队列和恢复对账。接入共享入口前需与对应模块协调。保留草稿，不关闭 #43。
+1. #235 仅交付部分契约。缺动态账套完整组合、服务装配、请求体子操作及全量人员权限投影。脚本源码、角色与成员管理、报表和写操作等仍缺可用的逐操作权限及离线范围。不得以登录资源、原始角色行、管理员标记或浏览器重叠路径补权。
+2. 当前实现只消费 identity-ab-v1，新增映射需核对适配器后才能开放。未验正式部署、通用工具并存、审批恢复和全量动态对象。合成客户端与 Freehand 为此前版本联验记录，本轮只做发布契约及主机侧验收。保留草稿，不关闭 #43。

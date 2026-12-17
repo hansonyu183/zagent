@@ -4,6 +4,7 @@ cd "$(dirname "$0")/../.."
 : "${PGHOST:?use an isolated local PostgreSQL instance}"
 case "${1:-identity}" in
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
+  contracts) export ZA39_PORT=39435; suite=(-run '^(TestLiveGrant|TestBrowserGuards|TestContractSync)$' ./internal/oit ./cmd/oit-tools) ;;
   freehand)
     : "${ZA43_SOCKET:?set a dedicated test Docker socket}"
     export ZA39_PORT=39434 DOCKER_HOST="unix://$ZA43_SOCKET"
@@ -57,10 +58,18 @@ psql -XqAt -d "$db" -c 'SELECT version()'
 psql -Xq -d "${db}_east" -v ON_ERROR_STOP=1 -v amount=11.25 -f tests/oit/identity.sql
 psql -Xq -d "${db}_west" -v ON_ERROR_STOP=1 -v amount=22.50 -f tests/oit/identity.sql
 case "${1:-identity}" in
-  identity|sandbox|freehand) go build -o "$tmp/" ./cmd/oit-tools ./cmd/zagent ;;
+  identity|sandbox|freehand|contracts)
+    export OIT_RELEASE_REPO="$(cd "${OIT_SRC:-../oit-go}" && pwd)"
+    go build -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
+    ;;
 esac
 (cd "${OIT_SRC:-../oit-go}" && go build -mod=readonly -o "$tmp/oit" ./cmd/oit)
-go version -m "$tmp/oit" | grep -E 'go1\.|vcs\.'
+build=$(go version -m "$tmp/oit" | grep -E 'go1\.|vcs\.')
+echo "$build"
+if [[ ${1:-identity} == contracts ]]; then
+  grep -Fq "vcs.revision=$(git -C "$OIT_RELEASE_REPO" rev-parse HEAD)" <<<"$build"
+  grep -Fq 'vcs.modified=false' <<<"$build"
+fi
 cat >"$tmp/config" <<JSON
 {"listen":"127.0.0.1:$ZA39_PORT","ledgers":[
 {"id":"east","driver":"postgres","schema":"isolated","dsn":"dbname=${db}_east"},
