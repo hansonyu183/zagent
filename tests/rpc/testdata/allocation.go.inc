@@ -47,6 +47,22 @@
 			t.Fatal("missing procurement receipt")
 		}
 		handle(scheduler.Request{Action: "done", ID: k.BatchID, Attempt: k.Attempt, Evidence: reply})
+		var page struct {
+			Items []struct {
+				oit.Allocation
+				Action, VoucherType string
+			}
+		}
+		oittest.CheckAllocationPage(t, &page)
+		var matches []result
+		for _, row := range page.Items {
+			if row.Action == "B" && row.VoucherType == "DB" && row.BillID == 101 {
+				matches = append(matches, result{peer.ID, row.VoucherNumber, row.ItemID, row.Date, row.Amount})
+			}
+		}
+		if len(matches) != 1 || matches[0] != r {
+			t.Fatal("independent C/flows mismatch")
+		}
 		checkpoint(t, "delivered")
 	}
 	if queries != 2 || len(sent) != 1 {

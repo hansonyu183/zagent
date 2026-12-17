@@ -13,8 +13,17 @@ sed -n '/^git clone /,/^PY$/p' "$tmp/src/tests/management/allocation.sh" >"$tmp/
 source "$tmp/setup"
 python3 - <<'PY'
 from pathlib import Path
+# Use the acceptance client's independent login and raw GET, outside the tool.
+with Path("tests/oit/fixture.go").open("a") as f:
+    f.write('''
+func CheckAllocationPage(t *testing.T, out any) {
+    LoginAs(t, "east", "worker").call("ebm/ebm_rep.pay/C/flows?partyId=S1&brandId=B1&from=20260101&through=20260103&limit=100", &bytes.Buffer{}, out)
+}
+''')
 src = Path("tests/oit/testdata/settlement_test.go").read_text()
 src = src[:src.index('first := ask(')].replace('dbname=east', 'dbname=postgres_east')
+# Keep #138's RPC sandbox prerequisite alongside D's department schedule policy.
+src = src.replace('"tool:scheduler": "allow"', '"tool:scheduler": "allow", "tool:shell": "allow"')
 src = src.replace('import (', '''import (
     "github.com/hansonyu183/zagent/adapters/freehand"
     "github.com/hansonyu183/zagent/internal/freehandhost"''')
