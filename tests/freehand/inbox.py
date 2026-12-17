@@ -1,5 +1,6 @@
 """Run the private host adapter across independent processes and a sandbox restart."""
 
+import argparse
 import json
 import os
 import subprocess
@@ -9,14 +10,36 @@ from pathlib import Path
 
 from tests.freehand.acceptance import docker, upload
 from tests.freehand.configuration import offline_sandbox
+from tests.freehand.linked import sql
 from tests.freehand.quota import postgres
 
 
-def fixture(stack):
-    root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
+def private_database(stack, directory):
+    root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=directory))).resolve()
     env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
     env.update(PGHOST=str(root), PGUSER="postgres", PGDATABASE="postgres")
     postgres(stack, root)
+    return root, env
+
+
+def upgrade(stack):
+    _, env = private_database(stack, None)
+    subprocess.run(
+        ["go", "test", "-count=1", "-run", "^TestInboxUpgrade$", "./adapters/freehand"],
+        env=dict(env, ZA40_INBOX_UPGRADE="1"),
+        check=True,
+    )
+    query = """
+    SELECT message_id, native_session, turn, ab_number, ab_selection, payable_filters
+    FROM freehand_messages ORDER BY message_id
+    """
+    assert sql(env, query) == [
+        "a|session|0|||f", "lost||0|||f", "new|||AB1||f", "stop|other|0|||f", "z|session|0|||f",
+    ]
+
+
+def fixture(stack):
+    root, env = private_database(stack, "/tmp")
     box = offline_sandbox(stack, "za40:local")
     print(docker("exec", box, "freehand", "--version"))
     upload(
@@ -85,5 +108,11 @@ def verify(stack):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--upgrade", action="store_true")
+    args = parser.parse_args()
     with ExitStack() as stack:
-        verify(stack)
+        if args.upgrade:
+            upgrade(stack)
+        else:
+            verify(stack)
