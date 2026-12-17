@@ -14,14 +14,21 @@ import subprocess, sys, threading
 from http.server import HTTPServer
 from pathlib import Path
 from chat import Chat
+from codex_probe import Responses
 
-class Capture(Chat):
+class Capture(Chat, Responses):
     def do_POST(self):
         Path("/tmp/request").write_bytes(self.rfile.read(int(self.headers["Content-Length"])))
-        self.stream(None, "recorded")
+        if self.path == "/v1/responses":
+            self.respond(None, "recorded", 1)
+        elif self.path == "/v1/chat/completions":
+            self.stream(None, "recorded")
+        else:
+            self.send_error(404)
 
+Path("/tmp/request").unlink(missing_ok=True)
 with HTTPServer(("127.0.0.1", 8080), Capture) as server:
-    threading.Thread(target=server.handle_request, daemon=True).start()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     sys.exit(subprocess.call(sys.argv[1:]))
 """
 
@@ -31,9 +38,26 @@ def offline_sandbox(stack, image):
         "run", "-d", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", image
     )
     stack.callback(docker, "rm", "-f", name)
-    upload(name, "/tmp/chat.py", Path("tests/frameworks/chat.py").read_text())
+    for script in ("chat.py", "codex_probe.py"):
+        upload(name, "/tmp/" + script, (Path("tests/frameworks") / script).read_text())
     upload(name, "/tmp/capture.py", CAPTURE)
     return name
+
+
+def configuration_fixture(stack):
+    root, env = management(stack, OIT_URL=OIT)
+    govern = governance(root, env)
+    bind(stack, root, env, govern)
+    govern("department", agent="alice", department="sales")
+    govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
+    profiles = {row["id"]: row for row in govern("agents")}
+    assert profiles["alice"]["department"] == "sales" and profiles["bot"]["department"] == "company"
+    return govern, profiles
+
+
+def assert_instructions(snapshot, prompt):
+    assert "\n\n".join(snapshot[k] for k in ("enterprise", "department", "agent")) in prompt
+    assert prompt.count("部门指令-") == prompt.count("个人指令-") == 1
 
 
 def verify(stack, govern, profile, limit):
@@ -59,10 +83,8 @@ def verify(stack, govern, profile, limit):
         body = json.loads(docker("exec", name, "cat", "/tmp/request"))
         assert body["model"] == model
         assert body["max_tokens"] == snapshot["native"]["max_output_tokens"]
-        instructions = "\n\n".join(snapshot[k] for k in ("enterprise", "department", "agent"))
         prompt = "\n".join(m["content"] for m in body["messages"] if isinstance(m["content"], str))
-        assert instructions in prompt
-        assert prompt.count("部门指令-") == prompt.count("个人指令-") == 1
+        assert_instructions(snapshot, prompt)
         return result["session"]
 
     session = check("probe-" + agent)
@@ -80,14 +102,8 @@ def verify(stack, govern, profile, limit):
 
 if __name__ == "__main__":
     with ExitStack() as stack:
-        root, env = management(stack, OIT_URL=OIT)
-        govern = governance(root, env)
-        bind(stack, root, env, govern)
-        govern("department", agent="alice", department="sales")
-        govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
+        govern, profiles = configuration_fixture(stack)
         for agent in AGENTS:
             govern("model", agent=agent, model="probe-" + agent, key="local", rate=2)
-        profiles = {row["id"]: row for row in govern("agents")}
-        assert profiles["alice"]["department"] == "sales" and profiles["bot"]["department"] == "company"
         verify(stack, govern, profiles["alice"], 256)
         verify(stack, govern, profiles["bot"], 512)
