@@ -1,4 +1,4 @@
-// Compiled only in the temporary integration tree with B's reference client.
+// Run by the isolated Freehand and RPC AB acceptance fixtures.
 package ab_test
 
 import (
@@ -9,10 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
 	"github.com/hansonyu183/zagent/adapters/freehand/firstsend"
+	"github.com/hansonyu183/zagent/adapters/rpc"
+	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/sandbox"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -31,6 +36,7 @@ func TestAB(t *testing.T) {
 	private, err := pgxpool.New(ctx, "dbname=inbox")
 	check(err)
 	defer private.Close()
+	target, socket := os.Getenv("ZA49_TARGET"), os.Getenv("ZAGENT_SOCKET")
 	path := os.Getenv("ZA40_PREPARED")
 	_, err = os.Stat(path)
 	fresh := os.IsNotExist(err)
@@ -39,6 +45,9 @@ func TestAB(t *testing.T) {
 		check(err)
 		cmd := exec.CommandContext(ctx, os.Getenv("PGHOST")+"/sign", "-test.run=^TestPrepareSigned$")
 		cmd.Env = []string{"PGHOST=" + os.Getenv("PGHOST"), "PGUSER=postgres", "PGDATABASE=channel", "ZA40_WEST=" + name + "_west", "ZA40_KEY=" + os.Getenv("ZA40_KEY"), "ZA40_PREPARED=" + path}
+		if target != "" {
+			cmd.Env = append(cmd.Env, "ZA49_HOLD=1")
+		}
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		check(cmd.Run())
 	}
@@ -58,10 +67,30 @@ func TestAB(t *testing.T) {
 	if !allow && !partial {
 		expected = expected[:1]
 	}
+	if target != "" && fresh {
+		// The disposable ledger has a single synthetic buyer. Preserve #69's
+		// reader template while composing the same RPC shell policy as #113.
+		_, err = platform.Exec(ctx, `INSERT INTO gov_templates VALUES('runtime','{"tool:shell":"allow"}');
+ INSERT INTO gov_assignments VALUES('department:test','runtime')`)
+		check(err)
+	}
+	var started time.Time
 	r := firstsend.Receiver{Platform: platform, MessageKey: pub,
-		CheckSource: func(_ context.Context, s freehand.Scope, _, _, _ string) error {
+		CheckSource: func(ctx context.Context, s freehand.Scope, purpose, _, _ string) error {
 			if s != (freehand.Scope{Ledger: "west", Operator: "worker", Agent: "buyer"}) {
 				return errors.New("wrong scope")
+			}
+			if target != "" && purpose == "deliver" {
+				return pgx.BeginFunc(ctx, platform, func(tx pgx.Tx) error {
+					policies, err := governance.Policies(ctx, tx, []string{s.Agent})
+					if err != nil {
+						return err
+					}
+					if !policies[s.Agent].AllowsCall("shell") {
+						return governance.Forbidden
+					}
+					return nil
+				})
 			}
 			return nil
 		},
@@ -80,6 +109,20 @@ func TestAB(t *testing.T) {
 		calls++
 		if agent != "buyer" {
 			t.Fatal("wrong agent")
+		}
+		if target != "" {
+			command := rpc.Command(socket, target)
+			if calls == 1 {
+				id, code := sandbox.OwnedID(ctx, socket, agent)
+				if !fresh || code != 200 || id != target || command(ctx, agent) != nil {
+					t.Fatal("expected pinned cold target")
+				}
+				if code := sandbox.Wake(ctx, platform, socket, agent); code != 204 {
+					t.Fatal("wake", code)
+				}
+				started = sandbox.StartedAt(ctx, socket, agent, target)
+			}
+			return command(ctx, agent)
 		}
 		return exec.CommandContext(ctx, "docker", "exec", "-i", os.Getenv("ZA40_INBOX_BOX"), "python", "/tmp/capture.py", "python", "-I", "/opt/freehand-runtime.py")
 	}}
@@ -103,6 +146,15 @@ func TestAB(t *testing.T) {
 			t.Fatal("missing checker accepted")
 		}
 	}
+	if target != "" {
+		if partial {
+			held := batch[4]
+			if r.DeliverPrepared(ctx, held.Message, held.Deliver) == nil || checks != len(expected) {
+				t.Fatal("first delivery after revocation bypassed source check")
+			}
+		}
+		batch = batch[:4]
+	}
 	for i, signed := range batch {
 		var m freehand.Message
 		check(json.Unmarshal(signed.Message, &m))
@@ -111,13 +163,20 @@ func TestAB(t *testing.T) {
 		if (err == nil) != allow || checks != before+len(expected) {
 			t.Fatalf("delivery %d allow=%t checks=%d err=%v", i, allow, checks, err)
 		}
+		want := "recorded"
+		if target != "" && i >= 2 {
+			want = "continued"
+		}
 		got, err := r.Read(ctx, m.MessageID, m.ConversationID, signed.Read)
-		if (err == nil) != allow || allow && got != "recorded" || !allow && got != "" || checks != before+2*len(expected) {
+		if (err == nil) != allow || allow && got != want || !allow && got != "" || checks != before+2*len(expected) {
 			t.Fatalf("read %d allow=%t checks=%d err=%v", i, allow, checks, err)
 		}
 	}
 	if fresh && calls != 2 || !fresh && calls != 0 {
 		t.Fatal("execution count", calls)
+	}
+	if target != "" && fresh && (started.IsZero() || !sandbox.StartedAt(ctx, socket, "buyer", target).Equal(started)) {
+		t.Fatal("hot delivery changed sandbox generation")
 	}
 	t.Log("allow", allow, "partial", partial, "executions", calls, "source checks", checks)
 }
