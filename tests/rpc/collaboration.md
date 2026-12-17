@@ -69,12 +69,19 @@ tests/rpc/collaboration.sh --signed
 
 ## #56 同一 Agent 的上下文交接（独立准备）
 
-主线 46f2034，仅在临时归档组合 #89 d28af43。OIT_SRC 指向备有 afb98ec 的只读 oit-go 仓库。沿用 #114 合成沙箱策略，使用专用空引擎、ZAGENT_SOCKET 和空闲回环端口 39495。构建 `docker build -t za40:local adapters/freehand` 和 `docker build --build-arg FRAMEWORK=pi -t za56:pi adapters/rpc` 后运行 [tests/rpc/context.sh](context.sh)。结束删除两个专用镜像。
+[正式宿主调用与边界](../../docs/rpc.md#同一-agent-的-ab-上下文交接)。从 46f2034 接续，仅验收时临时组合 #89 d28af43 历史采集及 #140 ef69661 的 Pi 安装准备段。OIT_SRC 指向备有 afb98ec 的只读 oit-go 仓库。准备专用空引擎、ZAGENT_SOCKET、DOCKER_HOST、全新 buyer 配额卷和空闲回环端口 39495。按上节构建同版本镜像，使用下列标签，结束销毁专用镜像及测试卷。
 
-- 同一 west 账套的 worker 本人绑定 buyer。复用 #89 签名消息、Freehand 三轮历史采集、同步索引和真实 AB 现权复核。以消息指纹、会话、轮次、主体及原回复核对近期问答。撤权前同时输入 AB-1、AB-2 两份资料、继承 AB-1 的跟进回复、混合归纳及仅依赖 AB-2 的摘要。
-- 限制提交后，独立 API 查 AB-1 返回 404，账套 SQL 仍见原单和角色，渠道及收件箱指纹、历史来源映射仍在。临时宿主逐项核对来源，失权项整条丢弃。调用 SummarizeAB 时再次核对保留来源。Pi 和返回的 Freehand 均开新会话，不导入其他框架的私有状态。
-- 采用 #140 的实际请求体核对方式。Pi 输入仅保留 AB-2 问答和独立摘要，Freehand 回程只保留同一问答与 Pi 新进度。两个方向均未收到 AB-1 原文、跟进内容或混合归纳。真实 Freehand 0.1.5 和 Pi 1.10.0、独立断网沙箱和合成身份，推理为回环模拟。
-- 仅验证受信测试宿主的内容筛选和新轮次输入。正式宿主尚需在切换前确认同步和工作进度、选择并启用对应安装、持久保留带来源的最新进度和未决记录、失败时恢复及告警。未验证管理切换、文件或任务恢复、长期记忆、六向矩阵及真实模型。回程接到新进度仅为本次输入证据，未证明旧工作区可安全恢复。
+```sh
+docker build -t za40:local adapters/freehand
+docker build --build-arg FRAMEWORK=pi -t za56:pi adapters/rpc
+docker build -f internal/sandbox/rpc.Dockerfile --build-arg BASE=za56:pi --build-arg FRAMEWORK=pi -t za56:install internal/sandbox
+docker build -f tests/runtime/host.Dockerfile --build-arg BASE=za56:install -t za56:host .
+tests/rpc/context.sh
+```
+
+- west 账套 worker 本人绑定 buyer。Freehand 三轮签名消息、历史同步及来源映射沿用 #89。撤权前同时输入 AB-1、AB-2 问答、继承 AB-1 的跟进、混合归纳及仅依赖 AB-2 的摘要。限制提交后独立 API 查 AB-1 返回 404，账套 SQL 仍见原单及角色，渠道和收件指纹、历史轮次映射保留。
+- 98b25ff 已验证断网双向输入。正式入口增量验收由 zagent-first-install 安装 Pi 并回读已生效配置，调用 freehandhost.HandoffAB。错版和改写问题都被拒绝。Pi 的唯一请求只含 AB-2 问答及独立摘要。返回时原隔离 Freehand 经 Inbox.HandoffAB 接收同一问答和 Pi 新进度。实际请求均未携带 AB-1 原文、跟进或混合摘要。
+- 真实 Freehand 0.1.5、Pi 1.10.0 和独立断网沙箱，合成身份及回环模拟推理。仅 Pi 走正式已安装目标，原 Freehand 为 #89 私有测试实例。未执行管理切换、迁移原工作区或故障回退。仅验证回程输入保留最新进度，未证明旧状态恢复安全。
 
 ## 业务 5 按实际派发链汇报
 

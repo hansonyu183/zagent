@@ -211,3 +211,16 @@ ZA49_TEST_FRAMEWORK="$f" ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:
 - 生产网关、真实供应商、已有工作区的跨框架迁移仍待验证。
 - #46 仍需正式 OIT 客户端和渠道传输验收。个人微信、企业微信的身份、直达、唤醒与去重尚未联验。结果未知时只按原 ID 对账，原生线程续接不能证明业务完成。
 - #51 四种组合及撤回见[固定组合联验](../tests/rpc/collaboration.md)。受信宿主在提交登记后用 TaskRuns 运行任务，按任务 UUID、执行方、批次和轮次中断。调用方负责准入和回送前复核。真实员工意图、渠道和 OIT 业务读写未验。
+
+## 同一 Agent 的 AB 上下文交接
+
+受信宿主在目标完成安装、已准入本次工作并保存操作检查点后，可调用 [freehandhost.HandoffAB](../internal/freehandhost/command.go)。这是进程内 Go 入口，不提供 HTTP、CLI 或自动切换。调用示意如下。
+
+```go
+progress, err := freehandhost.HandoffAB(ctx, platform, inbox, appliedTarget, recent, summaries...)
+```
+
+- `appliedTarget` 取自目标的 governance.ReadConfiguration。宿主替换传入 Inbox 的 Command，在已安装命令的准入事务内比对 Agent、框架、生效版本、摘要，沿用已登记容器、调度及启动代次校验。模型调用在事务外进行。
+- 使用独立私有 Inbox 数据库。受信 Current 每次按原消息及会话认证本人并解析现有绑定，CheckAB 逐单复核来源现权。recent 为上层从最新同步进度选定的原始交付消息，按顺序提供。宿主用原收件指纹、身份、会话和完成回复核对原问，不从模型重建历史。仅处理有 AB 来源的上下文，无法确认来源的内容不得交付。
+- summaries 只能来自受信 Inbox 的 CopyAB、SummarizeAB 或先前交接结果。任一依赖失权则整条剔除，保留项进入新会话前再次核权。progress 是带来源的进程内副本，可供下一次交接使用，不暴露原文读取口。结果未知时先对账，调用本身不负责持久去重。
+- 上层仍需确认最新同步与未决工作、交接目标安装及持久进度、恢复或回退。SaveFramework 仅推进期望配置，UpdateStopped 要求原容器匹配目标镜像，均不能独自完成跨镜像迁移。尚无管理员切换流程调用本入口。[定向验收](../tests/rpc/collaboration.md#56-同一-agent-的上下文交接独立准备)区分已安装目标和隔离回程。
