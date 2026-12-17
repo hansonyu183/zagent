@@ -44,7 +44,7 @@ func TestTransferHistory(t *testing.T) {
 		t.Helper()
 		raw, e := json.Marshal(q)
 		check(e)
-		r := (scheduler.Queue{DB: pool}).Handle(ctx, "bob", q.Action != "claim" && q.Action != "plan", raw)
+		r := (scheduler.Queue{DB: pool}).Handle(ctx, "bob", q.Action == "signal" || q.Action == "resume" || q.Action == "tick", raw)
 		if r.Code != code {
 			t.Fatalf("%s: got %d want %d", q.Action, r.Code, code)
 		}
@@ -75,8 +75,6 @@ func TestTransferHistory(t *testing.T) {
 	call(transfer, "transfer", original, spec, 403)
 	call(transfer, "transfer", admin, spec, 200)
 	check(commit(func(tx pgx.Tx) error { return collaboration.Decide(ctx, tx, request, f.Users["alice"], "approved") }))
-	// The original host must not turn a late reply into queued work.
-	queue(db, reply, 403)
 	control := queue(db, scheduler.Request{Action: "claim"}, 200).(scheduler.Batch)
 	if control.Plan != "keep" {
 		t.Fatal("transferred batch claimed")
@@ -93,8 +91,8 @@ func TestTransferHistory(t *testing.T) {
 	for _, phase := range []string{"before", "after"} {
 		if phase == "after" {
 			call(s.confirmTransfer, "accept", recipient, acceptance{Transfer: spec.ID, Task: task.TaskID}, 200)
-			queue(db, reply, 403)
 		}
+		queue(db, reply, 403)
 		idle(db)
 		check(db.QueryRow(ctx, `SELECT 1 FROM collaboration_current_tasks t
  JOIN collaboration_tasks a USING(id) JOIN collaboration_requests r ON r.task_id=t.id
