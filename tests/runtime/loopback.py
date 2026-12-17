@@ -2,7 +2,9 @@
 import json
 import re
 import ssl
+import time
 from http.server import HTTPServer
+from pathlib import Path
 
 from chat import Chat
 from codex_probe import Responses
@@ -27,11 +29,20 @@ class Gateway(Chat, Responses):
             (task, phase, value), = re.findall(rb"collab:([a-z0-9-]+):(work|return):([a-z0-9-]+)", data)
             with open("/workspace/collab.calls", "ab") as log:
                 log.write(b" ".join((task, phase, value)) + b"\n")
+            if task.endswith(b"-late") and phase == b"work":
+                # Hold this inference until the independent observer sees cancellation.
+                for _ in range(100):
+                    if Path("/workspace/release").exists():
+                        break
+                    time.sleep(.1)
+                else:
+                    raise TimeoutError
             reply = "pong-" + task.decode() if phase == b"work" else "received"
+            command = "echo $$ > running; sleep 45; touch late" if value == b"interrupt" else None
             if self.path == "/v1/responses":
-                return self.respond(None, reply, 1)
+                return self.respond(command, reply, 1)
             assert self.path == "/v1/chat/completions"
-            return self.stream(None, reply)
+            return self.stream(command, reply)
         if self.path == "/v1/responses":
             assert b"cold-marker" in data
             return self.respond(None, "continued" if b"hot-marker" in data else "recorded", 1)
