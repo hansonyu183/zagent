@@ -28,7 +28,38 @@
 	oldTurn := current
 	oldTurn.Attempt = original.Attempt
 	send(oldTurn, top, expected, false)
-	send(current, top, expected, false)
+	send(current, top, expected, true)
+	unrelated := take(attach(root, "manager", "worker", "sibling", true))
+	send(current, unrelated, expected, false)
+	finish(unrelated)
+
+	// Isolate denial checks in separate transactions on the same live lease.
+	blocked := func(change func(pgx.Tx) error) {
+		t.Helper()
+		tx, e := db.Begin(ctx)
+		check(e)
+		defer tx.Rollback(ctx)
+		check(change(tx))
+		e = dispatch.DeliverReport(ctx, tx, current, top, func() error {
+			t.Fatal("unauthorized handoff")
+			return nil
+		})
+		if !errors.Is(e, governance.Forbidden) {
+			t.Fatal("unexpected denial", e)
+		}
+	}
+	for _, operator := range []string{"peer", "manager"} {
+		blocked(func(tx pgx.Tx) error {
+			return oit.DisableIn(ctx, tx, oit.Binding{Agent: agents[operator], Identity: oit.Identity{Ledger: "east", Operator: operator}})
+		})
+		blocked(func(tx pgx.Tx) error {
+			if _, e := governance.SaveTemplate(ctx, tx, governance.Template{Name: "stop", Rules: map[string]string{"tool:scheduler": "deny"}}); e != nil {
+				return e
+			}
+			_, e := governance.Assign(ctx, tx, governance.Assignment{Scope: "agent:" + agents[operator], Template: "stop"})
+			return e
+		})
+	}
 
 	var notices []dispatch.Execution
 	check(dispatch.WithdrawAndNotify(ctx, db, top.Agent, original.Task, func(n dispatch.Execution) {
@@ -38,8 +69,9 @@
 		t.Fatalf("withdrawal got %+v, want %+v", notices, current)
 	}
 	check(db.QueryRow(ctx, "SELECT 1 FROM scheduler_batches WHERE id=$1 AND state='cancelled'", original.Batch).Scan(nil))
+	send(current, top, expected, false)
 	control := take(attach(root, "manager", "lead", "unmoved", true))
 	send(control, top, expected, true)
 	finish(control)
-	t.Log("withdrawal matched recipient and current attempt, no transferred report released")
+	t.Log("only the current recipient reported to the original parent, withdrawal blocked late results")
 }
