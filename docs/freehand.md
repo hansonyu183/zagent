@@ -23,6 +23,14 @@
 - stdout 为当前用户的私有 JSON 行，含 session、model_call、tool_start、tool_end、text 增量及 completed 最终回复。stderr 为操作日志，正常完成含模型及会话累计用量。按会话取差额，未知美元费用返回 null。不要把正文或原生轨迹送入管理日志。当前轮取消时由可信调用端向该轮适配进程发送 SIGINT，等 cancelled 和退出码 130。失败为 failed 和退出码 1，核实在途副作用后再决定是否续办。
 - 升级先停止旧容器，保留私卷和配置备份，以固定新版镜像挂原卷并重新提供快照。用 session 续接并核对结果，不能同时运行两个版本。验证失败暂停并恢复升级前卷及镜像。此处只演练同一 Agent 保卷换镜像，未改变 A1 的容器或网络契约。
 
+## 本地单轮接收（#40，供 #46 准备）
+
+[Inbox](../adapters/freehand/inbox.go) 只供 Agent 受信宿主进程内调用。宿主在独立私有 PostgreSQL 库一次安装 Schema，所有调用共享同一持久库，换版保留记录。不得把库交给沙箱或管理服务。Current 每次按 deliver 或 read 核实当前身份、绑定、目标启用、策略和相关来源权限（含续接历史或回读结果），缺少证明时拒绝。Command 只按已核定的 Agent 定位上述单轮入口。
+
+- Deliver 仅支持 chat 或 business 纯文本，沿用首次入口，暂拒非空 context 与 replyTo。认证账套、操作员和 messageId 唯一，登记时固定目标、conversationId 及入口与正文摘要。提交后才启动。已完成的同一交付返回成功，异内容或目标、会话冲突返回 ErrConflict。Read 按原消息及会话回读回复，原生 ID 留在宿主与沙箱间。
+- 未决记录阻止同会话新轮次。ErrUnknown 只用原 ID 对账，不换号或自动重发。没有记录也不证明未接收。尚无未决裁定与业务回读，不能据此恢复业务操作。
+- 专用引擎构建 `docker build -t za40:local adapters/freehand` 后执行 [`python3 -B -m tests.freehand.inbox`](../tests/freehand/inbox.py)。真实 Freehand 0.1.5、独立 PostgreSQL、合成身份与回环模拟推理。未开放网络接收、未接外部证明或真实来源复核，未完成 #46 联验。
+
 ## 受信宿主校验与原生加载回执（#40）
 
 宿主发布对象为 `agentId/framework/version/digest/snapshot`。只将 `snapshot` 安装为上面的 JSON 文件，其中 `agent` 是指令。目标标识、框架选择、发布版本和预期摘要留在宿主。D 持久化、审计并管理 desiredVersion，A 核对目标并管理安装及 installedVersion。以下是 C 的两个独立入口。
