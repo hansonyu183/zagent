@@ -221,8 +221,12 @@ func (f FreehandInstaller) CheckClient(ctx context.Context, tx pgx.Tx, agent str
 	if err != nil {
 		return err
 	}
+	return c.checkBoot(id, started)
+}
+
+func (c container) checkBoot(id string, started time.Time) error {
 	if c.ID != id || started.IsZero() || !runningSince(c).Equal(started) {
-		return errors.New("task client boot changed")
+		return errors.New("client boot changed")
 	}
 	return nil
 }
@@ -247,6 +251,11 @@ func (f FreehandInstaller) installed(ctx context.Context, tx pgx.Tx, agent strin
 	c, code := m.inspect(ctx, agent)
 	if code != 200 || c.Image != f.Image || imageFramework(c.Config.Labels) != f.framework() {
 		return container{}, errors.New("unexpected installation target")
+	}
+	if expected, ok := ctx.Value(observedBoot{}).(Observation); ok {
+		if expected.version != version || c.checkBoot(expected.id, expected.started) != nil {
+			return container{}, errors.New("stale delivery probe")
+		}
 	}
 	tag, err := tx.Exec(ctx, "SELECT 1 FROM sandbox_installations WHERE agent=$1 AND container_id=$2 AND version=$3 AND digest=$4", agent, c.ID, version, digest)
 	if err != nil || tag.RowsAffected() != 1 {
