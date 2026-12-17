@@ -59,6 +59,10 @@ func TestPersonalWake(t *testing.T) {
 		state, err := freehandhost.Status(ctx, db, user)
 		ready.AdapterReady = phase == "hot"
 		check(state, err, ready)
+	case "revoked":
+		if _, err := freehandhost.Wake(ctx, db, user); !errors.Is(err, governance.Forbidden) {
+			t.Fatal("shell revocation not enforced", err)
+		}
 	case "pending":
 		if _, err := freehandhost.Status(ctx, db, user); !errors.Is(err, governance.Conflict) {
 			t.Fatal("stale status not refused", err)

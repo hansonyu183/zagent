@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
+	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -46,7 +47,7 @@ func inspectSelf(ctx context.Context, platform *pgxpool.Pool, id oit.Identity, w
 	if err != nil {
 		return freehand.Scope{}, empty, err
 	}
-	state, err := installer().CheckInstalled(ctx, tx, scope.Agent, c.AppliedVersion, c.Digest, c.Model, wake)
+	state, err := governance.Deployment(c.Framework).CheckInstalled(ctx, tx, scope.Agent, c.AppliedVersion, c.Digest, c.Model, wake)
 	if err != nil {
 		return freehand.Scope{}, empty, err
 	}

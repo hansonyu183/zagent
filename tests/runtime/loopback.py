@@ -4,6 +4,7 @@ import ssl
 from http.server import HTTPServer
 
 from chat import Chat
+from codex_probe import Responses
 
 
 class Loopback(HTTPServer):
@@ -17,9 +18,12 @@ class Loopback(HTTPServer):
         return tls.wrap_socket(sock, server_side=True), peer
 
 
-class Gateway(Chat):
+class Gateway(Chat, Responses):
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/v1/responses":
+            assert b"cold-marker" in data
+            return self.respond(None, "continued" if b"hot-marker" in data else "recorded", 1)
         assert self.path == "/v1/chat/completions"
         if b"fresh-marker" in data:
             messages = json.loads(data)["messages"]

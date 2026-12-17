@@ -11,16 +11,23 @@ from tests.scheduler.acceptance import wait
 from tests.tools.acceptance import docker, http
 
 
-def prepare(stack, agent):
+def prepare(stack, agent, framework="freehand"):
     assert not docker("ps", "-aq")
     settings = {k: os.environ[k] for k in ("ZAGENT_SOCKET", "ZAGENT_IMAGE")}
-    settings["ZAGENT_FREEHAND_GATEWAY"] = "https://gateway.test/v1"
-    root, env = management(stack, OIT_URL=OIT, **settings)
+    if framework == "freehand":
+        settings["ZAGENT_FREEHAND_GATEWAY"] = "https://gateway.test/v1"
+    else:
+        settings["ZAGENT_RPC_GATEWAY"] = "https://gateway.test/v1"
+        settings["ZAGENT_" + framework.upper() + "_IMAGE"] = settings["ZAGENT_IMAGE"]
+    root, env = management(stack, directory=None, OIT_URL=OIT, **settings)
     govern = governance(root, env)
     bind(stack, root, env, govern)
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
     govern("model", agent=agent, key="local", model="probe", rate=2)
-    govern("framework", agent=agent, framework="freehand", native={}, expectedVersion=0)
+    if framework != "freehand":
+        from tests.rpc.acceptance import shell_fixture
+        shell_fixture(govern, [agent])
+    govern("framework", agent=agent, framework=framework, native={}, expectedVersion=0)
     desired = govern("configuration", agent=agent)
     assert desired["desiredVersion"] == 1 and not desired.get("appliedVersion")
     subprocess.run(["go", "build", "-o", root / "first", "./cmd/zagent-first-install"], check=True)
