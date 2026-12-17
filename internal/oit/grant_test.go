@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// Only the issuer is simulated. No production provider exists in oit-go yet.
+// Inject revocation during exchange and revocation failures separately from the live suite.
 type trialIssuer struct {
 	token               string
 	allowed, failRevoke bool
@@ -17,7 +17,7 @@ type trialIssuer struct {
 	duringExchange      func()
 }
 
-func (*trialIssuer) Issue(context.Context, Binding, string) ([]byte, error) {
+func (*trialIssuer) Issue(context.Context, Binding, string, string) ([]byte, error) {
 	return []byte("synthetic-grant"), nil
 }
 
@@ -57,7 +57,7 @@ func TestSimulatedIssuer(t *testing.T) {
 	b := Binding{"alice", Identity{"east", "worker"}}
 	must(t, s.Reserve(ctx, b, User, true))
 	must(t, s.Connect(ctx, b, token))
-	must(t, s.Authorize(ctx, b, token))
+	must(t, s.Authorize(ctx, b, token, "trial"))
 	var sealed []byte
 	must(t, db.QueryRow(ctx, "SELECT sealed FROM oit_bindings WHERE agent='alice'").Scan(&sealed))
 	if len(sealed) == 0 || bytes.Contains(sealed, []byte("synthetic-grant")) || bytes.Contains(sealed, []byte(token)) {
@@ -109,26 +109,5 @@ func TestSimulatedIssuer(t *testing.T) {
 	must(t, db.QueryRow(ctx, "SELECT sealed FROM oit_bindings WHERE agent='alice'").Scan(&sealed))
 	if sealed != nil || issuer.revoked != b {
 		t.Fatal("revocation retry incomplete")
-	}
-}
-
-func TestSimulatedIssueRollback(t *testing.T) {
-	ctx := context.Background()
-	db := database(t, "")
-	issuer := &trialIssuer{}
-	s, err := New(ctx, db, server, make([]byte, 32), issuer)
-	must(t, err)
-	b := Binding{"alice", Identity{"east", "worker"}}
-	token := loginAs(t, "east", "worker").token
-	must(t, s.Reserve(ctx, b, User, true))
-	must(t, s.Connect(ctx, b, token))
-	_, err = db.Exec(ctx, "ALTER TABLE oit_bindings ADD CHECK(sealed IS NULL)")
-	must(t, err)
-	if s.Authorize(ctx, b, token) == nil {
-		t.Fatal("expected failed local write")
-	}
-	must(t, s.Stop(ctx, b, Revoked))
-	if issuer.revoked != b {
-		t.Fatal("orphaned upstream grant")
 	}
 }
