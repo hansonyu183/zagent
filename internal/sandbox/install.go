@@ -1,0 +1,164 @@
+package sandbox
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"os/exec"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Publication is the host envelope. Only Snapshot crosses into the volume.
+type Publication struct {
+	AgentID   string          `json:"agentId"`
+	Framework string          `json:"framework"`
+	Version   int64           `json:"version"`
+	Digest    string          `json:"digest"`
+	Snapshot  json.RawMessage `json:"snapshot"`
+}
+
+type Installation struct {
+	AgentID          string `json:"agentId"`
+	ContainerID      string `json:"containerId"`
+	Image            string `json:"image"`
+	Framework        string `json:"framework"`
+	InstalledVersion int64  `json:"installedVersion"`
+	Digest           string `json:"digest"`
+	Model            string `json:"model"`
+	FrameworkVersion string `json:"frameworkVersion"`
+	Valid            bool   `json:"valid"`
+	Loaded           bool   `json:"loaded"`
+}
+
+// Image is the immutable local Docker image ID, never a tag supplied by a caller.
+type FreehandInstaller struct{ Socket, Image, Adapter, Gateway, FrameworkVersion string }
+
+type configurationReceipt struct {
+	Type, Digest, Model, FrameworkVersion string
+	Valid, Loaded                         bool
+}
+
+func verifyConfiguration(cmd *exec.Cmd, digest string, load bool) (configurationReceipt, error) {
+	var r configurationReceipt
+	out, err := cmd.Output()
+	if err != nil || json.Unmarshal(out, &r) != nil || r.Type != "configuration" || !r.Valid || r.Loaded != load || r.Digest != digest || digest == "" {
+		return r, errors.New("Freehand configuration not confirmed")
+	}
+	return r, nil
+}
+
+func (f FreehandInstaller) docker(ctx context.Context, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "docker", append([]string{"-H", "unix://" + f.Socket}, args...)...)
+}
+
+//go:embed publish.py
+var writer string
+
+// stage waits for the writer's atomic rename, not just Docker startup.
+// EOF (including a disconnected host) requests rollback.
+func (f FreehandInstaller) stage(ctx context.Context, volume string, raw json.RawMessage, confirm func() error) error {
+	// Let the writer finish rollback even if validation is cancelled.
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 35*time.Second)
+	defer cancel()
+	cmd := f.docker(finish, "run", "--rm", "-i", "--pull=never", "--network=none",
+		"--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--user=0:0",
+		"--pids-limit=16", "--memory=64m", "--cpus=1", "--mount", "type=volume,src="+volume+",dst="+configDir,
+		"--entrypoint=python", f.Image, "-I", "-c", writer)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	if err = json.NewEncoder(in).Encode(raw); err == nil {
+		line, _ := bufio.NewReader(out).ReadString('\n')
+		if line != "ready\n" {
+			err = errors.New("configuration volume unavailable")
+		} else if err = confirm(); err == nil {
+			_, err = io.WriteString(in, "commit\n")
+		}
+	}
+	in.Close()
+	done := cmd.Wait()
+	if err != nil {
+		return err
+	}
+	return done
+}
+
+// Install is called by the trusted publisher holding the desired revision
+// and current governance authorization in tx. Roll back tx on any error.
+// This receipt never records or implies appliedVersion.
+func (f FreehandInstaller) Install(ctx context.Context, tx pgx.Tx, p Publication, model string) (Installation, error) {
+	var empty Installation
+	if p.Framework != "freehand" || !ValidAgentID(p.AgentID) || p.Version < 1 || f.FrameworkVersion == "" {
+		return empty, errors.New("invalid publication")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	validate := exec.CommandContext(ctx, "python3", "-I", f.Adapter, "--validate", model, f.Gateway)
+	validate.Stdin = bytes.NewReader(p.Snapshot)
+	if _, err := verifyConfiguration(validate, p.Digest, false); err != nil {
+		return empty, err
+	}
+	if _, code := lockSchedule(ctx, tx, p.AgentID, true); code != 200 {
+		return empty, errors.New("sandbox held or unavailable")
+	}
+	m := newManager(f.Socket, f.Image)
+	defer m.client.CloseIdleConnections()
+	c, code := m.inspect(ctx, p.AgentID)
+	volume, ok := c.volumes(p.AgentID)
+	if code != 200 || !ok || volume == "" || c.Image != f.Image || c.Config.User != "agent" ||
+		!c.HostConfig.ReadonlyRootfs || c.HostConfig.NetworkMode != "none" || c.State.Status != "running" {
+		return empty, errors.New("untrusted or unavailable Freehand sandbox")
+	}
+	var v struct {
+		Driver          string
+		Labels, Options map[string]string
+	}
+	if m.engine(ctx, "GET", "volumes/"+volume, nil, decode(&v)) != 200 || v.Labels[owner] != p.AgentID || v.Driver != "local" || len(v.Options) != 0 {
+		return empty, errors.New("untrusted configuration volume")
+	}
+	var loaded configurationReceipt
+	// Reserve the version before exposing any bytes. A savepoint removes
+	// this provisional record on failure, including a rejected native load.
+	err := pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error {
+		tag, err := inner.Exec(ctx, `INSERT INTO sandbox_installations VALUES($1,$2,$3,$4)
+ ON CONFLICT(agent) DO UPDATE SET container_id=$2,version=$3,digest=$4
+ WHERE sandbox_installations.version<$3 OR (sandbox_installations.version=$3 AND sandbox_installations.digest=$4)`, p.AgentID, c.ID, p.Version, p.Digest)
+		if err != nil || tag.RowsAffected() != 1 {
+			return errors.New("stale or conflicting installation")
+		}
+		return f.stage(ctx, volume, p.Snapshot, func() error {
+			var err error
+			loaded, err = verifyConfiguration(f.docker(ctx, "exec", c.ID, "python", "-I", "/opt/freehand-runtime.py", "--load"), p.Digest, true)
+			if err != nil || loaded.Model != model || loaded.FrameworkVersion != f.FrameworkVersion {
+				return errors.New("native Freehand load mismatch")
+			}
+			actual, status := m.inspect(ctx, p.AgentID)
+			if status != 200 || actual.ID != c.ID || actual.State.Status != "running" || actual.State.StartedAt != c.State.StartedAt {
+				return errors.New("sandbox changed during installation")
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return empty, err
+	}
+	return Installation{
+		AgentID: p.AgentID, ContainerID: c.ID, Image: c.Image, Framework: p.Framework,
+		InstalledVersion: p.Version, Digest: loaded.Digest, Model: loaded.Model,
+		FrameworkVersion: loaded.FrameworkVersion, Valid: loaded.Valid, Loaded: loaded.Loaded,
+	}, nil
+}

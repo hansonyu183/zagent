@@ -87,15 +87,24 @@ func (m *manager) routes(isAdmin func(*http.Request) bool) http.Handler {
 	})
 }
 
+type mount struct {
+	Name, Destination, Type string
+	RW                      bool
+}
+
 type container struct {
 	ID, Image  string
-	Mounts     []struct{ Name, Destination, Type string }
+	Mounts     []mount
 	HostConfig struct {
 		resources
 		ReadonlyRootfs bool
+		NetworkMode    string
 	}
-	Config struct{ Labels map[string]string }
-	State  struct {
+	Config struct {
+		Labels map[string]string
+		User   string
+	}
+	State struct {
 		Status                string
 		Running, Paused       bool
 		ExitCode              int
