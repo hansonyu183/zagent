@@ -40,6 +40,11 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
 	mux.HandleFunc("DELETE /sessions", s.logout)
 	if socket, image := os.Getenv("ZAGENT_SOCKET"), os.Getenv("ZAGENT_IMAGE"); socket != "" && image != "" {
 		mux.HandleFunc("/sandboxes/", s.protected(s.sandboxes(socket, image)))
+		if path := os.Getenv("ZAGENT_TOOL_DIRECTORY"); path != "" {
+			if err := s.tools(mux, socket, image, path); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
