@@ -90,16 +90,19 @@ func TestCollaborationReplay(t *testing.T) {
 		if ready != "parked" || len(requests) != 10 {
 			t.Fatal("incomplete delivery")
 		}
+		reviewed := map[string]float64{}
 		for id, request := range requests {
 			pending(id, request)
+			var ms float64
+			check(db.QueryRow(ctx, "SELECT extract(epoch FROM clock_timestamp())*1000-$1::bigint/1000.0", origin).Scan(&ms))
+			reviewed[request.Responder] = ms
 		}
-		var elapsed float64
-		check(db.QueryRow(ctx, "SELECT extract(epoch FROM clock_timestamp())*1000-$1::bigint/1000.0", origin).Scan(&elapsed))
 		_, err = fmt.Fprintln(in, origin)
 		check(err)
+		check(json.NewEncoder(in).Encode(reviewed))
 		var delivery json.RawMessage
 		check(stream.Decode(&delivery))
-		t.Logf("all ten requests readable at %.3f ms; %s", elapsed, delivery)
+		t.Logf("delivery %s", delivery)
 		return
 	}
 	var ref collaboration.BatchRef
