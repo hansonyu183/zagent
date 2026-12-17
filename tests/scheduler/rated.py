@@ -1,11 +1,10 @@
 """Run only inside the disposable za55rated VM with the guest fixture."""
-from datetime import datetime
 import json
 import os
 from pathlib import Path
 import time
 
-from replay import attach, command, docker, exercise, http, p95, report, run, sql, start, wait
+from replay import attach, cold_starts, command, docker, exercise, http, p95, report, run, sql, start, wait
 from server import guest_env
 
 
@@ -65,18 +64,12 @@ def rated(stack):
     exercise(boxes, control, sample)
     periodic(boxes["load0"], control, sample)
     result = report(boxes, samples, periodic=True)
-    launches = docker("inspect", "-f", "{{.State.StartedAt}}", *boxes.values()).splitlines()
-    started = dict(zip(boxes, map(datetime.fromisoformat, launches), strict=True))
+    cold_starts(boxes, result["batches"])
     cold = []
     periods = []
     for row in result["batches"]:
-        due = datetime.fromisoformat(row.pop("scheduled"))
         if row["plan"] == "rated":
-            trigger = row["dispatch_ms"] + row["queue_ms"]
-            launch = (started[row["agent"]] - due).total_seconds() * 1000
-            assert row["dispatch_ms"] <= launch <= trigger
-            row["launch_ms"] = launch
-            cold.append(trigger)
+            cold.append(row["dispatch_ms"] + row["queue_ms"])
         elif row["plan"] == "period":
             periods.append(row)
     first, second, third = periods
