@@ -22,14 +22,13 @@ const (
 )
 
 type Person struct {
-	Operator, Department, Superior string
-	Employee, Post                 string
-	EmployeeKnown                  bool
-	ProfileRetained                bool  // historical comparison only, even if both fields were empty
-	Top                            bool  // explicitly no superior
-	State                          State // operator account only
-	Employed                       bool  // Explicitly active employee in the latest OIT response.
-	ConfirmedDeparture             bool  // employee stop_flag=Y, applied to a primary user only
+	Operator, Department string
+	Employee, Post       string
+	EmployeeKnown        bool
+	ProfileRetained      bool  // historical comparison only, even if both fields were empty
+	State                State // operator account only
+	Employed             bool  // Explicitly active employee in the latest OIT response.
+	ConfirmedDeparture   bool  // employee stop_flag=Y, applied to a primary user only
 }
 
 func (p Person) available() bool { return p.State == Active && !p.ConfirmedDeparture }
@@ -95,23 +94,10 @@ func normalize(ledger string, s Snapshot) (roster, string) {
 	}
 	people := roster{}
 	for _, p := range s.People {
-		if p.Operator == "" || people[p.Operator].Operator != "" || p.Top && p.Superior != "" || p.State != Active && p.State != Disabled {
+		if p.Operator == "" || people[p.Operator].Operator != "" || p.State != Active && p.State != Disabled {
 			return nil, "invalid"
 		}
 		people[p.Operator] = p
-	}
-	done := map[string]bool{}
-	for op := range people {
-		chain := map[string]bool{}
-		for id := op; id != "" && !done[id]; id = people[id].Superior {
-			if chain[id] {
-				return nil, "cycle"
-			}
-			chain[id] = true
-		}
-		for id := range chain {
-			done[id] = true
-		}
 	}
 	return people, ""
 }

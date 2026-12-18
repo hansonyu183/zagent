@@ -13,7 +13,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"slices"
 
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
@@ -21,8 +20,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const receiptOp = "sup.v_ab.by-number"
+
 type host struct {
-	container string
 	release
 	agent    string
 	db       *pgxpool.Pool
@@ -57,10 +57,13 @@ func (h *host) policyFor(ctx context.Context, operation string) string {
 	return result.(map[string]string)["decision"]
 }
 
-func (h *host) operation() string { return "operation:oit:" + h.Tool }
+func (h *host) operation() string { return "operation:oit:" + receiptOp }
 
 func (h *host) dispatch(ctx context.Context, line []byte, started *string) reply {
-	var q struct{ Action, Ledger, Module, Tool, Number string }
+	var q struct {
+		Action, Ledger, Module, Tool, Number string
+		Params                               *oit.Filter
+	}
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&q) != nil || decoder.Decode(new(any)) != io.EOF || q.Ledger == "" {
@@ -69,11 +72,32 @@ func (h *host) dispatch(ctx context.Context, line []byte, started *string) reply
 	if h.sync(ctx) != nil {
 		return reply{State: "unavailable"}
 	}
-	if q.Module != h.Module {
+	op := map[string]string{"sup": receiptOp, "ebm": "ebm.pay.C.open"}[q.Module]
+	catalog := q.Action == "catalog" && q.Tool == "" && q.Number == "" && q.Params == nil
+	if op == "" || !catalog && (q.Action != "call" || q.Tool != op) {
 		return reply{State: "invalid"}
 	}
-	catalog := q.Action == "catalog" && q.Tool == "" && q.Number == ""
-	if !catalog && (q.Action != "call" || q.Tool != h.Tool || !h.validNumber(q.Number)) {
+	if op != receiptOp {
+		if started != nil || q.Number != "" || !catalog && (q.Params == nil || !q.Params.Valid()) {
+			return reply{State: "invalid"}
+		}
+		policy := "operation:oit:" + op
+		if h.policyFor(ctx, policy) != "allow" {
+			return reply{State: "denied"}
+		}
+		page, err := h.service.OpenPage(ctx, h.agent, q.Ledger, q.Params)
+		if err != nil {
+			return failure(err)
+		}
+		if h.policyFor(ctx, policy) != "allow" {
+			return reply{State: "denied"}
+		}
+		if catalog {
+			return reply{State: "ok", Tools: []string{op}}
+		}
+		return reply{State: "ok", Result: page}
+	}
+	if q.Params != nil || !catalog && !h.validNumber(q.Number) {
 		return reply{State: "invalid"}
 	}
 	state := h.policy(ctx)
@@ -102,6 +126,9 @@ func (h *host) dispatch(ctx context.Context, line []byte, started *string) reply
 	if err != nil {
 		return failure(err)
 	}
+	if h.policy(ctx) != "allow" {
+		return reply{State: "denied"}
+	}
 	return reply{State: "ok", Rows: rows}
 }
 
@@ -109,7 +136,7 @@ func (h *host) catalog(ctx context.Context, ledger string) reply {
 	if err := h.service.CheckReceiptAccess(ctx, h.agent, ledger); err != nil {
 		return failure(err)
 	}
-	return reply{State: "ok", Tools: []string{h.Tool}}
+	return reply{State: "ok", Tools: []string{receiptOp}}
 }
 
 func failure(err error) reply {
@@ -122,17 +149,13 @@ func failure(err error) reply {
 // Freehand's tool client uses a code/data envelope and a private stdio pipe.
 // Bind only the host-selected sandbox, never a command or identity from a request.
 func (h *host) freehand(ctx context.Context) error {
-	return h.sandboxClient(ctx, func(line []byte) reply { return h.dispatch(ctx, line, nil) })
-}
-func (h *host) sandboxClient(ctx context.Context, handle func([]byte) reply) error {
 	socket := os.Getenv("ZAGENT_SOCKET")
 	id, code := sandbox.OwnedID(ctx, socket, h.agent)
-	h.container = id
 	if code != 200 || id == "" {
 		return errors.New("sandbox unavailable")
 	}
 	return sandbox.ServeClient(ctx, socket, id, []string{"python", "-I", "/opt/tool.py", "serve"}, func(line []byte) (any, error) {
-		r := handle(line)
+		r := h.dispatch(ctx, line, nil)
 		status := 503
 		switch r.State {
 		case "ok":
@@ -151,12 +174,7 @@ var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 
 func main() {
 	aaCheck := flag.Bool("aa-check", false, "private online AA permission/result verification only: agent ledger operator")
-	monitor := flag.Bool("monitor-online", false, "private online check only: agent ledger operator plan recipient recipient-operator")
-	planCheck := flag.Bool("payable-monitor", false, "private plan check: agent ledger operator plan recipient recipient-operator")
-	agentOnline := flag.Bool("freehand-online", false, "private browser logins for a running sandbox: agent ledger operator")
-	online := flag.Bool("online", false, "private browser sign-in then scoped reads: agent ledger operator module")
-	payables := flag.Bool("payables", false, "online payable sign-in and verified filters on private stdin: agent ledger operator")
-	login := flag.Bool("login-catalog", false, "read trusted browser sign-ins on private stdin: agent ledger module")
+	payableSource := flag.Bool("payable-source", false, "private employee source check only: agent ledger operator")
 	current := flag.Bool("confirm-current", false, "private confirmation evidence socket and trusted AA input")
 	reference := flag.Bool("ab-reference", false, "serve private AB source checks for trusted hosts")
 	deliver := flag.Bool("deliver", false, "consume one approved AB read on private host stdout: agent request-key")
@@ -180,17 +198,9 @@ func main() {
 		return
 	}
 	byKey := *resume || *deliver
-	if *planCheck || *monitor {
-		if flag.NArg() != 6 || slices.Contains(flag.Args(), "") {
-			log.Fatal("invalid monitor arguments")
-		}
-	} else if *online {
-		if flag.NArg() != 4 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" || (flag.Arg(3) != "sup" && flag.Arg(3) != "ebm") {
-			log.Fatal("expected agent ledger operator and sup or ebm")
-		}
-	} else if *aaCheck || *login || *payables || *agentOnline {
+	if *aaCheck || *payableSource {
 		if flag.NArg() != 3 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" {
-			log.Fatal("expected agent ledger and module or operator")
+			log.Fatal("expected agent ledger operator")
 		}
 	} else if *reference || *current {
 		if flag.NArg() != 0 {
@@ -211,7 +221,7 @@ func main() {
 		log.Fatal("invalid database configuration")
 	}
 	defer db.Close()
-	if *aaCheck || *monitor || *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
+	if *aaCheck || *payableSource {
 		service, err := oit.New(ctx, db, os.Getenv("OIT_URL"), nil, nil)
 		h := host{agent: flag.Arg(0), db: db, service: service}
 		if err != nil {
@@ -220,14 +230,6 @@ func main() {
 		in := json.NewDecoder(os.Stdin)
 		if *aaCheck {
 			err = out.Encode(h.aaCheck(ctx, flag.Arg(1), flag.Arg(2), in))
-		} else if *monitor {
-			err = h.monitorOnline(ctx, flag.Args(), in, out)
-		} else if *agentOnline {
-			err = h.freehandOnline(ctx, flag.Arg(1), flag.Arg(2), in, out)
-		} else if *online {
-			err = h.serveOnline(ctx, flag.Arg(1), flag.Arg(2), flag.Arg(3), in, out)
-		} else if *login {
-			err = h.loginCatalog(ctx, flag.Arg(1), flag.Arg(2), in, out)
 		} else {
 			err = h.servePayables(ctx, flag.Arg(1), flag.Arg(2), in, out)
 		}
@@ -245,18 +247,6 @@ func main() {
 		log.Fatal("authorization unavailable")
 	}
 	h := host{agent: flag.Arg(0), db: db, service: service}
-	if *planCheck {
-		if err := out.Encode(h.monitorPlan(ctx, flag.Args(), json.NewDecoder(os.Stdin))); err != nil {
-			log.Fatal("output failed")
-		}
-		return
-	}
-	if *login {
-		if err := h.loginCatalog(ctx, flag.Arg(1), flag.Arg(2), json.NewDecoder(os.Stdin), out); err != nil {
-			log.Fatal("login catalog failed")
-		}
-		return
-	}
 	if *reference {
 		if h.serveReferences(ctx) != nil {
 			log.Fatal("AB reference service unavailable")

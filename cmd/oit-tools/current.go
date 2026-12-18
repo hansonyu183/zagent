@@ -216,3 +216,11 @@ func serveCurrent(h *host, ctx context.Context) error {
 		}
 	}
 }
+
+// Only the private host pipe supplies online originals. Never persist tokens
+// or accept operations, principals or approval IDs on the manager socket.
+type aaOriginal struct {
+	Agent, Ledger, Operator string
+	Login                   browserLogin
+	Check                   oit.AACheck
+}

@@ -114,16 +114,12 @@ func readOrganization(ctx context.Context, ledger string) (organization.Snapshot
 	if code := u.verify(ctx); code != 200 {
 		return snapshot, oit.ErrUnavailable
 	}
-	// One complete administrator snapshot. A relationships include indirect
-	// superiors; neither those edges nor selfRelation can establish Top.
 	var out struct {
 		Ledger string
 		People []struct {
 			Operator, Employment                   string
 			State                                  organization.State
 			EmployeeID, UnitID, Department, PostID *string
-			Superiors                              []string
-			SelfRelation                           *bool
 		}
 	}
 	code := u.request(ctx, "GET", directoryPath, nil, &out)
@@ -136,7 +132,7 @@ func readOrganization(ctx context.Context, ledger string) (organization.Snapshot
 	snapshot.Ledger = out.Ledger
 	self := false
 	for _, row := range out.People {
-		if row.EmployeeID == nil || row.UnitID == nil || row.Department == nil || row.PostID == nil || row.Superiors == nil || row.SelfRelation == nil {
+		if row.EmployeeID == nil || row.UnitID == nil || row.Department == nil || row.PostID == nil {
 			return snapshot, oit.ErrUnavailable
 		}
 		if row.Operator == u.operator && row.State == organization.Active {

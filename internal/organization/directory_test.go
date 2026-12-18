@@ -39,12 +39,12 @@ func TestOrganization(t *testing.T) {
  INSERT INTO oit_bindings(agent,ledger,operator,is_primary,state) SELECT id,ledger,operator,true,'active' FROM gov_agents;
  INSERT INTO oit_bindings(agent,ledger,operator,is_primary,state) VALUES('other','east','secondary',false,'active')`)
 	source := org.Snapshot{Ledger: "east", People: []org.Person{
-		{Operator: "top", State: org.Active, Top: true},
-		{Operator: "lead", State: org.Active, Superior: "top"},
-		{Operator: "worker", State: org.Active, Superior: "lead", Department: "a", Employee: "worker-emp", EmployeeKnown: true},
-		{Operator: "watch", State: org.Active, Superior: "top"},
-		{Operator: "secondary", State: org.Active, Superior: "lead"},
-		{Operator: "new", State: org.Active, Superior: "top"},
+		{Operator: "top", State: org.Active},
+		{Operator: "lead", State: org.Active},
+		{Operator: "worker", State: org.Active, Department: "a", Employee: "worker-emp", EmployeeKnown: true},
+		{Operator: "watch", State: org.Active},
+		{Operator: "secondary", State: org.Active},
+		{Operator: "new", State: org.Active},
 	}}
 	top, lead, worker, secondary := &source.People[0], &source.People[1], &source.People[2], &source.People[4]
 	var failure error
@@ -63,26 +63,11 @@ func TestOrganization(t *testing.T) {
 		t.Fatal("wrong ledger")
 	}
 	source.Ledger = "east"
-	top.Top = false
-	refresh()
-	top.Top = true
-	refresh()
-	top.Superior = "worker"
-	top.Top = false
-	if d.Refresh(ctx, "east") == nil {
-		t.Fatal("cycle accepted")
-	}
-	top.Superior = ""
-	top.Top = true
-	lead.Superior = "unknown"
-	refresh()
-	lead.Superior = "top"
 	worker.EmployeeKnown, worker.Department = false, ""
 	refresh()
 	worker.EmployeeKnown = true
 	worker.Post = "buyer"
 	refresh()
-	worker.Superior = "top"
 	worker.Department = "b"
 	refresh()
 	readCtx, cancel := context.WithCancel(ctx)
@@ -112,7 +97,6 @@ func TestOrganization(t *testing.T) {
 	}
 	assert("SELECT enabled FROM gov_agents WHERE id='user1'")
 	source.People = source.People[:5]
-	worker.Superior = "lead"
 	worker.Department = "c"
 	secondary.State = org.Disabled
 	refresh()
@@ -141,7 +125,6 @@ func TestOrganization(t *testing.T) {
 	assert("SELECT count(*)=1 FROM org_events WHERE agent='robot' AND action='owner-left'")
 	assert("SELECT count(*)=3 FROM org_events WHERE agent='user1' AND action='transfer'")
 	assert("SELECT count(*)>0 FROM org_events WHERE agent='user1' AND action='missing'")
-	assert("SELECT count(*)>0 FROM org_events WHERE action='cycle'")
 	exec("UPDATE gov_agents SET enabled=true,owner_id='boss' WHERE id='robot'")
 	source.People = source.People[:6]
 	refresh()

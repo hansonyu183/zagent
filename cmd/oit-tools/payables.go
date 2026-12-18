@@ -10,34 +10,23 @@ import (
 	"github.com/hansonyu183/zagent/internal/oit"
 )
 
-// Only the trusted receiver may supply Filters, from verified context.filters.
-// Arguments are the two proposed tool values, never session or routing options.
-type payableScope struct {
-	Ledger, Report string
-	oit.PayableFilters
-}
-type payableRequest struct {
-	Filters   payableScope
-	Arguments oit.PayableFilters
-}
-
 func (h host) payableLogin(ledger, operator string, login browserLogin) oit.BrowserSession {
 	d := login.Data
-	if h.Payables.Tool == "" || login.Code == nil || *login.Code != 0 || login.Model != h.Model || ledger != d.Ledger.ID || operator != d.Operator.ID ||
-		d.Routes["report:ds_012"] != h.Payables.Route || !d.Permissions.Resources["reports:report:ds_012"].Read ||
-		d.Application.ReportFacts["ds_012"].Revision != h.Payables.Revision {
+	if login.Code == nil || *login.Code != 0 || login.Model != h.Model || ledger != d.Ledger.ID || operator != d.Operator.ID ||
+		d.Routes["report:ds_012"] != "rep_ds/ds_ds_012" || !d.Permissions.Resources["reports:report:ds_012"].Read ||
+		d.Application.ReportFacts["ds_012"].Revision == "" {
 		return oit.BrowserSession{}
 	}
 	p := h.browserSession(login)
-	p.Revision = h.Payables.Revision
+	p.Revision = d.Application.ReportFacts["ds_012"].Revision
 	return p
 }
 
 func (h host) payablePolicy(ctx context.Context, p oit.BrowserSession) string {
-	if p.Agent == "" || h.Payables.Tool == "" || p.Model != h.Model || p.Revision != h.Payables.Revision {
+	if p.Agent == "" || p.Model != h.Model {
 		return "denied"
 	}
-	return h.onlinePolicy(ctx, h.Payables.Tool)
+	return h.onlinePolicy(ctx, "rep_ds.ds_012.query")
 }
 
 func (h host) onlinePolicy(ctx context.Context, tool string) string {
@@ -54,21 +43,7 @@ func (h host) payableCatalog(ctx context.Context, p oit.BrowserSession) reply {
 	if err := h.service.InitializePayables(ctx, p); err != nil {
 		return failure(err)
 	}
-	return reply{State: "ok", Tools: []string{h.Payables.Tool}}
-}
-
-func (h host) queryPayables(ctx context.Context, p oit.BrowserSession, q payableRequest) reply {
-	if q.Filters.Ledger != p.Ledger || q.Filters.Report != "ds_012" || q.Filters.PayableFilters != q.Arguments {
-		return reply{State: "invalid"}
-	}
-	if state := h.payablePolicy(ctx, p); state != "allow" {
-		return reply{State: state}
-	}
-	result, err := h.service.QueryPayables(ctx, p, q.Arguments)
-	if err != nil {
-		return failure(err)
-	}
-	return h.releaseRead(ctx, p, h.Version, true, func() string { return h.payablePolicy(ctx, p) }, result)
+	return reply{State: "ok"}
 }
 
 func (h host) servePayables(ctx context.Context, ledger, operator string, in *json.Decoder, out *json.Encoder) error {
@@ -98,20 +73,9 @@ func (h host) servePayables(ctx context.Context, ledger, operator string, in *js
 	if err := out.Encode(initial); err != nil {
 		return err
 	}
-	in.DisallowUnknownFields()
-	for {
-		var q payableRequest
-		if err := in.Decode(&q); err == io.EOF {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		current := h
-		if current.sync(ctx) != nil || current.Version != h.Version {
-			return out.Encode(reply{State: "unavailable"})
-		}
-		if err := out.Encode(current.queryPayables(ctx, p, q)); err != nil {
-			return err
-		}
+	var stop any
+	if err := in.Decode(&stop); err != io.EOF {
+		return oit.ErrDenied
 	}
+	return nil
 }

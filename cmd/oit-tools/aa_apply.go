@@ -71,7 +71,7 @@ func (h host) readResult(ctx context.Context, a aaOriginal, before oit.AAPosting
 	}
 	result := h.verifyAA(ctx, a.Ledger, a.Operator, a.Login, q, nil)
 	p := h.browserSession(a.Login)
-	if result.State != "snapshot-matched" || !h.canReadPosting(ctx) || !h.service.MatchAAPosting(ctx, p, q) || h.service.CheckBrowser(ctx, p, true) != nil || !h.canReadPosting(ctx) || watch.Ready() != nil {
+	if result.State != "snapshot-matched" || !h.canReadPosting(ctx) || !h.service.MatchAAPosting(ctx, p, q) || h.service.CheckBrowser(ctx, p) != nil || !h.canReadPosting(ctx) || watch.Ready() != nil {
 		return reply{State: "unresolved"}
 	}
 	return result

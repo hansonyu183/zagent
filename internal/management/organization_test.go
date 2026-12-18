@@ -37,7 +37,7 @@ func TestOrganizationSource(t *testing.T) {
 	if err != nil || len(s.People) != 3 {
 		t.Fatal("invalid user directory", err)
 	}
-	if s.People[0].Top || s.People[1] != (organization.Person{Operator: "worker", Employee: "e1", State: organization.Active, EmployeeKnown: true, Department: "sales", Post: "lead", ConfirmedDeparture: true}) ||
+	if s.People[1] != (organization.Person{Operator: "worker", Employee: "e1", State: organization.Active, EmployeeKnown: true, Department: "sales", Post: "lead", ConfirmedDeparture: true}) ||
 		s.People[2] != (organization.Person{Operator: "other", Employee: "e2", State: organization.Disabled}) {
 		t.Fatal("employee and account status conflated")
 	}

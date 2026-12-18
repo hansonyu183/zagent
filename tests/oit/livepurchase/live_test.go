@@ -90,7 +90,6 @@ func TestLivePurchase(t *testing.T) {
 	must(cmd.Start())
 	broker.Close()
 	defer func() { client.Close(); must(cmd.Wait()) }()
-	agent := os.Getenv("ZA45_worker") != ""
 	in, out := json.NewEncoder(client), json.NewDecoder(client)
 	receive := func(state string) string {
 		t.Helper()
@@ -186,16 +185,12 @@ func TestLivePurchase(t *testing.T) {
 		submit := func(user, want string) {
 			t.Helper()
 			var key string
-			if agent {
-				key = agentPurchase(t, ctx, dir, client, user, actors[user], q, want)
-			} else {
-				original := map[string]any{"Agent": user, "Ledger": ledger, "Operator": user, "Login": actors[user], "Check": q}
-				must(in.Encode(original))
-				key = receive("execution")
-				must(os.WriteFile(filepath.Join(dir, "execution"), []byte(key), 0600))
-				must(in.Encode(key))
-				receive(want)
-			}
+			original := map[string]any{"Agent": user, "Ledger": ledger, "Operator": user, "Login": actors[user], "Check": q}
+			must(in.Encode(original))
+			key = receive("execution")
+			must(os.WriteFile(filepath.Join(dir, "execution"), []byte(key), 0600))
+			must(in.Encode(key))
+			receive(want)
 			if want != "unresolved" {
 				var state string
 				must(db.QueryRow(ctx, "SELECT state FROM management_confirmations WHERE request_key=$1", key).Scan(&state))
@@ -205,9 +200,7 @@ func TestLivePurchase(t *testing.T) {
 			}
 		}
 		if step.action == "approve" && attempts.Load() == 0 {
-			if !agent {
-				submit("worker", "unresolved")
-			}
+			submit("worker", "unresolved")
 			submit(step.user, "rejected")
 			if attempts.Load() != 0 || facts() != previous {
 				t.Fatal("unauthorized or rejected approval changed receipt")
@@ -246,12 +239,6 @@ func TestLivePurchase(t *testing.T) {
 		}
 		previous = got
 		t.Log(got)
-		if agent && step.action == "unapprove" {
-			if attempts.Load() != 1 || approvals.Load() != 1 {
-				t.Fatal("expected one lost approval without retries")
-			}
-			return
-		}
 	}
 	if attempts.Load() != 2 || approvals.Load() != 2 {
 		t.Fatal("expected one lost and one normal approval without retries")
