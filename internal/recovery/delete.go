@@ -29,7 +29,7 @@ func (s *Service) purge(ctx context.Context, action string, q Request) (Impact, 
 		if err := tx.QueryRow(ctx, `SELECT
  (SELECT count(*) FROM scheduler_plans WHERE agent=$1),
  (SELECT count(*) FROM scheduler_batches WHERE agent=$1),
- (SELECT count(*) FROM oit_agents WHERE agent=$1),
+ (SELECT count(*) FROM gov_agents WHERE id=$1 AND channel IS NOT NULL),
  (SELECT count(*) FROM gov_agents WHERE owner_id=$1),
  (SELECT count(*) FROM gov_usage WHERE agent=$1),
  (SELECT count(*) FROM recovery_log WHERE agent=$1)`, q.Agent).Scan(&i.Plans, &i.Batches, &i.Bindings, &i.Dependents, &i.Usage, &i.Archives); err != nil {

@@ -10,18 +10,17 @@ import (
 	"testing"
 
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/hansonyu183/zagent/internal/toolkit"
-	"github.com/hansonyu183/zagent/tests/oit"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Exclusive disposable engine and quota volume. No channel or worker runs here.
 func TestConfigurationRecovery(t *testing.T) {
 	name := os.Getenv("ZA39_DATABASE")
 	if name == "" || os.Getenv("ZAGENT_CONFIG_RESTORE_TEST") != "1" {
-		t.Skip("run tests/oit/identity.sh configuration")
+		t.Skip("requires isolated restore environment")
 	}
 	const agent = "a52cfg"
 	ctx := context.Background()
@@ -57,22 +56,16 @@ func TestConfigurationRecovery(t *testing.T) {
 		FrameworkVersion: "0.1.5", Adapter: governance.FreehandAdapter,
 	}
 	activate := func() {
-		identities, err := oit.New(ctx, s.DB, oittest.Server, nil, nil)
-		check(err)
-		d := governance.Directory{Identities: identities}
-		b := oit.Binding{Agent: agent, Identity: oit.Identity{Ledger: "east", Operator: "worker"}}
 		check(pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 			if s.DB == src {
-				_, err := d.Create(ctx, tx, governance.Agent{ID: agent, Department: "sales", Kind: oit.User, Ledger: b.Ledger, Operator: b.Operator})
+				_, err := governance.Create(ctx, tx, governance.Agent{ID: agent, Department: "sales", Kind: "user"})
 				return err
 			}
-			_, err := d.Associate(ctx, tx, governance.Association{Agent: agent, Ledger: b.Ledger, Operator: b.Operator})
-			return err
+			return nil
 		}))
-		check(identities.Connect(ctx, b, oittest.LoginAs(t, b.Ledger, b.Operator).Token))
 		check(pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 			enabled := true
-			_, err := d.Activate(ctx, tx, governance.Activation{Agent: agent, Enabled: &enabled})
+			_, err := governance.Activate(ctx, tx, governance.Activation{Agent: agent, Enabled: &enabled})
 			return err
 		}))
 		if code := sandbox.Wake(ctx, s.DB, s.Socket, agent); code != 204 {
@@ -213,4 +206,19 @@ assert (home / "AGENTS.md").read_text().strip() == "current"`).Run())
 		t.Fatal("installation and governance receipts disagree")
 	}
 	t.Logf("same version 1, new target %s -> %s, applied 0 -> 1, digest %s -> %s", old[:12], id[:12], before.Digest[:12], after.Digest[:12])
+}
+func recoveryFixture(t *testing.T, ctx context.Context) (func(error), func(string) *pgxpool.Pool) {
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool := func(database string) *pgxpool.Pool {
+		db, err := pgxpool.New(ctx, "dbname="+database)
+		check(err)
+		t.Cleanup(db.Close)
+		return db
+	}
+	return check, pool
 }

@@ -113,8 +113,8 @@ func insertOperation(db operationDB, r *http.Request, user session, code int, st
 
 func logOperation(ctx context.Context, db operationDB, user session, action string, code int, status string) (string, error) {
 	actor := "anonymous"
-	if user.operator != "" {
-		actor = fmt.Sprintf("%x", sha256.Sum256([]byte(user.ledger+"\x00"+user.operator)))
+	if user.subject != "" {
+		actor = fmt.Sprintf("%x", sha256.Sum256([]byte(user.channel+"\x00"+user.subject)))
 	}
 	var id string
 	err := db.QueryRow(ctx, `INSERT INTO management_operations(actor,action,code,status)

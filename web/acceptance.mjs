@@ -10,12 +10,8 @@ process.env.ZAGENT_VAULT_KEY = randomBytes(32).toString("hex");
 const base = "http://127.0.0.1:18738";
 const password = randomBytes(24).toString("hex");
 const local = { operator: "admin", password };
-const worker = { ledger: "trial", operator: "worker", password: "abc123" };
-const manager = { ...worker, operator: "manager" };
 const cases = [
   [local, 200],
-  [worker, 403],
-  [manager, 200],
 ];
 let server;
 async function start() {
@@ -25,8 +21,6 @@ async function start() {
       ZAGENT_PASSWORD: password,
       ZAGENT_FREEHAND_GATEWAY: "https://gateway.test/v1",
       ZAGENT_PORT: "18738",
-      OIT_URL: "http://127.0.0.1:18737",
-      OIT_ADMIN: "trial:manager",
     },
     stdio: "inherit",
   });
@@ -52,62 +46,13 @@ async function login(credentials) {
 }
 const sql = (query, db = process.env.PGDATABASE) =>
   execFileSync("psql", ["-XAt", "-d", db, "-c", query]).toString().trim();
-async function verifyOperator({ operator, password, ledger }) {
-  const url = "http://127.0.0.1:18737/api/v1/_session";
-  const headers = {
-    "X-OIT-Client": "service",
-    "X-OIT-Ledger": ledger,
-    "Content-Type": "application/json",
-  };
-  const auth = await fetch(url + "/signin", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ operator, password }),
-  });
-  assert.equal(auth.status, 200);
-  headers.Authorization = "Bearer " + (await auth.json()).token;
-  const session = await (await fetch(url, { headers })).json();
-  assert.deepEqual(
-    [session.ledger, session.operator, session.administrator],
-    ["trial", operator, false],
-  );
-  assert.equal(
-    sql(
-      "select user_id,state,is_admin from isolated.mup_user where user_id='" +
-        operator +
-        "'",
-      process.env.LEDGER_DB,
-    ),
-    operator + "|A|N",
-  );
-  console.log("oit-go API and ledger agree", operator);
-  return headers.Authorization.slice(7);
-}
 try {
-  const proofs = {
-    worker: await verifyOperator(worker),
-    manager: await verifyOperator(manager),
-  };
   await start();
   const headers = await login(local);
   const status = await fetch(base + "/status", { headers });
   assert.equal(status.status, 200);
   assert.equal((await status.json()).status, "running");
-  const ordinary = await login(worker);
-  const denied = await fetch(base + "/status", { headers: ordinary });
-  assert.equal(denied.status, 403);
-  const allowed = await fetch(base + "/status", {
-    headers: await login(manager),
-  });
-  assert.equal(allowed.status, 200);
-  for (const path of ["/operations/", "/events/"]) {
-    const res = await fetch(
-      base + path + status.headers.get("x-operation-id"),
-      { headers: ordinary },
-    );
-    assert.equal(res.status, 403);
-    assert.equal(await res.text(), "");
-  }
+  const ordinary = await login(local);
   const logout = await fetch(base + "/sessions", {
     method: "DELETE",
     headers: ordinary,
@@ -131,7 +76,7 @@ try {
     ).status,
     401,
   );
-  const results = [status, denied, allowed].map((r, i) => [
+  const results = [status].map((r, i) => [
     r.headers.get("x-operation-id"),
     r.status,
     cases[i][0],
@@ -142,7 +87,6 @@ try {
       env: {
         ZAGENT_PORT: "18738",
         ZAGENT_OPERATOR: identity.operator,
-        OIT_LEDGER: identity.ledger || "",
       },
     });
     assert.equal(cli.status, code === 200 ? 0 : 1);
@@ -177,10 +121,10 @@ try {
   try {
     const refused = await fetch(sandboxURL + "/stop", {
       method: "POST",
-      headers: await login(worker),
+      headers: ordinary,
     });
-    assert.equal(refused.status, 403);
-    results.push([refused.headers.get("x-operation-id"), 403]);
+    assert.equal(refused.status, 401);
+    results.push([refused.headers.get("x-operation-id"), 401]);
     assert.equal(
       docker("inspect", "-f", "{{.State.Status}}", container),
       "running",
@@ -213,9 +157,7 @@ try {
       await page
         .getByLabel("登录名")
         .fill(
-          identity.ledger
-            ? identity.ledger + ":" + identity.operator
-            : identity.operator,
+            identity.operator,
         );
       await page.getByLabel("密码", { exact: true }).fill(identity.password);
       const response = page.waitForResponse(base + "/status");
@@ -249,11 +191,8 @@ try {
   const dump = sql("select row_to_json(m) from management_operations m");
   for (const secret of [
     password,
-    worker.password,
     headers.Authorization.slice(7),
     "synthetic-message",
-    "manager",
-    "worker",
     agent,
   ]) {
     assert.ok(!dump.includes(secret), "unredacted audit");
@@ -292,7 +231,7 @@ try {
     );
   }
   assert.equal(new Set(actors.values()).size, cases.length);
-  await verifyGovernance({ base, login, local, manager, worker, sql, proofs });
+  await verifyGovernance({ base, login, local, sql });
 } finally {
   await stop();
 }

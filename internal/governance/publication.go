@@ -47,11 +47,8 @@ func InstallPaused(ctx context.Context, tx pgx.Tx, installer sandbox.FreehandIns
 
 // LockInstallTarget serializes target authorization with disable and unbinding.
 func LockInstallTarget(ctx context.Context, tx pgx.Tx, agent string) error {
-	// A user must still own the primary binding. For a dedicated Agent also
-	// require an enabled human owner, without borrowing the owner's credentials.
-	var owner, ledger, operator string
-	err := tx.QueryRow(ctx, `SELECT coalesce(owner_id,''),coalesce(ledger,''),coalesce(operator,'')
- FROM gov_agents WHERE id=$1 AND enabled FOR NO KEY UPDATE`, agent).Scan(&owner, &ledger, &operator)
+	var owner string
+	err := tx.QueryRow(ctx, "SELECT coalesce(owner_id,'') FROM gov_agents WHERE id=$1 AND enabled FOR NO KEY UPDATE", agent).Scan(&owner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Forbidden
 	}
@@ -67,16 +64,6 @@ func LockInstallTarget(ctx context.Context, tx pgx.Tx, agent string) error {
 			return Forbidden
 		}
 	}
-	if owner == "" || ledger != "" {
-		tag, e := tx.Exec(ctx, `SELECT 1 FROM oit_bindings JOIN oit_agents USING(agent)
- WHERE agent=$1 AND ledger=$2 AND operator=$3 AND is_primary AND state='active'
- AND (kind='dedicated')=$4 FOR SHARE`, agent, ledger, operator, owner != "")
-		if e != nil {
-			return e
-		}
-		if tag.RowsAffected() != 1 {
-			return Forbidden
-		}
-	}
+
 	return nil
 }

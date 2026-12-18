@@ -106,9 +106,18 @@ paths:
     post:
       security: [{agent: []}]
       summary: Call an authorized package directly via toolhost
-      description: For nextcloud send JSON bytes with target (account:space:folder:file) and content (base64). Conditional create with readback only.
+      description: For nextcloud send JSON bytes with target (account:space:folder:file) and content (base64). Conditional create with readback only. For openapi send a JSON object (up to 8192 bytes) identifying a configured connection and an explicitly allowed GET operation.
       requestBody:
         content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [Connection, Operation]
+              properties:
+                Connection: {$ref: '#/components/schemas/Name'}
+                Operation: {type: string, minLength: 1}
+                Params: {type: object, additionalProperties: {type: string}}
           application/octet-stream:
             schema: {type: string, format: binary, maxLength: 8192}
       responses:
@@ -123,6 +132,7 @@ paths:
                   version: {type: string}
                   digest: {type: string}
                   signature: {type: string}
+                  data: {description: JSON response for an authorized OpenAPI read only.}
         default: {$ref: '#/components/responses/AgentError'}
 components:
   securitySchemes:

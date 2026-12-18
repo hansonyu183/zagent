@@ -5,9 +5,9 @@ import (
 	"encoding/base64"
 	"strings"
 
-	"github.com/hansonyu183/zagent/integrations/oit/signedproof"
 	hostapi "github.com/hansonyu183/zagent/internal/endpoint"
 	"github.com/hansonyu183/zagent/internal/governance"
+	"github.com/hansonyu183/zagent/internal/signedproof"
 )
 
 func proofKey(publicKey string) (ed25519.PublicKey, error) {

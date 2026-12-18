@@ -26,7 +26,7 @@ func TestInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	scope := freehand.Scope{Ledger: "trial", Operator: "worker", Agent: "alice"}
+	scope := freehand.Scope{Channel: "trial", Subject: "worker", Agent: "alice"}
 	calls := 0
 	lose := false
 	m := freehand.Message{MessageID: "m1", ConversationID: "c1", Entry: "chat", Text: "first-local-marker"}
@@ -83,7 +83,7 @@ func TestInbox(t *testing.T) {
 			t.Fatal("extra invocation or wrong target")
 		}
 		var n int
-		if err := db.QueryRow(ctx, "SELECT count(*) FROM freehand_messages WHERE message_id=$1 AND native_session IS NULL", m.MessageID).Scan(&n); err != nil || n != 1 {
+		if err := db.QueryRow(ctx, "SELECT count(*) FROM channel_messages WHERE message_id=$1 AND native_session IS NULL", m.MessageID).Scan(&n); err != nil || n != 1 {
 			t.Fatal("claim not independently visible", err)
 		}
 		check(b.Deliver(ctx, m), freehand.ErrUnknown) // repeat while the original claim is pending
@@ -125,10 +125,10 @@ func TestInbox(t *testing.T) {
 	case "restart":
 		check(b.Deliver(ctx, m), nil)
 		read("m1")
-		scope.Operator = "other"
+		scope.Subject = "other"
 		_, err = b.Read(ctx, "m1", "c1")
 		check(err, freehand.ErrUnknown)
-		scope.Operator = "worker"
+		scope.Subject = "worker"
 		m.Text = "continue-local-marker"
 		check(b.Deliver(ctx, m), freehand.ErrConflict)
 		m.MessageID = "m2"

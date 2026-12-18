@@ -13,7 +13,7 @@ import (
 	hostapi "github.com/hansonyu183/zagent/internal/endpoint"
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/principal"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -30,7 +30,7 @@ func Presence(ctx context.Context, platform *pgxpool.Pool, action, proof string)
 	if err != nil {
 		return sandbox.FreehandState{}, err
 	}
-	op, err := logOperation(ctx, platform, session{ledger: id.Ledger, operator: id.Operator}, "presence/"+action, 0, "")
+	op, err := logOperation(ctx, platform, session{channel: id.Channel, subject: id.Subject}, "presence/"+action, 0, "")
 	if err != nil {
 		return sandbox.FreehandState{}, err
 	}
@@ -103,30 +103,30 @@ func presenceResult(state sandbox.FreehandState, err error) string {
 	}
 }
 
-func verifyPresence(key, action, proof string, now int64) (oit.Identity, error) {
+func verifyPresence(key, action, proof string, now int64) (principal.Identity, error) {
 	raw, err := signedPayload(key, proof)
 	if err != nil || (action != "status" && action != "wake") || !json.Valid(raw) {
-		return oit.Identity{}, governance.Forbidden
+		return principal.Identity{}, governance.Forbidden
 	}
-	var id oit.Identity
+	var id principal.Identity
 	var audience, purpose string
 	var issued, expires int64
 	// Consume each exact key once. Struct decoding accepts aliases and duplicates.
-	fields := map[string]any{"aud": &audience, "purpose": &purpose, "ledger": &id.Ledger, "operator": &id.Operator, "iat": &issued, "exp": &expires}
+	fields := map[string]any{"aud": &audience, "purpose": &purpose, "channel": &id.Channel, "subject": &id.Subject, "iat": &issued, "exp": &expires}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if start, _ := dec.Token(); start != json.Delim('{') {
-		return oit.Identity{}, governance.Forbidden
+		return principal.Identity{}, governance.Forbidden
 	}
 	for dec.More() {
 		token, _ := dec.Token()
 		name := token.(string)
 		if fields[name] == nil || dec.Decode(fields[name]) != nil {
-			return oit.Identity{}, governance.Forbidden
+			return principal.Identity{}, governance.Forbidden
 		}
 		delete(fields, name)
 	}
-	if audience != "zagent.management.oit-presence.v1" || purpose != action || id.Ledger == "" || id.Operator == "" || !validProofTime(issued, expires, now) {
-		return oit.Identity{}, governance.Forbidden
+	if audience != "zagent.management.channel-presence.v1" || purpose != action || id.Channel == "" || id.Subject == "" || !validProofTime(issued, expires, now) {
+		return principal.Identity{}, governance.Forbidden
 	}
 	return id, nil
 }

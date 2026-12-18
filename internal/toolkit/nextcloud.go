@@ -15,8 +15,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-
-	"github.com/hansonyu183/zagent/internal/egress"
 )
 
 const Nextcloud = "nextcloud"
@@ -84,14 +82,7 @@ func (l Library) cloud(ctx context.Context, id string, p Principal, i Install, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	proxy := egress.Proxy{DB: l.DB, Socket: l.Runtime.Socket, Agent: id}
-	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		target, ok := proxy.AuthorizeTarget(ctx, &http.Request{Host: w.Host, Method: http.MethodConnect})
-		if !ok {
-			return nil, denied
-		}
-		return (&net.Dialer{}).DialContext(ctx, "tcp", target)
-	}}
+	tr := l.transport(id, w.Host)
 	return digest, w.create(ctx, tr, path, f.Content, digest)
 }
 

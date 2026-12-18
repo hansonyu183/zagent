@@ -3,13 +3,11 @@ CREATE TABLE IF NOT EXISTS gov_agents (
  id text PRIMARY KEY,
  department text NOT NULL,
  owner_id text REFERENCES gov_agents(id),
- ledger text,
- operator text,
  enabled boolean NOT NULL DEFAULT false,
- CHECK ((ledger IS NULL) = (operator IS NULL)),
- CHECK (owner_id IS NULL OR department <> ''),
- UNIQUE (ledger,operator)
+ CHECK (owner_id IS NULL OR department <> '')
 );
+ALTER TABLE gov_agents ADD COLUMN IF NOT EXISTS channel text, ADD COLUMN IF NOT EXISTS subject text;
+CREATE UNIQUE INDEX IF NOT EXISTS gov_channel_identity ON gov_agents(channel,subject);
 CREATE TABLE IF NOT EXISTS gov_templates (
  name text PRIMARY KEY, rules jsonb NOT NULL
 );

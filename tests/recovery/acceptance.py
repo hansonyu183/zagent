@@ -35,7 +35,7 @@ def sql(query, db=None):
 
 def run(root, restored, processes, owned):
     for k in list(os.environ):
-        if k.startswith(("RESTIC_", "AWS_", "OIT_", "ZAGENT_TOOL_")):
+        if k.startswith(("RESTIC_", "AWS_", "ZAGENT_TOOL_")):
             del os.environ[k]
     password = secrets.token_hex(32)
     assets = root / "assets"
@@ -183,7 +183,7 @@ def run(root, restored, processes, owned):
         "waiting", "done", "queued", "waiting", "running", "done", "running", "verify", "waiting"]
     assert sql("SELECT original->>'operation_ref' FROM recovery_batches WHERE id=5", restored) == "ref1"
     assert sql("SELECT releases->>'1',installs FROM tool_library WHERE name='files'", restored) == "synthetic|{}"
-    for table in ("gov_keys", "gov_assignments", "oit_bindings"):
+    for table in ("gov_keys", "gov_assignments"):
         assert sql("SELECT count(*) FROM " + table, restored) == "0"
     assert sql("SELECT count(*) FROM management_operations", restored) != "0"
     print("fresh database and directory quarantine verified on same machine", flush=True)

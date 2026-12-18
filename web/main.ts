@@ -18,7 +18,7 @@ function input(key: string, label: string, required = false) {
     new TextField({ key, label, value: "", required, readOnly: false }),
   );
 }
-const operator = input("operator", "登录名（admin 或 账套:操作员）", true);
+const operator = input("operator", "登录名（admin）", true);
 const password = reactive(
   new PasswordField({
     key: "password",
@@ -102,12 +102,8 @@ async function signOut() {
 }
 async function signIn() {
   const name = operator.value.trim();
-  const split = name.indexOf(":");
-  const ledger = split < 0 ? "" : name.slice(0, split);
-  if (split === 0) return notify("请填写账套");
   const body = JSON.stringify({
-    ledger,
-    operator: name.slice(split + 1),
+    operator: name,
     password: password.value,
   });
   password.value = "";
@@ -124,8 +120,8 @@ async function signIn() {
     model.session = {
       state: "ready",
       owner: {
-        ledger: ledger || "local",
-        operator: name.slice(split + 1),
+        ledger: "local",
+        operator: name,
         generation: crypto.randomUUID(),
       },
     };

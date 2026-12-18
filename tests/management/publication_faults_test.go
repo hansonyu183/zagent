@@ -44,7 +44,7 @@ func TestPublicationFaults(t *testing.T) {
 	check(err)
 	t.Setenv("ZAGENT_VAULT_KEY", hex.EncodeToString(key[:]))
 	writer := connect()
-	// A dedicated Agent without an OIT account exercises the owner check.
+	// A dedicated Agent without a channel exercises the owner check.
 	var desired governance.Configuration
 	check(pgx.BeginFunc(ctx, writer, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, sandbox.Schema+governance.Schema+`

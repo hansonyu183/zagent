@@ -16,9 +16,9 @@ var (
 	ErrUnconfirmed = errors.New("employee presence unconfirmed")
 )
 
-// Manage binds Channel.Manage without importing OIT's private EntryState.
-// The host supplies fixed absolute paths and the three OIT constants.
-// Only OIT may sign a new wake request or probe the employee entry again.
+// Manage binds Channel.Manage without importing channel's private EntryState.
+// The host supplies fixed absolute paths and the three channel constants.
+// Only channel may sign a new wake request or probe the employee entry again.
 func Manage[S any](binary, socket string, pending, sleeping, ready S) func(context.Context, string, string) (S, error) {
 	return func(ctx context.Context, action, proof string) (S, error) {
 		if !filepath.IsAbs(binary) || !filepath.IsAbs(socket) || (action != "status" && action != "wake") || len(proof) > endpoint.ProofLimit {

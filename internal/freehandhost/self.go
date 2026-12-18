@@ -6,23 +6,20 @@ import (
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/principal"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ResolveSelf resolves an authenticated OIT identity on each Inbox.Current call.
+// ResolveSelf resolves an authenticated channel identity on each Inbox.Current call.
 // The caller must independently verify message proof and current source access.
-func ResolveSelf(ctx context.Context, platform *pgxpool.Pool, id oit.Identity) (freehand.Scope, error) {
-	return resolveSelf(platform.QueryRow(ctx, selfQuery, id.Ledger, id.Operator), id)
+func ResolveSelf(ctx context.Context, platform *pgxpool.Pool, id principal.Identity) (freehand.Scope, error) {
+	return resolveSelf(platform.QueryRow(ctx, selfQuery, id.Channel, id.Subject), id)
 }
 
-const selfQuery = `SELECT b.agent FROM oit_bindings b
- JOIN oit_agents o USING(agent) JOIN gov_agents a ON a.id=b.agent
- WHERE b.ledger=$1 AND b.operator=$2 AND b.state='active'
- AND o.kind='user' AND a.owner_id IS NULL AND a.enabled`
+const selfQuery = `SELECT id FROM gov_agents WHERE channel=$1 AND subject=$2 AND owner_id IS NULL AND enabled`
 
-func resolveSelf(row pgx.Row, id oit.Identity) (freehand.Scope, error) {
+func resolveSelf(row pgx.Row, id principal.Identity) (freehand.Scope, error) {
 	var agent string
 	err := row.Scan(&agent)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -31,5 +28,5 @@ func resolveSelf(row pgx.Row, id oit.Identity) (freehand.Scope, error) {
 	if err != nil {
 		return freehand.Scope{}, err
 	}
-	return freehand.Scope{Ledger: id.Ledger, Operator: id.Operator, Agent: agent}, nil
+	return freehand.Scope{Channel: id.Channel, Subject: id.Subject, Agent: agent}, nil
 }

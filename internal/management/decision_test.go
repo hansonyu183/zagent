@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hansonyu183/zagent/internal/abgate"
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/principal"
+	"github.com/hansonyu183/zagent/internal/toolgate"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Exercise the shipped commands with synthetic evidence only. Never call an
-// OIT business action. Use a fresh disposable database and private directory.
+// channel business action. Use a fresh disposable database and private directory.
 func TestDecisionHost(t *testing.T) {
 	dir := os.Getenv("ZA46_CONFIRM_BIN")
 	if dir == "" {
@@ -59,15 +59,13 @@ func TestDecisionHost(t *testing.T) {
 	db, err := pgxpool.New(ctx, "")
 	check(err)
 	defer db.Close()
-	_, err = db.Exec(ctx, `INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES('buyer','test','east','worker',true);
- INSERT INTO oit_agents VALUES('buyer','user');
- INSERT INTO oit_bindings(agent,ledger,operator,is_primary,state) VALUES('buyer','east','worker',true,'active');
- INSERT INTO gov_templates VALUES('trial','{"tool:oit":"confirm"}');
+	_, err = db.Exec(ctx, `INSERT INTO gov_agents(id,department,channel,subject,enabled) VALUES('buyer','test','east','worker',true);
+ INSERT INTO gov_templates VALUES('trial','{"tool:demo":"confirm"}');
  INSERT INTO gov_assignments VALUES('agent:buyer','trial')`)
 	check(err)
 	const request = "original"
-	current := OperationEvidence{Binding: oit.Binding{Agent: "buyer", Identity: oit.Identity{Ledger: "east", Operator: "worker"}},
-		Operation: "operation:oit:sup.v_ab.by-number", Target: sha256.Sum256([]byte("target")), Parameters: sha256.Sum256([]byte("args")), Baseline: sha256.Sum256([]byte("version"))}
+	current := OperationEvidence{Binding: principal.Binding{Agent: "buyer", Identity: principal.Identity{Channel: "east", Subject: "worker"}},
+		Operation: "operation:demo:read", Target: sha256.Sum256([]byte("target")), Parameters: sha256.Sum256([]byte("args")), Baseline: sha256.Sum256([]byte("version"))}
 	store := Confirmations{DB: db, Current: func(context.Context, string) (OperationEvidence, error) { return current, nil }}
 	wait, err := store.Wait(ctx, request)
 	check(err)
@@ -88,7 +86,7 @@ func TestDecisionHost(t *testing.T) {
 	if got != wait || got.State != "waiting" {
 		t.Fatal("changed without current evidence")
 	}
-	source, err := abgate.Listen(os.Getenv("ZAGENT_CONFIRM_CURRENT_SOCKET"))
+	source, err := toolgate.Listen(os.Getenv("ZAGENT_CONFIRM_CURRENT_SOCKET"))
 	check(err)
 	defer source.Close()
 	checked := make(chan error, 1)
@@ -120,11 +118,11 @@ func TestDecisionHost(t *testing.T) {
 	check(err)
 	defer watch.Close()
 	store.Ready = watch.Ready
-	current.Operation = "operation:oit:sup.v_ab.edit"
+	current.Operation = "operation:demo:edit"
 	if !errors.Is(store.Consume(ctx, got.ID, request), governance.Conflict) {
 		t.Fatal("cross-operation approval")
 	}
-	current.Operation = "operation:oit:sup.v_ab.by-number"
+	current.Operation = "operation:demo:read"
 	check(store.Consume(ctx, got.ID, request))
 	if !errors.Is(store.Consume(ctx, got.ID, request), governance.Conflict) {
 		t.Fatal("duplicate consumption")

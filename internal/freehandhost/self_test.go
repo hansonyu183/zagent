@@ -9,7 +9,7 @@ import (
 	"github.com/hansonyu183/zagent/adapters/freehand"
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/principal"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -24,8 +24,8 @@ func TestResolveSelf(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	user := oit.Identity{Ledger: "trial", Operator: "worker"}
-	deny := func(id oit.Identity) {
+	user := principal.Identity{Channel: "trial", Subject: "worker"}
+	deny := func(id principal.Identity) {
 		t.Helper()
 		scope, err := freehandhost.ResolveSelf(ctx, db, id)
 		if !errors.Is(err, governance.Forbidden) || scope != (freehand.Scope{}) {
@@ -37,16 +37,12 @@ func TestResolveSelf(t *testing.T) {
 		return
 	}
 	scope, err := freehandhost.ResolveSelf(ctx, db, user)
-	if err != nil || scope != (freehand.Scope{Ledger: "trial", Operator: "worker", Agent: "alice"}) {
+	if err != nil || scope != (freehand.Scope{Channel: "trial", Subject: "worker", Agent: "alice"}) {
 		t.Fatal("personal target unavailable", err)
 	}
-	deny(oit.Identity{Ledger: "other", Operator: "worker"})
-	deny(oit.Identity{Ledger: "trial", Operator: "manager"}) // active dedicated binding
-	service, err := oit.New(ctx, db, os.Getenv("OIT_URL"), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Stop(ctx, oit.Binding{Identity: user, Agent: "alice"}, oit.Unbound); err != nil {
+	deny(principal.Identity{Channel: "other", Subject: "worker"})
+	deny(principal.Identity{Channel: "trial", Subject: "manager"}) // active dedicated binding
+	if _, err := db.Exec(ctx, "UPDATE gov_agents SET enabled=false WHERE id='alice'"); err != nil {
 		t.Fatal(err)
 	}
 	deny(user)

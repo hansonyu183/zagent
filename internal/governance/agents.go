@@ -2,13 +2,10 @@ package governance
 
 import (
 	"context"
-	"crypto/sha256"
 	_ "embed"
 	"errors"
-	"fmt"
 	"strings"
 
-	"github.com/hansonyu183/zagent/internal/oit"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5"
 )
@@ -23,13 +20,13 @@ var (
 )
 
 type Agent struct {
-	Kind       oit.Kind `json:"kind"`
-	ID         string   `json:"id"`
-	Department string   `json:"department"`
-	Owner      string   `json:"owner"`
-	Ledger     string   `json:"ledger"`
-	Operator   string   `json:"operator"`
-	Enabled    bool     `json:"enabled"`
+	Kind       string `json:"kind"`
+	ID         string `json:"id"`
+	Department string `json:"department"`
+	Owner      string `json:"owner"`
+	Channel    string `json:"channel"`
+	Subject    string `json:"subject"`
+	Enabled    bool   `json:"enabled"`
 }
 type Target struct {
 	Agent string `json:"agent"`
@@ -39,11 +36,8 @@ type Activation struct {
 	Enabled *bool  `json:"enabled"`
 }
 
-type Directory struct{ Identities *oit.Service }
-
-func (d Directory) Create(ctx context.Context, tx pgx.Tx, a Agent) (any, error) {
-	if (a.Kind != oit.User && a.Kind != oit.Dedicated) || (a.Kind == oit.Dedicated) != (a.Owner != "") || !sandbox.ValidAgentID(a.ID) || a.Enabled || a.Department != "" && !sandbox.ValidAgentID(a.Department) ||
-		(a.Ledger == "") != (a.Operator == "") || strings.TrimSpace(a.Operator) != a.Operator {
+func Create(ctx context.Context, tx pgx.Tx, a Agent) (any, error) {
+	if (a.Kind != "user" && a.Kind != "dedicated") || (a.Kind == "dedicated") != (a.Owner != "") || !sandbox.ValidAgentID(a.ID) || a.Enabled || a.Department != "" && !sandbox.ValidAgentID(a.Department) || a.Owner != "" && a.Channel != "" || !validChannel(a.Channel, a.Subject) {
 		return nil, Invalid
 	}
 	if a.Owner != "" {
@@ -58,113 +52,27 @@ func (d Directory) Create(ctx context.Context, tx pgx.Tx, a Agent) (any, error) 
 			return nil, Invalid
 		}
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO gov_agents(id,department,owner_id,ledger,operator)
- VALUES($1,$2,nullif($3,''),nullif($4,''),nullif($5,''))`, a.ID, a.Department, a.Owner, a.Ledger, a.Operator)
-	if err != nil || a.Ledger == "" {
-		return a, err
-	}
-	return a, d.reserve(ctx, a.ID, oit.Identity{Ledger: a.Ledger, Operator: a.Operator}, a.Kind)
-}
-
-type Association struct {
-	Agent    string `json:"agent"`
-	Ledger   string `json:"ledger"`
-	Operator string `json:"operator"`
-}
-
-func (d Directory) Associate(ctx context.Context, tx pgx.Tx, q Association) (any, error) {
-	if q.Ledger == "" || q.Operator == "" || strings.TrimSpace(q.Operator) != q.Operator {
-		return nil, Invalid
-	}
-	var kind oit.Kind
-	err := tx.QueryRow(ctx, `UPDATE gov_agents SET ledger=$2,operator=$3 WHERE id=$1 AND ledger IS NULL AND NOT enabled
- RETURNING CASE WHEN owner_id IS NULL THEN 'user' ELSE 'dedicated' END`, q.Agent, q.Ledger, q.Operator).Scan(&kind)
-	if err != nil {
-		return nil, err
-	}
-	return q, d.reserve(ctx, q.Agent, oit.Identity{Ledger: q.Ledger, Operator: q.Operator}, kind)
-}
-
-func (d Directory) reserve(ctx context.Context, agent string, id oit.Identity, kind oit.Kind) error {
-	prior, err := d.Identities.Lookup(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = d.Identities.Reserve(ctx, oit.Binding{Agent: agent, Identity: id}, kind, true)
-	} else if err == nil && (prior.Agent != agent || prior.Kind != kind) {
-		return Conflict
-	}
-	return err
+	_, err := tx.Exec(ctx, `INSERT INTO gov_agents(id,department,owner_id,channel,subject)
+ VALUES($1,$2,nullif($3,''),nullif($4,''),nullif($5,''))`, a.ID, a.Department, a.Owner, a.Channel, a.Subject)
+	return a, err
 }
 
 func List(ctx context.Context, tx pgx.Tx, _ struct{}) (any, error) {
-	rows, err := tx.Query(ctx, `SELECT CASE WHEN owner_id IS NULL THEN 'user' ELSE 'dedicated' END,id,department,coalesce(owner_id,''),coalesce(ledger,''),coalesce(operator,''),enabled FROM gov_agents ORDER BY id`)
+	rows, err := tx.Query(ctx, `SELECT CASE WHEN owner_id IS NULL THEN 'user' ELSE 'dedicated' END,id,department,coalesce(owner_id,''),coalesce(channel,''),coalesce(subject,''),enabled FROM gov_agents ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Agent])
 }
 
-type Operator struct {
-	ID string `json:"user_id"`
-}
-
-// Sync creates candidates only. A unit ID is not an employee's department.
-func (d Directory) Sync(ctx context.Context, tx pgx.Tx, ledger string, operators []Operator) (any, error) {
-	created := int64(0)
-	for _, op := range operators {
-		if op.ID == "" {
-			return nil, Invalid
-		}
-		var id string
-		prior, err := d.Identities.Lookup(ctx, oit.Identity{Ledger: ledger, Operator: op.ID})
-		if err == nil {
-			if prior.Kind == oit.Dedicated {
-				continue
-			}
-			id = prior.Agent
-		} else if errors.Is(err, pgx.ErrNoRows) {
-			id = fmt.Sprintf("oit-%x", sha256.Sum256([]byte(ledger+"\x00"+op.ID)))[:36]
-		} else {
-			return nil, err
-		}
-		tag, err := tx.Exec(ctx, `INSERT INTO gov_agents(id,department,ledger,operator) VALUES($1,'',$2,$3)
- ON CONFLICT DO NOTHING`, id, ledger, op.ID)
-		if err != nil {
-			return nil, err
-		}
-		if tag.RowsAffected() != 0 && prior.Agent == "" {
-			if err := d.Identities.Reserve(ctx, oit.Binding{Agent: id, Identity: oit.Identity{Ledger: ledger, Operator: op.ID}}, oit.User, true); err != nil {
-				return nil, err
-			}
-		}
-		created += tag.RowsAffected()
-	}
-	return map[string]int64{"created": created}, nil
-}
-
-func (d Directory) Activate(ctx context.Context, tx pgx.Tx, q Activation) (any, error) {
+func Activate(ctx context.Context, tx pgx.Tx, q Activation) (any, error) {
 	if q.Enabled == nil {
 		return nil, Invalid
 	}
-	var id oit.Identity
-	var dedicated bool
-	err := tx.QueryRow(ctx, `SELECT coalesce(ledger,''),coalesce(operator,''),owner_id IS NOT NULL
- FROM gov_agents WHERE id=$1 FOR UPDATE`, q.Agent).Scan(&id.Ledger, &id.Operator, &dedicated)
-	if err != nil {
-		return nil, err
+	tag, err := tx.Exec(ctx, "UPDATE gov_agents SET enabled=$2 WHERE id=$1", q.Agent, *q.Enabled)
+	if err == nil && tag.RowsAffected() == 0 {
+		return nil, pgx.ErrNoRows
 	}
-	if *q.Enabled && (!dedicated || id.Ledger != "") {
-		if id.Ledger == "" {
-			return nil, Forbidden
-		}
-		owner, err := d.Identities.Lookup(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if !owner.Bound || owner.Agent != q.Agent || (owner.Kind == oit.Dedicated) != dedicated {
-			return nil, Forbidden
-		}
-	}
-	_, err = tx.Exec(ctx, "UPDATE gov_agents SET enabled=$2 WHERE id=$1", q.Agent, *q.Enabled)
 	return q, err
 }
 
@@ -180,6 +88,28 @@ func SetDepartment(ctx context.Context, tx pgx.Tx, q Department) (any, error) {
 	tag, err := tx.Exec(ctx, "UPDATE gov_agents SET department=$2 WHERE id=$1", q.Agent, q.Department)
 	if err == nil && tag.RowsAffected() == 0 {
 		return nil, pgx.ErrNoRows
+	}
+	return q, err
+}
+
+type ChannelBinding struct {
+	Agent   string  `json:"agent"`
+	Channel *string `json:"channel"`
+	Subject *string `json:"subject"`
+}
+
+func validChannel(channel, subject string) bool {
+	return channel == "" && subject == "" || sandbox.ValidAgentID(channel) && subject != "" && strings.TrimSpace(subject) == subject
+}
+
+// Explicit empty strings unlink. A missing field must never clear an account.
+func SetChannel(ctx context.Context, tx pgx.Tx, q ChannelBinding) (any, error) {
+	if q.Channel == nil || q.Subject == nil || !validChannel(*q.Channel, *q.Subject) {
+		return nil, Invalid
+	}
+	tag, err := tx.Exec(ctx, "UPDATE gov_agents SET channel=nullif($2,''),subject=nullif($3,'') WHERE id=$1 AND owner_id IS NULL AND NOT enabled", q.Agent, *q.Channel, *q.Subject)
+	if err == nil && tag.RowsAffected() == 0 {
+		return nil, Conflict
 	}
 	return q, err
 }

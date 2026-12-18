@@ -155,6 +155,7 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 	i := state.Installs[id]
 	var result any
 	var digest string
+	var data json.RawMessage
 	switch {
 	case action == "request" && !state.requestable(tool):
 		err = denied
@@ -164,14 +165,18 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		err = denied
 	case !packaged(tool, i.Version):
 		err = denied
-	case tool == Nextcloud:
+	case tool == Nextcloud || tool == "openapi":
 		if c.sandbox != "" {
 			if owner, code := sandbox.OwnedID(ctx, l.Runtime.Socket, id); code != 200 || c.container == "" || owner != c.container {
 				err = denied
 				break
 			}
 		}
-		digest, err = l.cloud(ctx, id, p, i, state.Releases[i.Version], input)
+		if tool == Nextcloud {
+			digest, err = l.cloud(ctx, id, p, i, state.Releases[i.Version], input)
+		} else {
+			data, digest, err = l.query(ctx, tx, id, p, i, state.Releases[i.Version], input)
+		}
 	default:
 		// Sign outside the runtime with the authenticated principal’s key. The container
 		// receives one framed payload and never sees the token or signing key.
@@ -180,7 +185,14 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 	if err == nil && action == "call" {
 		mac := hmac.New(sha256.New, []byte(p.Keys[tool]))
 		mac.Write([]byte(strings.Join([]string{id, tool, i.Version, digest}, "\x00")))
-		result = Receipt{id, i.Version, digest, hex.EncodeToString(mac.Sum(nil))}
+		receipt := Receipt{id, i.Version, digest, hex.EncodeToString(mac.Sum(nil))}
+		result = receipt
+		if data != nil {
+			result = struct {
+				Receipt
+				Data json.RawMessage `json:"data"`
+			}{receipt, data}
+		}
 	}
 	if history(ctx, tx, tool, id, action, i.Version, err) != nil || tx.Commit(ctx) != nil {
 		return nil, unavailable

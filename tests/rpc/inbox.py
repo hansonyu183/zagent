@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from tests.freehand.acceptance import docker, upload
 from tests.freehand.configuration import offline_sandbox
 from tests.freehand.firstsend import check_messages, signer, source
-from tests.freehand.linked import OIT, bind
+from tests.freehand.linked import bind
 from tests.freehand.quota import governance, management
 from tests.rpc.acceptance import shell_fixture
 
@@ -33,7 +33,7 @@ def configure(cid, model):
 
 def verify(stack, framework):
     src = source()
-    root, host = management(stack, directory=None, OIT_URL=OIT)
+    root, host = management(stack, directory=None)
     govern = governance(root, host)
     bind(stack, root, host, govern)
     shell_fixture(govern, ["alice"])

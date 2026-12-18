@@ -102,7 +102,11 @@ type Policy struct {
 }
 
 func (p Policy) AllowsCall(tool string) bool {
-	return p.enabled && decision(p.rules, Check{Resource: "operation:" + tool + ":call"}) == "allow"
+	return p.AllowsOperation(tool, "call")
+}
+func (p Policy) AllowsOperation(tool, operation string) bool {
+	q := Check{Resource: "operation:" + tool + ":" + operation}
+	return p.enabled && resource(q.Resource) && decision(p.rules, q) == "allow"
 }
 
 // AllowsDocument evaluates the same policy snapshot as AllowsCall.
@@ -203,6 +207,10 @@ func decision(rules map[string]string, q Check) string {
 		}
 	case "operation":
 		tool := rules["tool:"+parts[1]]
+		// Generic API connections never inherit permission to read a new operation.
+		if parts[1] == "openapi" && value == "" {
+			return "deny"
+		}
 		if tool == "" || tool == "deny" || value == "deny" {
 			return "deny"
 		}

@@ -29,7 +29,6 @@ docker -H "unix://$ZAGENT_SOCKET" image rm zagent-test:34
 
 未设置 socket 时常规 Go 测试跳过真实验收。TestDocker 启动本机临时 HTTP 服务，通过 bearer 测试会话操作，
 用 Docker CLI 独立读取并清理测试容器。验收身份为合成管理员，D 的实际登录、审计与联调另验。
-本项不调用 OIT、模型或运行框架。
 
 2026-12-17 在 macOS arm64、Go 1.26.6、Colima Linux arm64、Docker CLI 29.6.2 / Engine 29.5.2 上通过。
 使用 Alpine 官方 v3.22 releases/aarch64 的 alpine-minirootfs-3.22.2-aarch64.tar.gz（校验官方 SHA256）

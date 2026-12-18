@@ -47,7 +47,7 @@ func Manage(ctx context.Context, action, proof string) (string, error) {
 
 // DialPrivate restricts requests to Unix sockets owned by this trusted account.
 func DialPrivate(ctx context.Context, path string, timeout time.Duration) (net.Conn, error) {
-	// abgate.Listen checks the private directory at bind time. Check the actual socket here.
+	// toolgate.Listen checks the private directory at bind time. Check the actual socket here.
 	node, err := os.Lstat(path)
 	if err != nil || !filepath.IsAbs(path) || node.Mode()&os.ModeSocket == 0 || node.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 		return nil, unavailable

@@ -34,6 +34,7 @@ type Principal struct {
 	TokenSHA256     string
 	Keys            map[string]string
 	NextcloudWriter *CloudWriter
+	Connections     map[string]APIConnection
 }
 
 func (p Principal) allows(tool string) bool {

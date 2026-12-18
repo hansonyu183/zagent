@@ -10,7 +10,7 @@ import (
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
 	"github.com/hansonyu183/zagent/internal/freehandhost"
-	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/principal"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -55,9 +55,9 @@ func TestInstalledInbox(t *testing.T) {
 		DB: private, Command: freehandhost.Command(platform),
 		Current: func(context.Context, string, string, string) (freehand.Scope, error) {
 			if os.Getenv("ZA49_USER") == "1" {
-				return freehandhost.ResolveSelf(ctx, platform, oit.Identity{Ledger: "trial", Operator: "worker"})
+				return freehandhost.ResolveSelf(ctx, platform, principal.Identity{Channel: "trial", Subject: "worker"})
 			}
-			return freehand.Scope{Ledger: "trial", Operator: "manager", Agent: "bot"}, nil
+			return freehand.Scope{Channel: "trial", Subject: "manager", Agent: "bot"}, nil
 		},
 		Observe: func(_ freehand.Scope, _, _ string, p freehand.Progress) {
 			if p.Type == "completed" {

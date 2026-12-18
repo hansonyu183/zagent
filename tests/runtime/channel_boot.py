@@ -18,7 +18,7 @@ def verify(stack):
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
     stack.callback(worker.terminate)
     private = dict(host, PGDATABASE="inbox")
-    records = """SELECT message_id,turn,reply FROM freehand_messages ORDER BY message_id"""
+    records = """SELECT message_id,turn,reply FROM channel_messages ORDER BY message_id"""
     assert worker.stdout.readline().strip() == "claimed"
     assert sql(private, records) == ["done|1|recorded", "pending||"]
     stop()

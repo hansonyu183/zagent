@@ -64,7 +64,7 @@ func (s Queue) Serve(ctx context.Context, socket string, argv []string) {
 		case <-tick.C:
 		}
 		rows, err := s.DB.Query(ctx, `SELECT agent FROM scheduler_plans p WHERE next_at<=now()
- AND NOT EXISTS(SELECT FROM scheduler_ab_scope g WHERE (g.agent,g.plan)=(p.agent,p.plan))
+ AND NOT EXISTS(SELECT FROM scheduler_tool_scope g WHERE (g.agent,g.plan)=(p.agent,p.plan))
  UNION SELECT agent FROM scheduler_batches WHERE state IN ('running','checking')
  OR (state IN ('queued','verify') AND available<=now())`)
 		if err != nil {

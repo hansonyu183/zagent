@@ -69,8 +69,15 @@ func (l Library) Status(ctx context.Context, tool string) (State, error) {
 	return s, err
 }
 
+// Both private HTTP tools run the same isolated digest program.
+func packagePath(tool, version string) string {
+	if tool == "openapi" {
+		tool = Nextcloud
+	}
+	return "packages/" + tool + "/" + version
+}
 func packaged(tool, version string) bool {
-	info, err := fs.Stat(packages, "packages/"+tool+"/"+version)
+	info, err := fs.Stat(packages, packagePath(tool, version))
 	return err == nil && info.Mode().IsRegular()
 }
 
@@ -84,7 +91,7 @@ func (s State) requestable(tool string) bool {
 }
 
 func release(tool, version string) (string, string, error) {
-	data, err := packages.ReadFile("packages/" + tool + "/" + version)
+	data, err := packages.ReadFile(packagePath(tool, version))
 	if err != nil {
 		return "", "", invalid
 	}
@@ -93,7 +100,7 @@ func release(tool, version string) (string, string, error) {
 
 func next(c Command, i Install) (Install, error) {
 	if c.Action == "deploy" {
-		if c.Tool == Nextcloud && c.Mode != "private" {
+		if (c.Tool == Nextcloud || c.Tool == "openapi") && c.Mode != "private" {
 			return i, invalid
 		}
 		if c.Version == "" {

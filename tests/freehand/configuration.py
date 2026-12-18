@@ -6,7 +6,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from tests.freehand.acceptance import RUN, docker, turn, upload
-from tests.freehand.linked import AGENTS, OIT, bind
+from tests.freehand.linked import AGENTS, bind
 from tests.freehand.quota import governance, management
 
 CAPTURE = """
@@ -73,7 +73,7 @@ def offline_sandbox(stack, image, *, agent=None, cold_command=()):
 
 
 def configuration_fixture(stack, *, bot_owner="alice"):
-    root, env = management(stack, OIT_URL=OIT)
+    root, env = management(stack)
     govern = governance(root, env)
     if bot_owner != "alice":
         govern("create", id=bot_owner, kind="user")

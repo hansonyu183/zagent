@@ -30,11 +30,11 @@ def upgrade(stack):
         check=True,
     )
     query = """
-    SELECT message_id, native_session, turn, ab_number, ab_selection, payable_filters
-    FROM freehand_messages ORDER BY message_id
+    SELECT message_id, native_session, turn
+    FROM channel_messages ORDER BY message_id
     """
     assert sql(env, query) == [
-        "a|session|0|||f", "lost||0|||f", "new|||AB1||f", "stop|other|0|||f", "z|session|0|||f",
+        "a|session|0", "lost||0", "new||", "stop|other|0", "z|session|0",
     ]
 
 
@@ -102,7 +102,7 @@ def verify(stack):
     SELECT count(*), count(DISTINCT native_session), count(reply),
       count(*) FILTER (WHERE message_id='m3' AND reply IS NULL AND native_session IS NULL),
       count(*) FILTER (WHERE message_id='m5' AND reply IS NULL AND native_session IS NOT NULL)
-    FROM freehand_messages
+    FROM channel_messages
     """
     assert subprocess.check_output(["psql", "-XAtc", query], env=env, text=True).strip() == "4|2|2|1|1"
 

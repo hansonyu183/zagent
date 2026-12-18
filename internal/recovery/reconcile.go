@@ -6,9 +6,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/hansonyu183/zagent/internal/abgate"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/hansonyu183/zagent/internal/scheduler"
+	"github.com/hansonyu183/zagent/internal/toolgate"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -35,9 +35,7 @@ func Reconcile(ctx context.Context, db, current, snapshot, agent, plan string) e
 	}
 	defer read.Rollback(ctx)
 	var identity []byte
-	var bound bool
-	if err = read.QueryRow(ctx, `SELECT to_jsonb(a),ledger IS NOT NULL FROM gov_agents a WHERE id=$1 AND enabled AND
- (ledger IS NULL OR EXISTS(SELECT FROM oit_bindings b WHERE b.agent=a.id AND b.ledger=a.ledger AND b.operator=a.operator AND b.state='active' AND b.is_primary))`, agent).Scan(&identity, &bound); err != nil {
+	if err = read.QueryRow(ctx, `SELECT to_jsonb(a) FROM gov_agents a WHERE id=$1 AND enabled`, agent).Scan(&identity); err != nil {
 		return Conflict
 	}
 	conf.Database = db
@@ -50,8 +48,8 @@ func Reconcile(ctx context.Context, db, current, snapshot, agent, plan string) e
 		var checked bool
 		var instance string
 		err := tx.QueryRow(ctx, `SELECT checked_at IS NOT NULL,instance::text FROM recovery_identities JOIN recovery_source USING(snapshot)
- WHERE snapshot=$1 AND agent=$2 AND (original->'owner_id',original->'ledger',original->'operator')
- IS NOT DISTINCT FROM ($3::jsonb->'owner_id',$3::jsonb->'ledger',$3::jsonb->'operator') FOR UPDATE`, snapshot, agent, identity).Scan(&checked, &instance)
+ WHERE snapshot=$1 AND agent=$2 AND (original->'owner_id',original->'channel',original->'subject')
+ IS NOT DISTINCT FROM ($3::jsonb->'owner_id',$3::jsonb->'channel',$3::jsonb->'subject') FOR UPDATE`, snapshot, agent, identity).Scan(&checked, &instance)
 		if err != nil {
 			return Conflict
 		}
@@ -73,18 +71,17 @@ func Reconcile(ctx context.Context, db, current, snapshot, agent, plan string) e
 			return Conflict
 		}
 		var ok bool
-		err = tx.QueryRow(ctx, `SELECT (owner_id,ledger,operator,department) IS NOT DISTINCT FROM
- ($2::jsonb->>'owner_id',$2::jsonb->>'ledger',$2::jsonb->>'operator',$2::jsonb->>'department')
- FROM gov_agents a WHERE id=$1 AND enabled AND
- (ledger IS NULL OR EXISTS(SELECT FROM oit_bindings b WHERE b.agent=a.id AND b.ledger=a.ledger AND b.operator=a.operator AND b.state='active' AND b.is_primary)) FOR UPDATE`, agent, identity).Scan(&ok)
+		err = tx.QueryRow(ctx, `SELECT (owner_id,channel,subject,department) IS NOT DISTINCT FROM
+ ($2::jsonb->>'owner_id',$2::jsonb->>'channel',$2::jsonb->>'subject',$2::jsonb->>'department')
+ FROM gov_agents a WHERE id=$1 AND enabled FOR UPDATE`, agent, identity).Scan(&ok)
 		if err != nil || !ok {
 			return Conflict
 		}
-		return releasePlan(ctx, read, tx, snapshot, instance, agent, plan, bound)
+		return releasePlan(ctx, read, tx, snapshot, instance, agent, plan)
 	})
 }
 
-func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, instance, agent, plan string, bound bool) error {
+func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, instance, agent, plan string) error {
 	var live, batches []byte
 	var resource string
 	err := read.QueryRow(ctx, `SELECT to_jsonb(p),resource,coalesce((SELECT jsonb_agg(b) FROM scheduler_batches b
@@ -93,8 +90,7 @@ func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, instance, agent
 	if err != nil {
 		return Conflict
 	}
-	// An unscoped task for an OIT identity cannot prove what to authorize.
-	if (bound && (resource == "" || resource == scheduler.Permission)) || strings.HasPrefix(resource, "operation:oit:") {
+	if resource != scheduler.Permission && strings.HasPrefix(resource, "operation:") {
 		return Conflict
 	}
 	for _, source := range []pgx.Tx{read, tx} {
@@ -118,7 +114,7 @@ func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, instance, agent
 	err = tx.QueryRow(ctx, `SELECT coalesce(jsonb_agg(to_jsonb(b)||jsonb_build_object(
  'expires',null,'attempt',greatest(b.attempt,(h.original->>'attempt')::integer)+1,
  'state', CASE
- WHEN $3='tool:oit' AND (b.state NOT IN ('queued','running','waiting','verify','checking','held','done','denied','failed','cancelled')
+ WHEN $3 LIKE 'tool:%' AND (b.state NOT IN ('queued','running','waiting','verify','checking','held','done','denied','failed','cancelled')
  OR h.original->>'state' NOT IN ('queued','running','waiting','verify','checking','held','done','denied','failed','cancelled')) THEN 'invalid'
  WHEN b.state IN ('done','denied','failed','cancelled') THEN b.state
  WHEN h.original->>'state' IN ('done','denied','failed','cancelled') THEN h.original->>'state'
@@ -133,10 +129,10 @@ func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, instance, agent
 		return err
 	}
 	var jobs []struct {
-		abgate.Batch
+		toolgate.Batch
 		State string
 	}
-	if err = json.Unmarshal(prepared, &jobs); err != nil || resource == "tool:oit" && len(jobs) == 0 {
+	if err = json.Unmarshal(prepared, &jobs); err != nil || strings.HasPrefix(resource, "tool:") && len(jobs) == 0 {
 		return Conflict
 	}
 	for _, job := range jobs {
@@ -144,11 +140,11 @@ func releasePlan(ctx context.Context, read, tx pgx.Tx, snapshot, instance, agent
 		case "done", "denied", "failed", "cancelled":
 			continue
 		case "queued", "verify", "waiting", "held":
-			if resource != "tool:oit" {
+			if !strings.HasPrefix(resource, "tool:") {
 				continue
 			}
 			job.Attempt++
-			if !abgate.Allow(ctx, instance, snapshot, "release", job.Batch) {
+			if !toolgate.Allow(ctx, instance, snapshot, "release", job.Batch) {
 				return Conflict
 			}
 		default:

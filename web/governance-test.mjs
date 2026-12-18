@@ -7,14 +7,10 @@ export async function verifyGovernance({
   base,
   login,
   local,
-  manager,
-  worker,
   sql,
-  proofs,
 }) {
   const headers = await login(local);
-  const user = await login(worker);
-  const operator = await login(manager);
+  const user = { Authorization: "Bearer invalid" };
   async function call(action, input = {}, expected = 200, auth = headers) {
     const res = await fetch(base + "/governance/" + action, {
       method: "POST",
@@ -35,24 +31,21 @@ export async function verifyGovernance({
     kind: "user",
     id: "alice",
     department: "sales",
-    ledger: "trial",
-    operator: "worker",
+    channel: "trial",
+    subject: "worker",
   };
   const bot = {
     kind: "dedicated",
     id: "bot",
     department: "company",
     owner: "alice",
-    ledger: "trial",
-    operator: "manager",
   };
-  await call("create", person, 403, user);
+  await call("create", person, 401, user);
   await call("create", { kind: "user", id: "alice", department: "sales" });
-  await call("activate", { agent: "alice", enabled: true }, 403);
-  await call("associate", {
+  await call("channel", {
     agent: "alice",
-    ledger: "trial",
-    operator: "worker",
+    channel: "trial",
+    subject: "worker",
   });
   await call("create", { ...bot, owner: "" }, 400);
   await call("create", { ...person, id: "bob" }, 409);
@@ -60,44 +53,10 @@ export async function verifyGovernance({
   await call("create", { ...bot, owner: "absent" }, 400);
   await call("create", bot);
   for (const agent of ["alice", "bot"])
-    await call("activate", { agent, enabled: true }, 403);
-  execFileSync(
-    "go",
-    ["test", "-count=1", "-run", "^TestConnect$", "./tests/management"],
-    {
-      env: {
-        ...process.env,
-        ZA41_WORKER: proofs.worker,
-        ZA41_MANAGER: proofs.manager,
-      },
-    },
-  );
-  for (const agent of ["alice", "bot"])
     await call("activate", { agent, enabled: true });
-  sql(
-    "update isolated.mup_user set is_admin='Y' where user_id='manager'",
-    process.env.LEDGER_DB,
-  );
-  await call("sync", {}, 403);
-  assert.equal((await call("sync", {}, 200, operator)).created, 1);
-  assert.equal((await call("sync", {}, 200, operator)).created, 0);
   const agents = await call("agents");
-  assert.equal(agents.length, 3);
-  const newcomer = agents.find((a) => a.operator === "newcomer");
-  assert.equal(newcomer.enabled, false);
-  await call("department", { agent: newcomer.id, department: "sales" });
-  assert.equal(
-    (await call("agents")).find((a) => a.id === newcomer.id).department,
-    "sales",
-  );
+  assert.equal(agents.length, 2);
   assert.equal(sql("select count(*) from gov_agents where enabled"), "2");
-  assert.equal(
-    sql("select count(*) from isolated.mup_user", process.env.LEDGER_DB),
-    "3",
-  );
-  console.log(
-    "OIT directory, user uniqueness, B2 activation and dedicated identity OK",
-  );
   const agent = "alice";
   const resources = [
     "tool:files",
@@ -171,7 +130,7 @@ export async function verifyGovernance({
     switchAt: 50,
   };
   await call("model", model);
-  await call("model", model, 403, user);
+  await call("model", model, 401, user);
   await verifyConfiguration({
     call,
     user,
