@@ -18,11 +18,7 @@ def overlay(root):
         "github.com/hansonyu183/zagent/internal/sandbox"
         "github.com/hansonyu183/zagent/internal/governance"''')
     probe = root / "context_test.go"
-    install = Path("tests/rpc/install.inc").read_text()
-    install = install[install.index("t.Chdir("):install.index("checkInput :=")]
-    install = install.replace('"agent:" + peer.ID', '"department:test"').replace("peer.ID", "s.Agent")
-    body = Path("tests/rpc/testdata/context_turns.go.inc").read_text()
-    probe.write_text(code + body.replace("// INSTALL", install.replace("check-history", "check-context")))
+    probe.write_text(code + Path("tests/rpc/testdata/context_turns.go.inc").read_text())
     config = root / "context.json"
     config.write_text(json.dumps({"Replace": {str(original): str(probe)}}))
     os.environ["GOFLAGS"] = f"-overlay={config}"

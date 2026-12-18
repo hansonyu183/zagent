@@ -14,7 +14,6 @@ git archive HEAD | tar xf - -C "$tmp/src"
 git clone -q --shared --no-checkout "${OIT_SRC:-../oit-go}" "$tmp/oit"
 export OIT_SRC="$tmp/oit"
 git -C "$OIT_SRC" checkout -q --detach afb98ecafd196ab84483df399cad1191408ff92a
-git show 6f7ca7bf9f4fef4098055275f9807defd43263ab:tests/rpc/testdata/history.go.inc >"$tmp/src/tests/rpc/install.inc"
 cd -P "$tmp/src"
 go build -o "$tmp/first" ./cmd/zagent-first-install
 export ZA49_FIRST="$tmp/first" ZAGENT_RPC_GATEWAY=https://gateway.test/v1

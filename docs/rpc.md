@@ -223,4 +223,4 @@ progress, err := freehandhost.HandoffAB(ctx, platform, inbox, appliedTarget, rec
 - `appliedTarget` 取自目标的 governance.ReadConfiguration。宿主替换传入 Inbox 的 Command，在已安装命令的准入事务内比对 Agent、框架、生效版本、摘要，沿用已登记容器、调度及启动代次校验。模型调用在事务外进行。
 - 使用独立私有 Inbox 数据库。受信 Current 每次按原消息及会话认证本人并解析现有绑定，CheckAB 逐单复核来源现权。recent 为上层从最新同步进度选定的原始交付消息，按顺序提供。宿主用原收件指纹、身份、会话和完成回复核对原问，不从模型重建历史。仅处理有 AB 来源的上下文，无法确认来源的内容不得交付。
 - summaries 只能来自受信 Inbox 的 CopyAB、SummarizeAB 或先前交接结果。任一依赖失权则整条剔除，保留项进入新会话前再次核权。progress 是带来源的进程内副本，可供下一次交接使用，不暴露原文读取口。结果未知时先对账，调用本身不负责持久去重。
-- 上层仍需确认最新同步与未决工作、交接目标安装及持久进度、恢复或回退。SaveFramework 仅推进期望配置，UpdateStopped 要求原容器匹配目标镜像，均不能独自完成跨镜像迁移。尚无管理员切换流程调用本入口。[定向验收](../tests/rpc/collaboration.md#56-同一-agent-的上下文交接独立准备)区分已安装目标和隔离回程。
+- 上层仍需确认最新同步与未决工作、交接目标安装及持久进度、恢复或回退。SaveFramework 仅推进期望配置，UpdateStopped 要求原容器匹配目标镜像，均不能独自完成跨镜像迁移。尚无管理员切换流程调用本入口。[定向验收](../tests/rpc/context.md#56-同一-agent-的上下文交接独立准备)区分已安装目标和隔离回程。
