@@ -19,14 +19,20 @@ func (s *Service) InitializePayables(ctx context.Context, p BrowserSession) erro
 	if err := s.CheckBrowser(ctx, p); err != nil {
 		return err
 	}
-	var init struct{ Revision string }
-	if err := s.browser(ctx, p, "rep_ds/ds_ds_012/initialize", nil, &init); err != nil {
+	if err := s.checkReport(ctx, p, p.Revision); err != nil {
 		return err
 	}
-	if init.Revision != p.Revision {
+	return s.active(ctx, p.Agent, []string{p.Ledger})
+}
+func (s *Service) checkReport(ctx context.Context, p BrowserSession, expected string) error {
+	var init struct{ Revision string }
+	if err := s.browser(ctx, p, "rep_ds/ds_ds_012/initialize", &init); err != nil {
+		return err
+	}
+	if init.Revision == "" || expected != "" && init.Revision != expected {
 		return ErrDenied
 	}
-	return s.active(ctx, p.Agent, []string{p.Ledger})
+	return nil
 }
 
 func (f PayableFilters) Valid() bool {

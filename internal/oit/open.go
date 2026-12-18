@@ -44,9 +44,6 @@ func (s *Service) OpenPage(ctx context.Context, agent, ledger string, f *Filter)
 	return page, nil
 }
 func (s *Service) openPage(ctx context.Context, ledger, token string, f Filter) (*Page, error) {
-	if !f.Valid() {
-		return nil, ErrDenied
-	}
 	q := url.Values{}
 	for k, v := range map[string]string{"partyId": f.PartyID, "brandId": f.BrandID, "through": f.Through} {
 		if v != "" {

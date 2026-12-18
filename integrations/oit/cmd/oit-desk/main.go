@@ -177,7 +177,11 @@ func interactive(f func() error) error {
 
 // No proxy, redirects, alternate origin or reconnection after the password prompt.
 func compose(t *term.Terminal, ledger string) (firstsend.Request, error) {
-	q := firstsend.Request{ClientRequestID: rand.Text(), Entry: "business"}
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return firstsend.Request{}, err
+	}
+	q := firstsend.Request{ClientRequestID: fmt.Sprintf("%x", id), Entry: "business"}
 	var err error
 	ask := func(prompt string) string {
 		if err != nil {

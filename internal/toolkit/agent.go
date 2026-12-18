@@ -104,7 +104,9 @@ func (l Library) catalog(ctx context.Context) (map[string][]string, error) {
 		if err := rows.Scan(&name, &version); err != nil {
 			return nil, err
 		}
-		result[name] = append(result[name], version)
+		if packaged(name, version) {
+			result[name] = append(result[name], version)
+		}
 	}
 	return result, rows.Err()
 }
@@ -117,11 +119,7 @@ type Receipt struct {
 }
 
 func (l Library) use(ctx context.Context, c client, action, tool string, input []byte) (any, error) {
-	limit := maxInput
-	if tool == Nextcloud && c.container != "" {
-		limit = 1 << 20
-	}
-	if len(input) > limit {
+	if len(input) > maxInput {
 		return nil, invalid
 	}
 	if action == "catalog" {
@@ -130,8 +128,7 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		}
 		return l.catalog(ctx)
 	}
-	probe := action == "inspect" && c.container != "" && (tool == DXExcel || tool == Nextcloud)
-	if (!probe && action != "call" && action != "request") || !identifier.MatchString(tool) {
+	if (action != "call" && action != "request") || !identifier.MatchString(tool) {
 		return nil, invalid
 	}
 	tx, err := l.DB.Begin(ctx)
@@ -148,7 +145,7 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 	if err != nil {
 		return nil, err
 	}
-	if action == "call" || probe {
+	if action == "call" {
 		policies, e := governance.Policies(ctx, tx, []string{id})
 		if e != nil {
 			return nil, unavailable
@@ -163,7 +160,7 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		result = map[string]string{"requested": tool}
 	case !i.Enabled || !i.Granted || !p.allows(tool):
 		err = denied
-	case tool == DXExcel && (!p.policy.AllowsDocument("workspace:"+DXTarget, "create") || !l.ownsDX(ctx, id, c.container, i)):
+	case !packaged(tool, i.Version):
 		err = denied
 	case tool == Nextcloud:
 		if c.sandbox != "" {
@@ -172,8 +169,8 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 				break
 			}
 		}
-		digest, err = l.cloud(ctx, id, p, i, state.Releases[i.Version], input, probe)
-	case !probe:
+		digest, err = l.cloud(ctx, id, p, i, state.Releases[i.Version], input)
+	default:
 		// Sign outside the runtime with the authenticated principal’s key. The container
 		// receives one framed payload and never sees the token or signing key.
 		digest, err = l.Runtime.execute(ctx, tool, i, hex.EncodeToString(input), state.Releases[i.Version])
@@ -182,9 +179,6 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		mac := hmac.New(sha256.New, []byte(p.Keys[tool]))
 		mac.Write([]byte(strings.Join([]string{id, tool, i.Version, digest}, "\x00")))
 		result = Receipt{id, i.Version, digest, hex.EncodeToString(mac.Sum(nil))}
-	}
-	if probe && err == nil {
-		return nil, nil
 	}
 	if history(ctx, tx, tool, id, action, i.Version, err) != nil || tx.Commit(ctx) != nil {
 		return nil, unavailable

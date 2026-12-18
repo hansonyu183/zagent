@@ -23,7 +23,7 @@ func (l Library) RunClient(ctx context.Context, agent string, argv []string) err
 			return nil, invalid
 		}
 		c := client{sandbox: agent}
-		if q.Tool == Nextcloud && q.Action != "inspect" && len(q.Input) <= maxInput {
+		if q.Tool == Nextcloud {
 			c.container = id
 		}
 		data, e := l.use(ctx, c, q.Action, q.Tool, []byte(q.Input))

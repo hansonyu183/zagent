@@ -24,7 +24,7 @@ func TestContractSync(t *testing.T) {
 	}
 	// Only mutate a disposable repository. Keep the same tool host alive.
 	repo := t.TempDir()
-	invalid := []string{"bad-digest", "bad-version", "ambiguous", "online-scope", "scope", "response", "optional-amount", "parameter", "method", "browser-model", "wrong-read", "wrong-page"}
+	invalid := []string{"bad-digest", "bad-version", "ambiguous", "online-scope", "scope", "response", "optional-amount", "parameter", "method", "browser-model", "wrong-read", "wrong-page", "missing-approve", "wrong-edit"}
 	fixture := exec.Command("python3", append([]string{"-I", "../../tests/oit/releases.py", repo}, invalid...)...)
 	if out, err := fixture.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v", out, err)

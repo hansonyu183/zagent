@@ -32,3 +32,9 @@ func TestDeploymentRequiresVersion(t *testing.T) {
 		t.Fatal("accepted empty version")
 	}
 }
+
+func TestRetiredPackage(t *testing.T) {
+	if packaged("dx-excel", "1") || !packaged("receipt", "1") || !packaged(Nextcloud, "1") {
+		t.Fatal("unexpected tool registrations")
+	}
+}

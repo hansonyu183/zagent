@@ -39,6 +39,11 @@ def publish(tag):
     read = path["get"]
     if tag == "compatible":
         docs["browser"]["info"]["description"] += " (fixture)"
+    elif tag == "missing-approve":
+        del service["/api/v1/sup/v_ab/{id}/approve"]
+    elif tag == "wrong-edit":
+        edit = service["/api/v1/sup/v_ab/{id}"]["put"]
+        edit["requestBody"]["content"]["application/json"]["schema"]["required"].remove("baseline")
     elif tag == "wrong-page":
         service["/api/v1/ebm/ebm_rep.pay/C/open"]["get"]["parameters"] = []
     elif tag == "wrong-read":

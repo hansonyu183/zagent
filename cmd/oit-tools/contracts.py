@@ -58,8 +58,25 @@ def verify(index, docs):
             {"$ref": "#/components/schemas/Receipt"})
     require({"number", "nativeAmount"} <= set(service["components"]["schemas"]["Receipt"]["required"]))
     require(read["x-online-permissions"]["creatorFilter"] == "AB")
+    for suffix, name in (("definition", "definition"), ("numbering/{date}", "numbering"),
+                         ("sources/{number}/{item}", "source"), ("{id}/posting", "posting")):
+        native("get", "sup/v_ab/" + suffix, "sup.v_ab." + name)
+
+    def check_body(path, name, required, method="post"):
+        op = native(method, "sup/v_ab" + path, "sup.v_ab." + name)
+        body = op["requestBody"]["content"]["application/json"]["schema"]
+        require(set(body["required"]) == set(required.split()))
+        require(body["additionalProperties"] is False)
+        for field in body["required"]:
+            expected = "integer" if field in ("sourceId", "sourceItemId") else "string"
+            require(body["properties"][field]["type"] == expected)
+
     for phase in ("permissions", "results"):
-        native("post", "sup/v_ab/" + phase, "sup.v_ab." + phase)
+        check_body("/" + phase, phase, "action number sourceNumber sourceId sourceItemId")
+    check_body("", "create-from-aa", "number date sourceNumber sourceItemId quantity")
+    check_body("/{id}", "edit", "baseline quantity", "put")
+    for action in ("send", "withdraw", "approve", "unapprove"):
+        check_body("/{id}/" + action, action, "baseline")
     return dict(version=version, model=index["browserModelVersion"], limit=number["schema"]["maxLength"])
 
 

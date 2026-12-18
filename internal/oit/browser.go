@@ -1,7 +1,6 @@
 package oit
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"strconv"
@@ -18,20 +17,12 @@ type BrowserSession struct {
 	Expires                      time.Time
 }
 
-func (s *Service) browser(ctx context.Context, p BrowserSession, path string, body []byte, data any) error {
-	method := http.MethodGet
-	if body != nil {
-		method = http.MethodPost
-	}
-	req, err := http.NewRequestWithContext(ctx, method, s.endpoint+"/api/v1/"+path, bytes.NewReader(body))
+func (s *Service) browser(ctx context.Context, p BrowserSession, path string, data any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint+"/api/v1/"+path, nil)
 	if err != nil {
 		return ErrUnavailable
 	}
 	req.Header.Set("X-OIT-Model-Version", p.Model)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-CSRF-Token", p.CSRF)
-	}
 	envelope := struct {
 		Code *int
 		Data any
@@ -63,13 +54,6 @@ func (s *Service) CheckBrowser(ctx context.Context, p BrowserSession) error {
 	return s.active(ctx, p.Agent, []string{p.Ledger})
 }
 
-type receiptRow struct{ ID, Number, Date, State string }
-type receiptDetail struct {
-	receiptRow
-	Supplier string
-	Items    []map[string]*string
-}
-
 func validDay(v string) bool { d, e := time.Parse("20060102", v); return e == nil && d.Year() > 0 }
 func validCode(v string, n int) bool {
 	return v != "" && utf8.RuneCountInString(v) <= n && strings.TrimSpace(v) == v && strings.IndexFunc(v, unicode.IsControl) < 0
@@ -82,7 +66,7 @@ func receiptID(v string) int64 {
 	return id
 }
 
-func (s *Service) detail(ctx context.Context, p BrowserSession, id string) (*receiptDetail, error) {
+func (s *Service) receiptNumber(ctx context.Context, p BrowserSession, id string) (string, error) {
 	var data struct {
 		Type, ID string
 		Sections []struct {
@@ -90,22 +74,22 @@ func (s *Service) detail(ctx context.Context, p BrowserSession, id string) (*rec
 			Rows  []map[string]*string
 		}
 	}
-	if err := s.browser(ctx, p, "sup/v_ab/"+id, nil, &data); err != nil {
-		return nil, err
+	if err := s.browser(ctx, p, "sup/v_ab/"+id, &data); err != nil {
+		return "", err
 	}
 	if data.Type != "AB" || data.ID != id {
-		return nil, ErrUnavailable
+		return "", ErrUnavailable
 	}
 	sections := map[string][]map[string]*string{}
 	for _, sec := range data.Sections {
 		if _, ok := sections[sec.Title]; ok {
-			return nil, ErrUnavailable
+			return "", ErrUnavailable
 		}
 		sections[sec.Title] = sec.Rows
 	}
 	head, material, items := sections["通用头（原值）"], sections["物资头（金额为存储值）"], sections["物资主子项（数量及金额为存储值）"]
 	if len(head) != 1 || len(material) != 1 || items == nil {
-		return nil, ErrUnavailable
+		return "", ErrUnavailable
 	}
 	field := func(m map[string]*string, k string) string {
 		if m[k] == nil {
@@ -114,22 +98,17 @@ func (s *Service) detail(ctx context.Context, p BrowserSession, id string) (*rec
 		return *m[k]
 	}
 	h, m := head[0], material[0]
-	row := receiptRow{id, field(h, "voucher_no"), field(h, "voucher_date"), field(h, "state")}
+	number := field(h, "voucher_no")
 	supplier := field(m, "eba_id")
-	if field(h, "voucher_type") != "AB" || field(h, "voucher_id") != id || field(m, "voucher_id") != id || field(m, "eba_type") != "B" || strings.TrimSpace(supplier) == "" || !validDay(row.Date) || row.Number == "" || row.State == "" {
-		return nil, ErrUnavailable
+	if field(h, "voucher_type") != "AB" || field(h, "voucher_id") != id || field(m, "voucher_id") != id || field(m, "eba_type") != "B" || strings.TrimSpace(supplier) == "" || !validDay(field(h, "voucher_date")) || number == "" || field(h, "state") == "" {
+		return "", ErrUnavailable
 	}
-	result := &receiptDetail{receiptRow: row, Supplier: supplier, Items: []map[string]*string{}}
 	for _, item := range items {
-		line := map[string]*string{}
 		for _, key := range []string{"item_id", "res_id", "inp_num", "std_num", "tax_amount", "total_amount", "ref_voucher_type", "ref_voucher_id", "ref_voucher_no", "ref_item_id"} {
-			v, ok := item[key]
-			if !ok {
-				return nil, ErrUnavailable
+			if _, ok := item[key]; !ok {
+				return "", ErrUnavailable
 			}
-			line[key] = v
 		}
-		result.Items = append(result.Items, line)
 	}
-	return result, nil
+	return number, nil
 }
