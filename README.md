@@ -1,18 +1,12 @@
-# ZAgent
+# QwenPaw 扩展
 
-ZAgent 管理 Agent、模型、渠道与工具。平台用户独立于业务系统。每个 Agent 独占沙箱、会话和任务，只处理本人或自身授权范围内的工作。禁止 Agent 间直接或间接交互。
+本仓库专门开发和维护 [QwenPaw](https://github.com/agentscope-ai/QwenPaw) 扩展。宿主源码和部署配置由 QwenPaw 项目维护。
 
-- [管理服务、Web、CLI 与审计](docs/management.md)
-- [隔离与生命周期](docs/sandbox.md)
-- [通用工具及可选 OpenAPI 连接](docs/tools.md)
-- [独立运行与架构验收](docs/independence.md)
+| 需要实现的能力 | 开发目录 |
+| --- | --- |
+| 让 Agent 按指定流程完成任务 | [skills/](skills/) |
+| 提供命令行工具或可复用的函数 | [tools/](tools/) |
+| 在宿主内注册工具或接入其他 SDK 能力 | [plugins/](plugins/) |
+| 通过 MCP 向客户端提供服务 | [mcp/](mcp/) |
 
-## 阅读入口
-
-- [Freehand 运行时](docs/freehand.md)说明沙箱配置、流式调用、取消、续接与模型验收。
-- [Codex 与 Pi 运行时](docs/rpc.md)保留已有试验结果，暂缓交付。
-
-- [用户、权限、模型与费用管理](docs/governance.md)包含配置入口、策略与网关验收。
-
-- [领域术语](CONTEXT.md)定义两类 Agent、身份绑定、操作确认和个人调度。
-- [现行规格与验收范围](https://github.com/hansonyu183/zagent/issues/29)限定本人业务、独立运行和管理员资料移交。禁止 Agent 间交互。
+每个扩展独占一个子目录，随附适用的 QwenPaw 版本、依赖、安装与启停步骤、所需权限和最小验证用例。仅供单个扩展使用的脚本和测试与该扩展放在一起。
