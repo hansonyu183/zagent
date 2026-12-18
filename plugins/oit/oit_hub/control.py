@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .catalog import Catalog, Refused, load, require, validate
+from .catalog import PAYABLE_QUERIES, Catalog, Refused, load, require, validate
 from .vault import Vault
 
 ACTIONS = ("configure", "directory", "bind", "issue", "retry", "check", "revoke", "unbind")
@@ -422,12 +422,13 @@ class Control:
                     except RemoteError as exc:
                         if exc.status in (401, 403):
                             self.sessions.pop((uid, ledger), None)
-                        if method == "GET" and exc.status == 401 and renew_on_expiry:
+                        readonly = method == "GET" or template in PAYABLE_QUERIES
+                        if readonly and exc.status == 401 and renew_on_expiry:
                             result = "expired"
                             return self.tool(
                                 uid, name, dict(args, ledger=ledger), renew_on_expiry=False
                             )
-                        if method != "GET" and (
+                        if not readonly and (
                             not exc.status or exc.status >= 500 or exc.status in (408, 409)
                         ):
                             result = "unknown"

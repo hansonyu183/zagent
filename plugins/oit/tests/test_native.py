@@ -122,6 +122,8 @@ class OIT:
         if path == BILLS["path"][1:]:
             assert r.method == "POST" and data == BILLS["body"] and actor == "one"
             assert r.headers["X-CSRF-Token"] == "sensitive-csrf"
+            if self.calls.count(path) == 1:
+                return httpx.Response(401)
             return ok(code=0, data={"items": [{"billId": 42}]})
         if path == "sup/v_ab/1/send":
             assert r.headers["X-CSRF-Token"] == "sensitive-csrf"
@@ -192,6 +194,7 @@ def test_installed(caplog):
         manage("directory")
         assert invoke(b, **READ)["operator"] == "two"
         assert invoke(**BILLS)["data"]["items"] == [{"billId": 42}]
+        assert remote.renewals == 2
         assert invoke(method="GET", path="/sup/v_ab/sources")["items"] == []
         count = len(remote.calls)
         bills = invoke(name="oit_apis", module="ebm")["apis"]
@@ -205,6 +208,7 @@ def test_installed(caplog):
         assert invoke(b, name="oit_apis", path="/sources")["apis"] == []
         assert "unexpected" in a.chat(model, "oit_call", dict(READ, protocol="browser"), b.uid)
         for args in [
+            dict(READ, path="/sup/v_ab/2147483648"),
             dict(READ, path="/../_session"),
             dict(READ, path="/_session/grants"),
             dict(READ, ledger="west"),

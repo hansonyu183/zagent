@@ -45,24 +45,25 @@ def load(root, version):
         raise Refused("契约清单、版本或摘要校验失败") from None
 
 
+PAYABLE_QUERIES = {
+    f"/ebm/ebm_rep.pay/books/{view}/read": "party-ledgers:party:DX:" + view
+    for view in ("bills", "parties", "brands")
+}
+
+
 def permitted(method, path, op, session):
     rule = op.get("x-online-permissions", {})
     resources = session["permissions"]["resources"]
     # oit-go dispatches these books by bill kind C, but indexes rights by opening type DX.
     if (
-        rule.get("object") == "ebm_rep.pay"
+        method == "post"
+        and path in PAYABLE_QUERIES
+        and rule.get("object") == "ebm_rep.pay"
         and rule.get("billType") == "C"
         and rule.get("action") == "A"
     ):
-        view = path.split("/")[-2]
-        right = resources.get("party-ledgers:party:DX:" + view, {})
-        return (
-            method == "post"
-            and view in ("bills", "parties", "brands")
-            and path == f"/ebm/ebm_rep.pay/books/{view}/read"
-            and right.get("read") is True
-            and right["operations"].get("query") is True
-        )
+        right = resources.get(PAYABLE_QUERIES[path], {})
+        return right.get("read") is True and right["operations"].get("query") is True
     codes = rule.get("allVouchers")
     if codes not in (["AA"], ["AB"], ["AA", "AB"]):
         return False
@@ -175,7 +176,7 @@ class Catalog:
                     require(re.fullmatch("[1-9][0-9]*", value))
                     value = int(value)
                 validate(value, schema)
-                if name == "id":
+                if name == "id" and schema["type"] == "string":
                     require(int(value) <= 2147483647)
             if param["in"] == "query":
                 allowed.add(name)
