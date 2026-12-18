@@ -72,11 +72,11 @@ func (c Employee) Receipt(ctx context.Context, p BrowserSession, id, number stri
 			return "", ErrDenied
 		}
 		if number == "" {
-			d, err := c.service.detail(ctx, p, id)
+			var err error
+			number, err = c.service.receiptNumber(ctx, p, id)
 			if err != nil {
 				return "", err
 			}
-			number = d.Number
 		}
 	}
 	if !ValidVoucherNumber(number, 20) {
@@ -96,12 +96,5 @@ func (c Employee) Receipt(ctx context.Context, p BrowserSession, id, number stri
 }
 
 func (c Employee) Payable(ctx context.Context, p BrowserSession) error {
-	var init struct{ Revision string }
-	if err := c.service.browser(ctx, p, "rep_ds/ds_ds_012/initialize", nil, &init); err != nil {
-		return err
-	}
-	if init.Revision == "" {
-		return ErrDenied
-	}
-	return nil
+	return c.service.checkReport(ctx, p, "")
 }

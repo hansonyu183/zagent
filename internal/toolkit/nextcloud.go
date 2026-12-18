@@ -58,45 +58,20 @@ func (w *CloudWriter) destination(target string) string {
 	return "https://" + w.Host + "/remote.php/dav/files/" + strings.Join(parts, "/")
 }
 
-// NextcloudAvailable exposes only whether this Agent has a usable target.
-func (l Library) NextcloudAvailable(ctx context.Context, agent, container, target string) bool {
-	_, err := l.use(ctx, client{sandbox: agent, container: container}, "inspect", Nextcloud, []byte(target))
-	return err == nil
-}
-
-func (l Library) CreateDocument(ctx context.Context, agent, container, target string, content []byte) (Receipt, error) {
-	raw, err := json.Marshal(cloudFile{target, content})
-	if err != nil {
-		return Receipt{}, invalid
-	}
-	result, err := l.use(ctx, client{sandbox: agent, container: container}, "call", Nextcloud, raw)
-	if err != nil {
-		return Receipt{}, err
-	}
-	return result.(Receipt), nil
-}
-
-func (l Library) cloud(ctx context.Context, id string, p Principal, i Install, expected string, input []byte, probe bool) (string, error) {
+func (l Library) cloud(ctx context.Context, id string, p Principal, i Install, expected string, input []byte) (string, error) {
 	w := p.NextcloudWriter
 	if i.Mode != "private" || !w.configured(id) {
 		return "", denied
 	}
 	var f cloudFile
-	if probe {
-		f.Target = string(input)
-	} else {
-		dec := json.NewDecoder(bytes.NewReader(input))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&f) != nil || dec.Decode(new(any)) != io.EOF || len(f.Content) == 0 {
-			return "", invalid
-		}
+	dec := json.NewDecoder(bytes.NewReader(input))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&f) != nil || dec.Decode(new(any)) != io.EOF || len(f.Content) == 0 {
+		return "", invalid
 	}
 	path := w.destination(f.Target)
 	if path == "" || !p.policy.AllowsDocument(f.Target, "create") || !p.policy.AllowsDocument(f.Target, "read") {
 		return "", denied
-	}
-	if probe {
-		return "", nil
 	}
 	// Compute the pinned package's expected content hash without giving it
 	// any network access, host configuration or credentials.

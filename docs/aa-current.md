@@ -38,15 +38,3 @@ go test -overlay "$PGHOST/overlay.json" -race -count=1 -tags oit_wait -run '^Tes
 脚本只使用本轮新建的私有 Unix socket 数据库和回环进程。沿用上游 tests/receipt 原生结构、AA-91、期初流水和 workflow.sql 两个角色。PostgreSQL 的 AA-91 配置不能启用 browserVouchers，直接登录有路由但权限集为空。将本轮生成的合成账套装入独立 MySQL，补齐目录和展示结构，通过 -check-schema 后走真实浏览器登录、本人绑定、工具进程及管理决定。伪终端用合成员工选择和当次口令驱动真实 oit-confirm、zagent-confirm、管理进程及 oit-purchase。专用 Ed25519 种子仅供本轮隔离终端使用。已覆盖正式签发链，未验真人交互、Agent 自主调用或离线办理。
 
 制单人引用第 1 行建单 2 U、修改为 3 U、送审、撤回、再送审。审核人审核及反审核。第一次审核成功后回环代理截断回执，反审核后重新送审，第二次另行确认、正常接收回执。两轮均按原单号独立 GET，并用只读 SQL 逐步核对数量、金额、引用、状态、库存、供应商余额、本单账单和流水、操作日志及操作员。两次审核各新增 339，应付从期初 40 到 379，库存从 12.5 到 15.5，反审核恢复。制单人越权和审核人明确拒绝均不发审核请求，原记录不变。
-
-## Freehand 触发原请求
-
-复用 [在线沙箱通道](oit-tools.md) 和上面的 oit-purchase。宿主为一次原请求准备以下输入。
-
-- 建立私有 Unix socketpair，一端接 oit-purchase 的 stdin 和 stdout，另一端作为 `oit-tools -freehand-online <agent> <ledger> <operator>` 的描述符 3。不要混用两个进程的描述符编号。前一原件的最终回执读完后才可交接下一原件，断流或未决按原键核对。
-- 仅为在线宿主设置 ZAGENT_PURCHASE_EXECUTION，指向宿主私有持久目录内该原请求独占的绝对文件名。目录不可挂载到沙箱。宿主在首次触发前独占创建文件，收到 execution 后同步落盘再确认保存。恢复时保留同一文件，即使为空也不能换名重试。不要把口令或会话写入该文件。
-- 首份私有登录响应的顶层 context.purchase 传原 Check，phase 为 permission。宿主保留原件，重登不会继承或重新分配此次办理。每份新原件另启在线工具进程。未提供交接条件时沿用普通读取目录。
-
-通过本人会话、发布、来源、读取策略和动作确认策略检查后，sup 目录只追加本次动作，例如 sup.v_ab.approve。沙箱按原账套 call，不传参数。首次返回 pending，须在员工终端独立确认。后续相同 call 仅查询进度，可得 pending、rejected、snapshot-matched 或 unresolved。工具的 ok 只表示状态可读。未决交回受信宿主，不能当作失败重新发起。模型看不到原件、键、确认 ID 或办理响应。
-
-在上节环境另备独占 ZA43_SOCKET 和 za43:freehand 镜像，执行 `python3 -B tests/oit/purchase_live.py --freehand`。两个断网 Freehand 0.1.5 容器分别代表制单人和审核人，回环模型只驱动工具调用。覆盖原件参数篡改拒绝、六项办理、审核拒绝及另行确认后成功响应截断。逐步复用上节 API 和 SQL 核对，截断后只允许一次审核请求。正常审核对照和越权沿用上节独立验收。合成员工通过正式终端签发，不涉及真人交互或离线办理。

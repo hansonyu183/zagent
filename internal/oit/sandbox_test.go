@@ -47,7 +47,7 @@ func TestSandboxAB(t *testing.T) {
 		switch step {
 		case 2:
 			stop()
-			_, old, err := s.access(ctx, Request{Agent: b.Agent}, b.Ledger, true)
+			_, old, err := s.access(ctx, Request{Agent: b.Agent}, b.Ledger, "AB")
 			must(t, err)
 			t.Log("management stopped, waiting for real short-token expiry")
 			time.Sleep(61 * time.Second)

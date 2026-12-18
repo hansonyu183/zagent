@@ -18,7 +18,7 @@ func TestScopedBills(t *testing.T) {
 			return
 		}
 		switch r.Header.Get("Authorization") {
-		case "Bearer a", "Bearer b":
+		case "Bearer a":
 			fmt.Fprint(w, `{"items":[{"billId":5,"partyId":"P","balance":"2","dueDate":"20260101"}]}`)
 		default:
 			w.WriteHeader(403)
@@ -26,22 +26,21 @@ func TestScopedBills(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := Service{endpoint: srv.URL}
-	a, e := s.openBills(context.Background(), "east", "a")
-	if e != nil {
-		t.Fatal(e)
+	ctx := context.Background()
+	a, e := s.openPage(ctx, "east", "a", Filter{})
+	if e != nil || a.Next == nil || a.Next.ID != 4 {
+		t.Fatal(a, e)
 	}
-	b, e := s.openBills(context.Background(), "east", "b")
-	if e != nil {
-		t.Fatal(e)
+	b, e := s.openPage(ctx, "east", "a", Filter{AfterID: a.Next.ID})
+	if e != nil || len(b.Items) != 1 || b.Items[0].BillID != 5 {
+		t.Fatal(b, e)
 	}
-	if ok, e := overlap(a, b, "20260102"); !ok || e != nil {
-		t.Fatal("missing overlap")
+	for _, f := range []Filter{{Limit: 101}, {Through: "20261301"}, {AfterID: -1}} {
+		if f.Valid() {
+			t.Fatal(f)
+		}
 	}
-	b[0].BillID++
-	if ok, _ := overlap(a, b, "20260102"); ok {
-		t.Fatal("unshared")
-	}
-	if _, e = s.openBills(context.Background(), "east", "revoked"); e != ErrDenied {
+	if _, e = s.openPage(ctx, "east", "revoked", Filter{AfterID: 4}); e != ErrDenied {
 		t.Fatal(e)
 	}
 }

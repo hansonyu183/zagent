@@ -99,7 +99,7 @@ func (s *Service) active(ctx context.Context, agent string, ledgers []string) er
 	return nil
 }
 
-func (s *Service) access(ctx context.Context, r Request, ledger string, readAB bool) (Identity, string, error) {
+func (s *Service) access(ctx context.Context, r Request, ledger string, scope string) (Identity, string, error) {
 	id := Identity{Ledger: ledger}
 	token, online := r.Sessions[ledger]
 	var sealed []byte
@@ -116,17 +116,32 @@ func (s *Service) access(ctx context.Context, r Request, ledger string, readAB b
 			return Identity{}, "", err
 		}
 		// Always exchange afresh, including after expiry or restart. Do not replay operations.
-		a, err := s.grants.Exchange(ctx, b, grant)
-		if err != nil {
-			return Identity{}, "", ErrOffline
-		}
-		if readAB && !a.CanReadAB {
-			return Identity{}, "", ErrDenied
+		if scope == "payable-open" {
+			i, ok := s.grants.(*issuer)
+			if !ok {
+				return Identity{}, "", ErrDenied
+			}
+			var out struct {
+				Scope, Token string
+				ExpiresAt    time.Time
+			}
+			if i.post(ctx, b, "exchange", string(grant), "", "", scope, &out) != nil || out.Scope != scope || out.Token == "" || !out.ExpiresAt.After(time.Now()) {
+				return Identity{}, "", ErrOffline
+			}
+			token = out.Token
+		} else {
+			a, err := s.grants.Exchange(ctx, b, grant)
+			if err != nil {
+				return Identity{}, "", ErrOffline
+			}
+			if scope == "AB" && !a.CanReadAB {
+				return Identity{}, "", ErrDenied
+			}
+			token = a.Token
 		}
 		if err := s.active(ctx, r.Agent, []string{ledger}); err != nil {
 			return Identity{}, "", err
 		}
-		token = a.Token
 	}
 	if err := s.verify(ctx, id, token); err != nil {
 		return Identity{}, "", err
@@ -140,7 +155,7 @@ func (s *Service) Organization(ctx context.Context, r Request) (Identity, error)
 	if err != nil {
 		return Identity{}, err
 	}
-	id, _, err := s.access(ctx, r, ledger, false)
+	id, _, err := s.access(ctx, r, ledger, "")
 	if err != nil {
 		return Identity{}, err
 	}
@@ -169,7 +184,7 @@ func (s *Service) Receipts(ctx context.Context, r Request, number string) ([]Rec
 	}
 	var result []Receipt
 	for _, target := range ledgers {
-		id, token, err := s.access(ctx, r, target, true)
+		id, token, err := s.access(ctx, r, target, "AB")
 		if err != nil {
 			return nil, err
 		}
@@ -193,7 +208,7 @@ func (s *Service) Receipts(ctx context.Context, r Request, number string) ([]Rec
 // CheckReceiptAccess rebuilds the offline catalog from a fresh exchange.
 // The subsequent call must independently authenticate and enforce scope.
 func (s *Service) CheckReceiptAccess(ctx context.Context, agent, ledger string) error {
-	_, _, err := s.access(ctx, Request{Agent: agent}, ledger, true)
+	_, _, err := s.access(ctx, Request{Agent: agent}, ledger, "AB")
 	if err != nil {
 		return err
 	}

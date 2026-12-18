@@ -64,6 +64,18 @@ func TestLiveGrant(t *testing.T) {
 	}
 	eg, wg := enroll(east), enroll(west)
 	probe := startTools(t, db, key)
+	registry := database(t, "_grants")
+	for _, allowed := range []bool{false, true, false} {
+		_, err := registry.Exec(ctx, "UPDATE oit_delegation.binding SET allow_payables=$1 WHERE ledger='east' AND client='buyer'", allowed)
+		must(t, err)
+		if _, err = s.OpenPage(ctx, east.Agent, east.Ledger, nil); (err == nil) != allowed {
+			t.Fatalf("scope allowed=%t: %v", allowed, err)
+		}
+		if _, err = s.OpenPage(ctx, west.Agent, west.Ledger, nil); err == nil {
+			t.Fatal("scope crossed ledger")
+		}
+	}
+
 	if _, err := s.grants.Exchange(ctx, east, wg); err == nil {
 		t.Fatal("cross-ledger credential accepted")
 	}
@@ -145,7 +157,7 @@ func TestLiveGrant(t *testing.T) {
 	must(t, s.Stop(ctx, west, Unbound))
 	probe("west", "call", "unavailable")
 	reject(west, wg, old.Token)
-	registry := database(t, "_grants")
+
 	var revoked int
 	must(t, registry.QueryRow(ctx, "SELECT count(*) FROM oit_delegation.binding WHERE client='buyer' AND revoked_at IS NOT NULL").Scan(&revoked))
 	if revoked != 2 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"time"
@@ -68,8 +69,21 @@ func (l Library) Status(ctx context.Context, tool string) (State, error) {
 	return s, err
 }
 
-func release(tool, version string) (string, string, error) {
+func packaged(tool, version string) bool {
+	info, err := fs.Stat(packages, "packages/"+tool+"/"+version)
+	return err == nil && info.Mode().IsRegular()
+}
 
+func (s State) requestable(tool string) bool {
+	for version := range s.Releases {
+		if packaged(tool, version) {
+			return true
+		}
+	}
+	return false
+}
+
+func release(tool, version string) (string, string, error) {
 	data, err := packages.ReadFile("packages/" + tool + "/" + version)
 	if err != nil {
 		return "", "", invalid
@@ -79,7 +93,7 @@ func release(tool, version string) (string, string, error) {
 
 func next(c Command, i Install) (Install, error) {
 	if c.Action == "deploy" {
-		if c.Tool == DXExcel && c.Mode != "sandbox" || c.Tool == Nextcloud && c.Mode != "private" {
+		if c.Tool == Nextcloud && c.Mode != "private" {
 			return i, invalid
 		}
 		if c.Version == "" {

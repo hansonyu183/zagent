@@ -27,21 +27,24 @@ func (h *host) verifyAA(ctx context.Context, ledger, operator string, login brow
 		return reply{State: "unavailable"}
 	}
 	version := h.Version
-	tools := h.candidates("sup", login).Tools
+	rights := login.Data.Permissions.Resources
+	if login.Data.Routes["voucher:AB"] != "sup/v_ab" || !rights["voucher-type-AB"].Read || !rights["voucher-type-AA"].Read {
+		return reply{State: "denied"}
+	}
 	check := func() bool {
 		if source != nil && q.Action == "create-from-aa" {
 			for _, name := range []string{"sup.v_ab.definition", "sup.v_ab.numbering"} {
-				if !slices.Contains(tools, name) || h.onlinePolicy(ctx, name) != "allow" {
+				if h.onlinePolicy(ctx, name) != "allow" {
 					return false
 				}
 			}
 		}
 		return h.onlinePolicy(ctx, "sup.v_ab."+q.Action) == "confirm" && h.onlinePolicy(ctx, "sup.v_ab.source") == "allow"
 	}
-	if !slices.Contains(h.Checks, q.Action) || !slices.Contains(tools, "sup.v_ab.source") || !check() {
+	if !slices.Contains([]string{"create-from-aa", "edit", "send", "withdraw", "approve", "unapprove"}, q.Action) || !check() {
 		return reply{State: "denied"}
 	}
-	p, err := h.session(ctx, ledger, operator, login, true)
+	p, err := h.session(ctx, ledger, operator, login)
 	if err != nil {
 		return failure(err)
 	}
@@ -57,7 +60,7 @@ func (h *host) verifyAA(ctx context.Context, ledger, operator string, login brow
 			return failure(err)
 		}
 	}
-	if h.sync(ctx) != nil || version != h.Version || !check() || h.service.CheckBrowser(ctx, p, true) != nil {
+	if h.sync(ctx) != nil || version != h.Version || !check() || h.service.CheckBrowser(ctx, p) != nil {
 		return reply{State: "unavailable"}
 	}
 	if q.Phase == "permission" {

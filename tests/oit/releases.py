@@ -39,34 +39,23 @@ def publish(tag):
     read = path["get"]
     if tag == "compatible":
         docs["browser"]["info"]["description"] += " (fixture)"
-    elif tag == "missing-aa":
-        next(t for t in index["onlineTools"] if t["tool"] == "sup.v_ab.source")["allPermissions"].pop(0)
+    elif tag == "missing-approve":
+        del service["/api/v1/sup/v_ab/{id}/approve"]
+    elif tag == "wrong-edit":
+        edit = service["/api/v1/sup/v_ab/{id}"]["put"]
+        edit["requestBody"]["content"]["application/json"]["schema"]["required"].remove("baseline")
+    elif tag == "wrong-page":
+        service["/api/v1/ebm/ebm_rep.pay/C/open"]["get"]["parameters"] = []
     elif tag == "wrong-read":
-        next(t for t in index["onlineTools"] if t["tool"] == "sup.v_ab.list")["operationPermission"] = "get"
-    elif tag in ("ambiguous-payable", "wrong-init"):
-        entry = next(t for t in index["onlineTools"] if t["tool"] == "rep_ds.ds_012.query")
-        if tag == "ambiguous-payable":
-            index["onlineTools"].append(entry)
-        else:
-            entry["permissionOperation"] = entry["pageOperation"]
+        read["operationId"] = "other"
     elif tag == "browser-model":
         index["browserModelVersion"] = "wrong"
     elif tag == "scope":
         index["scope"] = "unknown"
-    elif tag == "duplicate":
-        index["tools"] *= 2
     elif tag == "ambiguous":
         service["/api/v1/_session"]["get"]["operationId"] = read["operationId"]
-    elif tag == "unmapped":
-        read["x-mapping"] = "unmapped"
-    elif tag == "extra-tool":
-        docs["browser"]["paths"]["/api/v1/sup/v_ab/by-number/{number}"]["get"]["x-mapping"] = "tool"
-    elif tag == "lost-overlap":
-        del read["x-overlap"]
     elif tag == "online-scope":
         read.setdefault("x-online-permissions", {})["creatorFilter"] = "AA"
-    elif tag == "wrong-action":
-        index["tools"][0]["action"] = "write"
     elif tag == "response":
         del read["responses"]["200"]
     elif tag == "optional-amount":

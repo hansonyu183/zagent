@@ -86,15 +86,10 @@ func change(ctx context.Context, tx pgx.Tx, ledger string, m member, old, now ro
 		return depart(ctx, tx, b)
 	}
 	if p.available() {
-		if !p.Top && !now[p.Superior].available() && (previous != p || old[previous.Superior].available()) {
-			if err := event(ctx, tx, b, "unknown-superior"); err != nil {
-				return err
-			}
-		}
 		// An unavailable employee profile is not a department or job change.
 		profileChanged := hadProfile && p.EmployeeKnown &&
 			(previous.Department != p.Department || previous.Post != p.Post)
-		if previous.Operator != "" && (profileChanged || previous.Top != p.Top || previous.Superior != p.Superior) {
+		if previous.Operator != "" && profileChanged {
 			if err := event(ctx, tx, b, "transfer"); err != nil {
 				return err
 			}

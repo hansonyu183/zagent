@@ -18,7 +18,7 @@ func TestDeskReceipt(t *testing.T) {
 			io.Reader
 			io.Writer
 		}{strings.NewReader(`{"MessageID":"m","ConversationID":"c","State":"completed","Reply":"hello\u001b[2J","error":"` + failure + `"}`), &request}
-		err := exchange(stream, &screen, r, session{"token", "csrf"})
+		err := exchange(stream, &screen, r, session{Token: "token", CSRFToken: "csrf"})
 		var sent struct {
 			Ledger, Token, CSRFToken string
 			Input                    firstsend.Request

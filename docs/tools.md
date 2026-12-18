@@ -2,7 +2,7 @@
 
 [#38](https://github.com/hansonyu183/zagent/issues/38) 的 [OpenAPI](../contracts/tools.yaml) 分为两个入口。
 [管理服务](management.md) 负责版本和部署，独立进程 toolhost 接受 Agent 的目录、申请与调用请求。调用正文不经过管理服务。
-签名摘要包 [receipt](../internal/toolkit/packages/receipt) 用两个版本验证完整路径。[dx-excel](../tests/oit/payables_xlsx.md) 只接受受信在线工具交付的本人 DX 数据。
+签名摘要包 [receipt](../internal/toolkit/packages/receipt) 用两个版本验证完整路径。
 
 ## 运行
 
@@ -65,7 +65,7 @@ toolhost 校验容器的归属标签，绑定容器 ID 后启动该命令。每�
 POST /call/receipt 输入最多 8192 字节。工具程序从标准输入读取一行十六进制数据，输出版本和摘要，空格分隔。
 版本 1 依赖 sha256sum，版本 2 依赖 sha512sum，均需要 /bin/sh。安装时用 health 探针检查依赖和版本。沙箱程序每次调用先按登记摘要核验，再执行已经核验的字节。
 回执签名是 HMAC-SHA256，内容依次为 Agent、包名、版本、摘要，字段间用 NUL 分隔。密钥按 UTF-8 字节使用。
-新包需随仓库加入对应目录的版本程序和验收样本，遵守该输入输出约定。沙箱包源码须小于 8192 字节。dx-excel 使用同一登记、部署、授权、摘要和审计路径，仅支持 sandbox。通用 HTTP 与标准输入调用均不能为该包提交正文。
+新包需随仓库加入对应目录的版本程序和验收样本，遵守该输入输出约定。沙箱包源码须小于 8192 字节。
 
 ## #29 自动化验收
 
