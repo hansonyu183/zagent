@@ -36,7 +36,7 @@ func TestABEmployeeEvidence(t *testing.T) {
 	defer db.Close()
 	seal, err := hex.DecodeString(os.Getenv("ZAGENT_OIT_SEAL_KEY"))
 	check(err)
-	service, err := oit.NewToolService(ctx, db, os.Getenv("OIT_URL"), seal, os.Getenv("OIT_AGENT_KEY"))
+	service, err := oit.NewToolService(ctx, db, os.Getenv("OIT_URL"), seal, os.Getenv("OIT_DELEGATION_KEY"))
 	check(err)
 	requests, err := newExecutions(ctx, db, seal)
 	check(err)

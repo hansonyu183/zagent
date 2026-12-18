@@ -12,9 +12,12 @@ from tests.runtime.host import cold_hot, installed
 from tests.tools.acceptance import docker
 
 
+MODULE = Path(__file__).resolve().parents[2] / "integrations/oit"
+
+
 def source():
     src = Path(os.getenv("OIT_SRC", "../oit-go")).resolve()
-    rev = "afb98ecafd196ab84483df399cad1191408ff92a"
+    rev = "505ba02552592f23a21960ee8c9caae500086947"
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src, text=True).strip() == rev
     assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=src)
     return src
@@ -35,32 +38,14 @@ def signer(root, src, host):
             "-v",
             "ON_ERROR_STOP=1",
             "-f",
-            src / "internal/firstsend/schema.sql",
+            MODULE / "firstsend/schema.sql",
         ],
         env=channel,
         check=True,
     )
-    overlay = root / "overlay.json"
-    fixture_go = Path(__file__).resolve().parent / "testdata/prepare.go"
-    overlay.write_text(
-        json.dumps({"Replace": {str(src / "cmd/oit/httpapi/za40prepare_test.go"): str(fixture_go)}})
-    )
-    subprocess.run(
-        [
-            "go",
-            "test",
-            "-c",
-            "-o",
-            root / "sign",
-            "-mod=readonly",
-            f"-overlay={overlay}",
-            "./cmd/oit/httpapi",
-        ],
-        cwd=src,
-        env=channel,
-        check=True,
-    )
-
+    subprocess.run(["go", "build", "-o", root / "oit", "./cmd/oit"], cwd=src, check=True)
+    subprocess.run(["go", "test", "-c", "-o", root / "sign", "./integrations/oit/tests/firstsend/testdata"],
+                   env=channel, check=True)
     return files, channel
 
 
@@ -111,7 +96,7 @@ def verify(stack, payable=False):
                 **files,
                 ZA40_PHASE=phase,
                 OIT_URL=OIT,
-                ZA40_VECTORS=str(src / "internal/firstsend/testdata"),
+                ZA40_VECTORS=str(MODULE / "firstsend/testdata"),
             ),
             check=True,
         )

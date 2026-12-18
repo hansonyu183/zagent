@@ -87,7 +87,7 @@ func TestOITRecovery(t *testing.T) {
 		dir := os.Getenv("ZA39_BIN")
 		socket := filepath.Join(dir, fmt.Sprintf("%d.sock", len(keys)))
 		cmd := exec.Command(filepath.Join(dir, "ab-check"))
-		cmd.Env = append(os.Environ(), "PGDATABASE="+db.Config().ConnConfig.Database, "OIT_URL="+oittest.Server, "OIT_AGENT_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+keys[db], "ZAGENT_AB_SOCKET="+socket)
+		cmd.Env = append(os.Environ(), "PGDATABASE="+db.Config().ConnConfig.Database, "OIT_URL="+oittest.Server, "OIT_DELEGATION_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+keys[db], "ZAGENT_AB_SOCKET="+socket)
 		check(cmd.Start())
 		t.Cleanup(func() { cmd.Process.Signal(os.Interrupt); check(cmd.Wait()) })
 		for i := 0; i < 100; i++ {
@@ -139,7 +139,7 @@ func TestOITRecovery(t *testing.T) {
  INSERT INTO scheduler_batches(agent,plan,occurrence,scheduled,available)
  SELECT id,'receipt','first',now(),now() FROM gov_agents;`)
 	grants := pool(name + "_grants")
-	expect(grants, "SELECT count(*)=4 FROM oit_agent.binding WHERE revoked_at IS NULL")
+	expect(grants, "SELECT count(*)=4 FROM oit_delegation.binding WHERE revoked_at IS NULL")
 	dir := t.TempDir()
 	t.Setenv("PGDATABASE", name)
 	check((&Service{DB: src}).dump(ctx, dir))
@@ -268,7 +268,7 @@ func TestOITRecovery(t *testing.T) {
 	expect(dst, `SELECT count(*)=1 AND bool_and(b.agent='buyer' AND b.state='running' AND h.id IS NOT NULL)
  FROM scheduler_batches b LEFT JOIN recovery_batches h USING(agent,plan,id)`)
 	expect(dst, "SELECT count(*)=3 FROM sandbox_holds WHERE phase='quarantined'")
-	expect(grants, "SELECT count(*) FILTER(WHERE revoked_at IS NOT NULL)=3 AND count(*) FILTER(WHERE revoked_at IS NULL AND agent='buyer')=1 FROM oit_agent.binding")
+	expect(grants, "SELECT count(*) FILTER(WHERE revoked_at IS NOT NULL)=3 AND count(*) FILTER(WHERE revoked_at IS NULL AND client='buyer')=1 FROM oit_delegation.binding")
 	q := scheduler.Queue{DB: dst}
 	if reply := q.Handle(ctx, valid.Agent, true, []byte(`{"action":"signal","kind":"event","plan":"receipt","event":"unreviewed"}`)); reply.Code != 409 {
 		t.Fatal("new unreviewed event admitted")
@@ -320,7 +320,7 @@ func TestOITRecovery(t *testing.T) {
 	if state != "revoked" {
 		t.Fatal("issuer still active")
 	}
-	expect(grants, "SELECT revoked_at IS NOT NULL FROM oit_agent.binding WHERE agent='buyer'")
+	expect(grants, "SELECT revoked_at IS NOT NULL FROM oit_delegation.binding WHERE client='buyer'")
 	for _, db := range []*pgxpool.Pool{src, dst, pending, blocked} {
 		expect(db, "SELECT state='active' AND sealed IS NOT NULL FROM oit_bindings WHERE agent='buyer'")
 	}

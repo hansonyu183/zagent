@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Integration only. Use a disposable local PostgreSQL cluster and the pinned #67 tree.
 set -euo pipefail
-source "$(dirname "$0")/integration.bash" a25612394440bf631de9cebcdcdf8471ac41049c 29df54019e8692fb668f0454d8875a0deccf6f7d
+source "$(dirname "$0")/integration.bash" a25612394440bf631de9cebcdcdf8471ac41049c 505ba02552592f23a21960ee8c9caae500086947
 cp tests/oit/testdata/employee_test.go internal/management/ab_delivery_test.go
 cp tests/recovery/testdata/consume.go internal/management/old_id_test.go
 cp tests/recovery/testdata/history.go internal/recovery/history_test.go

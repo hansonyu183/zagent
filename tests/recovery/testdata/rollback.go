@@ -47,7 +47,7 @@ func rollbackAB(t *testing.T, state, dir, key, id string) {
 	runHistory(t, "decision", "TestOldConfirmation", target, "ZAGENT_CONFIRM_SOCKET="+socket, "ZA52_KEY="+key, "ZA52_ID="+id)
 	run := func(input string, args ...string) string {
 		cmd := exec.Command(os.Getenv("ZA39_BIN")+"/oit-tools", args...)
-		cmd.Env = append(toolEnv(), "OIT_AGENT_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(seal))
+		cmd.Env = append(toolEnv(), "OIT_DELEGATION_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(seal))
 		cmd.Stdin = strings.NewReader(input)
 		raw, err := cmd.Output()
 		must(t, err)

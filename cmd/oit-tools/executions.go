@@ -79,13 +79,20 @@ func (h *host) request(key string, t abTarget) abRequest {
 }
 
 func (h *host) restore(ctx context.Context, key string) (abRequest, error) {
+	return h.restoreRequest(ctx, key, false)
+}
+
+// Only a fresh host copy in the management listener resolves the original agent.
+func (h *host) restoreRequest(ctx context.Context, key string, resolveAgent bool) (abRequest, error) {
+	var agent string
 	var sealed []byte
 	var id *string
-	err := h.db.QueryRow(ctx, "SELECT sealed,confirmation_id::text FROM oit_ab_requests WHERE request_key=$1 AND agent=$2", key, h.agent).Scan(&sealed, &id)
+	err := h.db.QueryRow(ctx, "SELECT agent,sealed,confirmation_id::text FROM oit_ab_requests WHERE request_key=$1", key).Scan(&agent, &sealed, &id)
 	n := h.requests.seal.NonceSize()
-	if err != nil || len(sealed) < n {
+	if err != nil || len(sealed) < n || (!resolveAgent && agent != h.agent) {
 		return abRequest{}, oit.ErrUnavailable
 	}
+	h.agent = agent
 	raw, err := h.requests.seal.Open(nil, sealed[:n], sealed[n:], []byte(h.agent+"\x00"+key))
 	var t abTarget
 	if err != nil || json.Unmarshal(raw, &t) != nil || h.sync(ctx) != nil || !h.validNumber(t.Number) || h.policy(ctx) != "confirm" {

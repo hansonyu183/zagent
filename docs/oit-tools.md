@@ -1,6 +1,6 @@
 # OIT 工具与权限核查（#43）
 
-[工单](https://github.com/hansonyu183/zagent/issues/43) · [绑定与授权](oit-identity.md) · [实发授权范围](https://github.com/hansonyu183/oit-go/blob/4181f3b963088252f5335a558aba689286772676/docs/agent-grants.md)
+[工单](https://github.com/hansonyu183/zagent/issues/43) · [绑定与授权](oit-identity.md) · [实发授权范围](https://github.com/hansonyu183/oit-go/blob/505ba02552592f23a21960ee8c9caae500086947/docs/delegation.md)
 
 ## 发布契约与按权目录
 
@@ -89,7 +89,7 @@ return oit.CheckPayables(ctx, oit.Binding{
 
 ## 独立进程隔离验证
 
-[oit-tools](../cmd/oit-tools) 的工具调用模式只供受信主机按已核实的单一 Agent 启动，使用独占标准输入输出管道。默认模式由宿主传 Agent 编号作为唯一参数，提供平台 PostgreSQL 环境、回环 OIT_URL、OIT_AGENT_KEY 及独立随机 32 字节十六进制 ZAGENT_OIT_SEAL_KEY。不得把主机命令、环境或身份选择权交给沙箱。先按 #39 建立授权，管理侧按 [治理规则](governance.md) 核对 tool:oit 与 operation:oit:sup.v_ab.by-number。每行一个 JSON 请求。
+[oit-tools](../cmd/oit-tools) 的工具调用模式只供受信主机按已核实的单一 Agent 启动，使用独占标准输入输出管道。默认模式由宿主传 Agent 编号作为唯一参数，提供平台 PostgreSQL 环境、回环 OIT_URL、OIT_DELEGATION_KEY 及独立随机 32 字节十六进制 ZAGENT_OIT_SEAL_KEY。不得把主机命令、环境或身份选择权交给沙箱。先按 #39 建立授权，管理侧按 [治理规则](governance.md) 核对 tool:oit 与 operation:oit:sup.v_ab.by-number。每行一个 JSON 请求。
 
 ```json
 {"action":"catalog","module":"sup","ledger":"east"}
@@ -136,7 +136,7 @@ ZA43_SOCKET=/path/to/dedicated/docker.sock tests/oit/identity.sh sandbox
 | sup.v_ab.definition | 无，审核方式可空 | AB |
 | sup.v_ab.numbering | date 为 YYYYMMDD，仅预览，不占号 | AB |
 
-不开放办理、posting 或任意 URL。离线按号读取不变。
+上述读取目录不开放办理、posting 或任意 URL。仅在线宿主可另接[员工逐次确认的原请求](aa-current.md#freehand-触发原请求)。离线按号读取不变。
 
 ### #43 隔离验收
 
@@ -210,7 +210,7 @@ return oit.CheckABReference(ctx, caller, doc.Ledger, doc.Number)
 
 #### 原生登录签发与一次交付（#67 42ecdd1）
 
-在专用本机 PostgreSQL 上设置 PGHOST=127.0.0.1、PGPORT、PGUSER 和 PGPASSWORD，确保回环 39494 空闲。执行 [tests/oit/employee.sh](../tests/oit/employee.sh)。脚本使用本仓库已提交的 HEAD，需本地有 #67 的 42ecdd1 和 OIT_SRC（默认相邻 oit-go）中的 #245 合并提交 29df540。脚本在临时目录组合固定代码，复用 [签发夹具](https://github.com/hansonyu183/zagent/blob/42ecdd199740450a4ffb3127245646bdc23e75b9/tests/management/employee.sh) 与同包测试函数 decideEmployeeAB。受信工具测试进程通过私有管道按原键提供每次重新核验的证据，决定方法只在管理包测试内调用。
+在专用本机 PostgreSQL 上设置 PGHOST=127.0.0.1、PGPORT、PGUSER 和 PGPASSWORD，确保回环 39494 空闲。执行 [tests/oit/employee.sh](../tests/oit/employee.sh)。脚本使用本仓库已提交的 HEAD，需本地有 #67 的 42ecdd1 和 OIT_SRC（默认相邻 oit-go）中的 #274 候选 505ba02 和 #245 合并提交 29df540。工具服务连接 505ba02。#67 内嵌签名夹具仍固定在 29df540，仅供历史回归。现行独立确认验收见 [purchase_live.py](../tests/oit/purchase_live.py)。脚本在临时目录组合固定代码，复用 [签发夹具](https://github.com/hansonyu183/zagent/blob/42ecdd199740450a4ffb3127245646bdc23e75b9/tests/management/employee.sh) 与同包测试函数 decideEmployeeAB。受信工具测试进程通过私有管道按原键提供每次重新核验的证据，决定方法只在管理包测试内调用。
 
 隔离验收使用合成 west/worker 与 buyer。独立工具进程 -begin 后，oit-go 原生登录和签名逻辑处理夹具给出的选择。D 首次决定生效，反向选择冲突。`-deliver` 返回 AB-1，来源与合成绑定 west/worker 一致，金额 22.50 与独立本人 API 和账套 SQL 对照，重复交付无数据。平台 SQL 按同一执行键、确认 ID 核对 waiting、approved、consumed 及决定和消费时间。签发在监听前运行，密钥为临时生成，未验真实员工界面、正式密钥部署或跨项目生产递交。
 
@@ -228,3 +228,20 @@ B 单独运行 `OIT_RELEASE_REPO=/path/to/clean/oit-go go test -race -count=1 ./
 
 - 独立操作员 API 和账套 SQL 对照 east、west 的 AB-1，金额分别为 11.25、22.50。重建宿主对象后同键回读同一 ID，同参数新键和另一账套新键各有独立记录。
 - 同键换账套、同账套同金额换单号、原金额变为 11.26 均冲突。操作员不符、east 撤权（独立 API 403）、west 创建人范围收窄（404）均不能回读。逐次核对响应仅含状态。独立 SQL 只见三个不同 ID，均为 waiting，决定和消费时间均为空。
+
+## AA 引用 AB 的受信只读核验
+
+从 [oit-go #266](https://github.com/hansonyu183/oit-go/blob/ae86e70/contracts/README.md) 起单独核对 onlineActions。受信宿主运行 `oit-tools -aa-check agent ledger operator`，私有标准输入先传同版本人浏览器登录，再传一份按本地 AACheck 定义保存的原动作快照。限定建单、修改、送审、撤回、审核、反审核。要求在线身份、CSRF、已发布来源读取、AA 和 AB 读取资格、来源策略允许且动作策略要求确认。将内部 phase 分别映射到只读 POST /api/v1/sup/v_ab/permissions 和 /api/v1/sup/v_ab/results，请求体不含 phase，不开放办理路由，不给沙箱提供核验入口。
+
+permission 成功返回 confirmation-required，仍须逐次明确确认。result 成功只返回 snapshot-matched，不能证明请求 UUID 已执行，仍需按号和 ID 回读。其余情况停止，结果不明保留未决，禁止重投。独立的[受信确认宿主](aa-current.md)负责消费、单次办理及回读，普通工具和离线边界不变。
+
+## 应付汇总交付到 Nextcloud
+
+沿用在线本人 Freehand 入口。受信登录的 Context.Document 指定完整 CSV 目标。通过 [nextcloud 通用工具](tools.md) 交付，要求该工具按人部署获权。报表调用方不接收地址或凭证。示例仅为合成参数。
+
+```json
+{"action":"catalog","module":"nextcloud","ledger":"east"}
+{"action":"call","module":"nextcloud","ledger":"east","tool":"nextcloud","arguments":{"through":"20261216","target":"writer:team:finance:balance.csv"}}
+```
+
+复用本地 Excel 的两次 DX 未结汇总和明细读取。UTF-8 CSV 保留账套、截止、币种适用范围、供应商、笔数、账单 ID、金额、已核销、未结及来源路径。受信报表的工具输入含编码后内容最多 1 MiB。超限或无权时不转存。未覆盖全部应付、汇率折算和线上文档验收。

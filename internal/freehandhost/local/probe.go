@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"os/exec"
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
 	"github.com/hansonyu183/zagent/adapters/freehand/firstsend"
@@ -62,6 +63,10 @@ func (h Host) Probe(ctx context.Context, id oit.Identity) (*firstsend.Receiver, 
 		return nil, unavailable
 	}
 
+	command := r.Inbox.Command
+	r.Inbox.Command = func(ctx context.Context, agent string) *exec.Cmd {
+		return command(state.Bind(ctx), agent)
+	}
 	check := r.CheckSource
 	r.CheckSource = func(ctx context.Context, current freehand.Scope, purpose, mid, cid string) error {
 		if current != scope {
@@ -70,7 +75,18 @@ func (h Host) Probe(ctx context.Context, id oit.Identity) (*firstsend.Receiver, 
 		if err := h.CheckEntry(ctx, current); err != nil {
 			return err
 		}
-		return check(ctx, current, purpose, mid, cid)
+		if err := check(ctx, current, purpose, mid, cid); err != nil {
+			return err
+		}
+		if purpose == "deliver" {
+			// The private claim happens later. Command repeats the boot check
+			// under the schedule lock after that claim has committed.
+			observed, hot, err := freehandhost.LocalStatus(state.Bind(ctx), r.Platform, id)
+			if err != nil || observed != scope || !hot.AdapterReady {
+				return unavailable
+			}
+		}
+		return nil
 	}
 	return &r, nil
 }

@@ -12,6 +12,22 @@ import (
 // FreehandState is a point-in-time local observation, not a channel receipt.
 type FreehandState struct{ Running, AdapterReady bool }
 
+// Observation stays on the host. Public presence only exposes FreehandState.
+type Observation struct {
+	FreehandState
+	id      string
+	started time.Time
+	version int64
+}
+
+type observedBoot struct{}
+
+// Bind carries the probe through Inbox.Command, whose signature is shared
+// with non-channel callers. A stale receiver must never wake another boot.
+func (o Observation) Bind(ctx context.Context) context.Context {
+	return context.WithValue(ctx, observedBoot{}, o)
+}
+
 // Validate the mounted bytes without --load, opening a session, or writing
 // derived settings. The runtime takes the same lock exclusively for a turn.
 const probeFreehand = `
@@ -21,29 +37,32 @@ test -f /workspace/.freehand/runtime.lock
 flock -sn 9 9</workspace/.freehand/runtime.lock
 `
 
-func (f FreehandInstaller) CheckInstalled(ctx context.Context, tx pgx.Tx, agent string, version int64, digest, model string, wake bool) (FreehandState, error) {
+func (f FreehandInstaller) CheckInstalled(ctx context.Context, tx pgx.Tx, agent string, version int64, digest, model string, wake bool) (Observation, error) {
 	c, err := f.installed(ctx, tx, agent, version, digest, wake)
 	if err != nil {
-		return FreehandState{}, err
+		return Observation{}, err
 	}
 	if !wake && c.State.Status != "running" {
-		return FreehandState{}, nil
+		return Observation{}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	started := runningSince(c)
+	if c.State.Status != "running" {
+		started = StartedAt(ctx, f.Socket, agent, c.ID)
+	}
+	o := Observation{id: c.ID, started: started, version: version}
 	if f.RPC != "" {
-		started, _ := time.Parse(time.RFC3339Nano, c.State.StartedAt)
-		if c.State.Status != "running" {
-			started = StartedAt(ctx, f.Socket, agent, c.ID)
-		}
-		return ProbeRunningRPC(ctx, f.Socket, agent, c.ID, digest, started)
+		o.FreehandState, err = ProbeRunningRPC(ctx, f.Socket, agent, c.ID, digest, started)
+		return o, err
 	}
 	cmd := f.docker(ctx, "exec", c.ID, "sh", "-ec", probeFreehand, "probe", model, f.Gateway)
 	_, err = verifyConfiguration(cmd, digest, false)
-	if StartedAt(ctx, f.Socket, agent, c.ID).IsZero() {
-		return FreehandState{}, errors.New("sandbox not running")
+	if started.IsZero() || !StartedAt(ctx, f.Socket, agent, c.ID).Equal(started) {
+		return Observation{}, errors.New("Freehand sandbox changed")
 	}
-	return FreehandState{Running: true, AdapterReady: err == nil}, nil
+	o.FreehandState = FreehandState{Running: true, AdapterReady: err == nil}
+	return o, nil
 }
 
 // ProbeRunningRPC checks the same boot before and after the read-only probe.

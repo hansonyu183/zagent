@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const directoryPath = "/mup/mup_user/users"
+const directoryPath = "/_admin/organization"
 
 var oitClient = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
@@ -20,12 +20,7 @@ func (u session) request(ctx context.Context, method, path string, body io.Reade
 		return 503
 	}
 	req.Header.Set("X-OIT-Ledger", u.ledger)
-	directory := path == directoryPath
-	if directory {
-		req.Header.Set("X-OIT-Model-Version", "oit-application-model-27")
-	} else {
-		req.Header.Set("X-OIT-Client", "service")
-	}
+	req.Header.Set("X-OIT-Client", "service")
 	if u.proof != "" {
 		req.Header.Set("Authorization", "Bearer "+u.proof)
 	} else {
@@ -36,7 +31,7 @@ func (u session) request(ctx context.Context, method, path string, body io.Reade
 		return 503
 	}
 	defer res.Body.Close()
-	if directory && res.StatusCode == 403 {
+	if path == directoryPath && res.StatusCode == 403 {
 		return 403
 	}
 	if res.StatusCode == 401 || res.StatusCode == 403 || res.StatusCode == 400 {
