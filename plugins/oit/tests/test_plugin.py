@@ -52,7 +52,7 @@ def test_bad_contract(host, tmp_path):
     contracts = tmp_path / "contracts"
     shutil.copytree(Path(os.environ["OIT_SOURCE"]) / "contracts", contracts)
     version = json.loads((contracts / "manifest.json").read_text())["version"]
-    with (contracts / "browser.openapi.json").open("ab") as f:
+    with (contracts / "oit.openapi.json").open("ab") as f:
         f.write(b" ")
     client, _, _ = host
     r = client.post(

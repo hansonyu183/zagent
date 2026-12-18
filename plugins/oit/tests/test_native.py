@@ -13,6 +13,13 @@ from native import native
 READ = dict(method="GET", path="/sup/v_ab/by-number/AB-1")
 
 
+BILLS = dict(
+    method="POST",
+    path="/ebm/ebm_rep.pay/books/bills/read",
+    body=dict(domain="party-ledgers", kind="C", view="bills", limit=25),
+)
+
+
 class OIT:
     def __init__(self):
         self.calls = []
@@ -29,6 +36,9 @@ class OIT:
         resources = {"voucher-type-AB": dict(read=True, write=True, operations={"send": True})}
         if op != "two":
             resources["voucher-type-AA"] = dict(read=True, write=False, operations={})
+            resources["party-ledgers:party:DX:bills"] = dict(
+                read=True, write=False, operations={"query": True}
+            )
         grant = dict(
             token="sensitive-short-" + gid,
             csrfToken="sensitive-csrf",
@@ -39,7 +49,7 @@ class OIT:
             grantExpiresAt=(now + timedelta(days=90)).isoformat(),
             operator=dict(id=op, name=op),
             ledger=dict(id=ledger, name=ledger),
-            routes={"voucher:AB": "sup/v_ab"},
+            routes={"voucher:AB": "sup/v_ab", "voucher:AA": "sup/v_aa"},
             permissions=dict(administrator=True, resources=resources),
         )
         self.active[gid] = grant
@@ -48,7 +58,7 @@ class OIT:
     def __call__(self, r):
         path = r.url.path.removeprefix("/api/v1/")
         ledger = r.headers["X-OIT-Ledger"]
-        assert r.headers["X-OIT-Client"] == "service" and r.url.host == "oit.invalid"
+        assert "X-OIT-Client" not in r.headers and r.url.host == "oit.invalid"
         data = json.loads(r.content) if r.content else {}
         self.calls.append(path)
         if path.startswith("_session/") and path != "_session/renew":
@@ -106,6 +116,15 @@ class OIT:
             for g in self.active.values()
             if r.headers["Authorization"] == "Bearer " + g["token"] and g["ledger"]["id"] == ledger
         )
+        assert r.headers["X-OIT-Model-Version"] == "oit-application-model-32"
+        if path == "sup/v_ab/sources":
+            return ok(items=[])
+        if path == BILLS["path"][1:]:
+            assert r.method == "POST" and data == BILLS["body"] and actor == "one"
+            assert r.headers["X-CSRF-Token"] == "sensitive-csrf"
+            if self.calls.count(path) == 1:
+                return httpx.Response(401)
+            return ok(code=0, data={"items": [{"billId": 42}]})
         if path == "sup/v_ab/1/send":
             assert r.headers["X-CSRF-Token"] == "sensitive-csrf"
             self.writes += 1
@@ -174,12 +193,22 @@ def test_installed(caplog):
         assert remote.targets == [["one", "two"], ["two"]]
         manage("directory")
         assert invoke(b, **READ)["operator"] == "two"
+        assert invoke(**BILLS)["data"]["items"] == [{"billId": 42}]
+        assert remote.renewals == 2
+        assert invoke(method="GET", path="/sup/v_ab/sources")["items"] == []
         count = len(remote.calls)
+        bills = invoke(name="oit_apis", module="ebm")["apis"]
+        assert [entry["path"] for entry in bills] == [BILLS["path"]]
+        assert "protocol" not in bills[0]
+        assert invoke(b, name="oit_apis", module="ebm")["apis"] == []
+        assert "error" in invoke(b, **BILLS)
+        assert "error" in invoke(b, method="GET", path="/sup/v_ab/sources")
         entries = invoke(name="oit_apis", module="sup", path="/sources", detail=True)["apis"]
         assert entries[0]["parameters"] and entries[0]["responses"]
         assert invoke(b, name="oit_apis", path="/sources")["apis"] == []
+        assert "unexpected" in a.chat(model, "oit_call", dict(READ, protocol="browser"), b.uid)
         for args in [
-            dict(READ, protocol="browser"),
+            dict(READ, path="/sup/v_ab/2147483648"),
             dict(READ, path="/../_session"),
             dict(READ, path="/_session/grants"),
             dict(READ, ledger="west"),

@@ -62,6 +62,11 @@ def database(root, oit):
             script += (
                 (oit / "tests/integration/browser-purchase.sql").read_text().split("SET GLOBAL")[0]
             )
+            if ledger == "east":
+                org = (oit / "tests/integration/organization.sql").read_text()
+                script += "\n" + org[org.index("INSERT INTO mup_modu VALUES ('ebm')") :].replace(
+                    "to_char(now() at time zone 'Asia/Shanghai','YYYYMMDD')", "'20260101'"
+                )
             sql(script)
         yield sql
     finally:
@@ -107,6 +112,7 @@ def run(root, oit, package):
                 schema=x,
                 dsn=f"root@unix({root}/mysql.sock)/{x}",
                 browserVouchers=True,
+                partyLedgers=x == "east",
                 isolatedDrafts=True,
                 isolatedPosting=True,
                 timeZone="Asia/Shanghai",
@@ -136,10 +142,10 @@ def run(root, oit, package):
             return res.json()["bindings"]
 
         def login(ledger):
-            headers = {"X-OIT-Client": "service", "X-OIT-Ledger": ledger}
+            headers = {"X-OIT-Ledger": ledger}
             result = (
                 client.post(
-                    "/api/v1/_session/signin",
+                    "/api/v1/_session/token",
                     headers=headers,
                     json=dict(operator="manager", password="abc123"),
                 )
@@ -154,9 +160,9 @@ def run(root, oit, package):
                 "call",
                 agent,
                 args.get("ledger", "east"),
-                value.get("error", value.get("nativeAmount")),
+                value.get("error", value.get("data", {}).get("receipt", {}).get("nativeAmount")),
             )
-            return value
+            return value if "error" in value else value["data"]["receipt"]
 
         with server(root):
             manage(
@@ -182,6 +188,16 @@ def run(root, oit, package):
             assert "error" in call(b, ledger="west")
             assert "不可见" in call(b)["error"]
             assert json.loads(a.chat(model, "oit_apis", {"keyword": "by-number"}, b.uid))["apis"]
+            query = dict(
+                method="POST",
+                path="/ebm/ebm_rep.pay/books/bills/read",
+                body=dict(domain="party-ledgers", kind="C", view="bills", limit=25),
+            )
+            bills = json.loads(a.chat(model, "oit_call", query, b.uid))
+            assert "error" not in bills, bills.get("error")
+            ids = {item["billId"] for item in bills["data"]["items"]}
+            assert 1 in ids and 2 not in ids
+            print("payables scope ok")
             assert {n for n in model.tools if n.startswith("oit_")} == {"oit_call", "oit_apis"}
         with server(root):
             assert float(call(a, "second")["nativeAmount"]) == 11.25
@@ -191,7 +207,7 @@ def run(root, oit, package):
             )
             sql("DELETE FROM east.mup_role_priv WHERE role_id='buyer'")
             assert "error" in call(a)
-            assert not json.loads(a.chat(model, "oit_apis", {}, a.uid))["apis"]
+            assert not json.loads(a.chat(model, "oit_apis", {"module": "sup"}, a.uid))["apis"]
             auth = login("east")
             rows = manage("revoke", **auth, users=[a.uid])
             assert any(

@@ -1,4 +1,4 @@
-"""Validate the two oit-go surfaces as a single release."""
+"""Validate a unified oit-go release and project its authorized operations."""
 
 import hashlib
 import json
@@ -26,43 +26,56 @@ def load(root, version):
     try:
         index = json.loads((root / "manifest.json").read_bytes())
         sums = index.pop("sha256")
-        assert_version = index.pop("version")
-        if index["formatVersion"] != 2 or assert_version != version:
+        filename = "oit.openapi.json"
+        raw = (root / filename).read_bytes()
+        if (
+            index["formatVersion"] != 3
+            or index.pop("version") != version
+            or digest(raw) != sums[filename]
+        ):
             raise ValueError
-        docs = {}
-        for side in ("service", "browser"):
-            file = side + ".openapi.json"
-            raw = (root / file).read_bytes()
-            doc = json.loads(raw)
-            if (
-                digest(raw) != sums[file]
-                or doc["info"].pop("version") != version
-                or doc["info"]["title"] != "OIT " + side
-            ):
-                raise ValueError
-            docs[side] = doc
-        canonical = json.dumps([index, docs], sort_keys=True, separators=(",", ":")).encode()
-        if digest(canonical) != version:
+        doc = json.loads(raw)
+        if doc["info"].pop("version") != version or doc["info"]["title"] != "OIT":
             raise ValueError
-        return docs["service"]
+        canonical = json.dumps([index, doc], sort_keys=True, separators=(",", ":")).encode()
+        if digest(canonical) != version or not index["browserModelVersion"]:
+            raise ValueError
+        return doc, index["browserModelVersion"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise Refused("契约清单、版本或摘要校验失败") from None
 
 
-def permitted(path, op, session):
-    # Only permission combinations proven by the published Service declarations.
+PAYABLE_QUERIES = {
+    f"/ebm/ebm_rep.pay/books/{view}/read": "party-ledgers:party:DX:" + view
+    for view in ("bills", "parties", "brands")
+}
+
+
+def permitted(method, path, op, session):
     rule = op.get("x-online-permissions", {})
-    codes = rule.get("allVouchers")
-    if codes not in (["AB"], ["AA", "AB"]):
-        return False
-    route = session["routes"].get("voucher:AB")
-    if route != "sup/v_ab" or not (path + "/").startswith("/" + route + "/"):
-        return False
     resources = session["permissions"]["resources"]
+    # oit-go dispatches these books by bill kind C, but indexes rights by opening type DX.
+    if (
+        method == "post"
+        and path in PAYABLE_QUERIES
+        and rule.get("object") == "ebm_rep.pay"
+        and rule.get("billType") == "C"
+        and rule.get("action") == "A"
+    ):
+        right = resources.get(PAYABLE_QUERIES[path], {})
+        return right.get("read") is True and right["operations"].get("query") is True
+    codes = rule.get("allVouchers")
+    if codes not in (["AA"], ["AB"], ["AA", "AB"]):
+        return False
+    code = "AB" if "AB" in codes else "AA"
+    route = session["routes"].get("voucher:" + code)
+    if route != "sup/v_" + code.lower() or not (path + "/").startswith("/" + route + "/"):
+        return False
     if not all(resources.get("voucher-type-" + c, {}).get("read") is True for c in codes):
         return False
     if (
-        rule.get("action") == "A"
+        method == "get"
+        and rule.get("action") == "A"
         and not rule.get("requiredActions")
         and not rule.get("anyOfActions")
     ):
@@ -70,8 +83,10 @@ def permitted(path, op, session):
     # Workflow names are explicit session operations. Never infer B/U from write.
     action = path.rsplit("/", 1)[-1]
     return (
-        action in ("send", "withdraw")
-        and op.get("operationId") == "service.sup.v_ab." + action
+        method == "post"
+        and codes == ["AA", "AB"]
+        and action in ("send", "withdraw")
+        and path == "/sup/v_ab/{id}/" + action
         and rule.get("requiredActions") == {"AA": "A", "AB": "A"}
         and rule.get("anyOfActions") == {"AB": "BU"}
         and resources["voucher-type-AB"]["operations"].get(action) is True
@@ -102,16 +117,14 @@ class Catalog:
         for url, ops in doc["paths"].items():
             path = url.removeprefix("/api/v1")
             for method, op in ops.items():
-                if permitted(path, op, session):
+                if permitted(method, path, op, session):
                     self.entries[method.upper(), path] = op
 
     def search(self, args):
         require(args.keys() <= {"keyword", "module", "path", "detail"})
         result = []
         for (method, path), op in self.entries.items():
-            entry = dict(
-                method=method, path=path, protocol="service", description=op["description"]
-            )
+            entry = dict(method=method, path=path, description=op["description"])
             if (
                 args.get("module", path.split("/")[1]) != path.split("/")[1]
                 or args.get("path", "") not in path
@@ -128,15 +141,11 @@ class Catalog:
             result.append(entry)
         return {
             "apis": result,
-            "gaps": [
-                "派生会话禁止 Browser（含应付明细 POST）",
-                "仅开放已映射且有权的 Service AB 操作",
-            ],
+            "gaps": ["仅开放有明确权限映射的 AA、AB 读取、AB 送审与撤回和应付账簿查询"],
         }
 
     def resolve(self, args):
-        require(args.keys() <= {"path", "method", "query", "body", "protocol"})
-        require(args.get("protocol", "service").lower() == "service", "派生会话仅支持 Service")
+        require(args.keys() <= {"path", "method", "query", "body"})
         path = args["path"]
         require(path.startswith("/") and not re.search(r"[?#%\\\x00-\x1f\x7f]", path))
         parts = path[1:].split("/")
@@ -150,6 +159,9 @@ class Catalog:
                 t.startswith("{") or t == p for t, p in zip(segments, parts)
             ):
                 matches.append((template, op, dict(zip(segments, parts))))
+        # Literal /sources and /definition take precedence over the voucher /{id} route.
+        if len(matches) > 1:
+            matches = [match for match in matches if match[0] == path]
         require(len(matches) == 1, "路径或动作未授权，或无法唯一匹配")
         template, op, values = matches[0]
         query = args.get("query", {})
@@ -164,6 +176,8 @@ class Catalog:
                     require(re.fullmatch("[1-9][0-9]*", value))
                     value = int(value)
                 validate(value, schema)
+                if name == "id" and schema["type"] == "string":
+                    require(int(value) <= 2147483647)
             if param["in"] == "query":
                 allowed.add(name)
                 if name in query:
@@ -171,6 +185,9 @@ class Catalog:
                 else:
                     require(not param.get("required"))
         require(query.keys() <= allowed and ("afterVoucherId" in query) == ("afterItemId" in query))
+        require(not ("before" in query and "after" in query))
+        if "from" in query and "to" in query:
+            require(query["from"] <= query["to"])
         if "requestBody" in op:
             validate(
                 args.get("body"),
