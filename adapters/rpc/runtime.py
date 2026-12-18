@@ -202,6 +202,8 @@ request_max_retries = 0
 stream_max_retries = 0
 [features]
 plugins = false
+multi_agent = false
+multi_agent_v2 = false
 shell_snapshot = false
 """)
         args = ["codex", "app-server"]

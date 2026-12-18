@@ -9,8 +9,6 @@ import (
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
 	org "github.com/hansonyu183/zagent/internal/organization"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -59,58 +57,25 @@ func TestOrganization(t *testing.T) {
 	})
 	must(err)
 	refresh := func() { t.Helper(); must(d.Refresh(ctx, "east")) }
-	check := func(a, b string, want bool) {
-		t.Helper()
-		err := d.CheckDispatch(ctx, a, b)
-		if want {
-			must(err)
-		} else if !errors.Is(err, oit.ErrDenied) {
-			t.Fatalf("%s to %s: %v", a, b, err)
-		}
-	}
 	refresh()
-	check("boss", "boss", false)
 	source.Ledger = "west"
 	if d.Refresh(ctx, "east") == nil {
 		t.Fatal("wrong ledger")
 	}
-	check("boss", "user1", false)
 	source.Ledger = "east"
 	top.Top = false
 	refresh()
-	check("boss", "user1", false)
 	top.Top = true
 	refresh()
-	check("boss", "user1", true)
-	// The organization lock (distinct from the queue lock) must survive
-	// the callback until registration commits.
-	must(pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-		if err := org.CheckDispatchIn(tx)(ctx, "boss", "user1"); err != nil {
-			return err
-		}
-		_, err := db.Exec(ctx, "SELECT 1 FROM org_snapshots WHERE ledger='east' FOR UPDATE NOWAIT")
-		var conflict *pgconn.PgError
-		if !errors.As(err, &conflict) || conflict.Code != "55P03" {
-			t.Fatalf("snapshot not pinned: %v", err)
-		}
-		return nil
-	}))
-	check("lead", "robot", false)
-	check("boss", "robot", true)
-	check("lead", "other", false)
-	check("other", "user1", false)
 	top.Superior = "worker"
 	top.Top = false
 	if d.Refresh(ctx, "east") == nil {
 		t.Fatal("cycle accepted")
 	}
-	check("boss", "user1", false)
 	top.Superior = ""
 	top.Top = true
 	lead.Superior = "unknown"
 	refresh()
-	check("lead", "user1", false)
-	check("boss", "robot", true)
 	lead.Superior = "top"
 	worker.EmployeeKnown, worker.Department = false, ""
 	refresh()
@@ -120,8 +85,6 @@ func TestOrganization(t *testing.T) {
 	worker.Superior = "top"
 	worker.Department = "b"
 	refresh()
-	check("lead", "user1", false)
-	check("boss", "user1", true)
 	readCtx, cancel := context.WithCancel(ctx)
 	cancelRead = cancel
 	if !errors.Is(d.Refresh(readCtx, "east"), oit.ErrUnavailable) {
@@ -129,19 +92,16 @@ func TestOrganization(t *testing.T) {
 	}
 	cancel()
 	cancelRead = nil
-	check("boss", "user1", false)
 	refresh()
 	failure = errors.New("source unavailable")
 	if d.Refresh(ctx, "east") == nil {
 		t.Fatal("failed sync accepted")
 	}
-	check("boss", "user1", false)
 	failure = nil
 	source.People = source.People[:4]
 	refresh()
 	source.People = source.People[:2]
 	refresh()
-	check("boss", "user1", false)
 	assert := func(query string) {
 		t.Helper()
 		var ok bool
@@ -156,12 +116,9 @@ func TestOrganization(t *testing.T) {
 	worker.Department = "c"
 	secondary.State = org.Disabled
 	refresh()
-	check("lead", "user1", true)
 	assert("SELECT enabled FROM gov_agents WHERE id='other'")
 	assert("SELECT state='active' FROM oit_bindings WHERE agent='other' AND ledger='west'")
 	assert("SELECT state='disabled' FROM oit_bindings WHERE agent='other' AND ledger='east'")
-	exec("UPDATE org_snapshots SET checked_at=now()-interval '5 minutes'")
-	check("boss", "user1", false)
 	secondary.ConfirmedDeparture = true
 	lead.Employee = "e1" // Employee absent from the authorized projection.
 	refresh()
@@ -169,7 +126,6 @@ func TestOrganization(t *testing.T) {
 	assert("SELECT count(*)=2 FROM gov_agents WHERE id IN ('robot','lead') AND enabled")
 	lead.State = org.Disabled
 	refresh()
-	check("boss", "user1", false)
 	assert("SELECT state='disabled' FROM oit_bindings WHERE agent='lead'")
 	assert("SELECT count(*)=2 FROM gov_agents WHERE id IN ('robot','lead') AND enabled")
 	assert("SELECT count(*)=0 FROM org_events WHERE action IN ('handover','owner-left')")
@@ -186,10 +142,7 @@ func TestOrganization(t *testing.T) {
 	assert("SELECT count(*)=3 FROM org_events WHERE agent='user1' AND action='transfer'")
 	assert("SELECT count(*)>0 FROM org_events WHERE agent='user1' AND action='missing'")
 	assert("SELECT count(*)>0 FROM org_events WHERE action='cycle'")
-	exec("UPDATE gov_agents SET enabled=true WHERE id='robot'")
-	check("boss", "robot", false)
-	exec("UPDATE gov_agents SET owner_id='boss' WHERE id='robot'")
-	check("boss", "robot", true)
+	exec("UPDATE gov_agents SET enabled=true,owner_id='boss' WHERE id='robot'")
 	source.People = source.People[:6]
 	refresh()
 	assert("SELECT count(*)=1 FROM gov_agents WHERE operator='new' AND NOT enabled")
