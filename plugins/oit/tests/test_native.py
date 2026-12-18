@@ -1,0 +1,223 @@
+import json
+import os
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+from native import native
+
+READ = dict(method="GET", path="/sup/v_ab/by-number/AB-1")
+
+
+class OIT:
+    def __init__(self):
+        self.calls = []
+        self.targets = []
+        self.active = {}
+        self.renewals = 0
+        self.writes = 0
+        self.revoke_down = False
+        self.lost_issue = False
+
+    def grant(self, ledger, op, expired=False):
+        now = datetime.now(UTC)
+        gid = ledger + "-" + op
+        resources = {"voucher-type-AB": dict(read=True, write=True, operations={"send": True})}
+        if op != "two":
+            resources["voucher-type-AA"] = dict(read=True, write=False, operations={})
+        grant = dict(
+            token="sensitive-short-" + gid,
+            csrfToken="sensitive-csrf",
+            clientId="sync",
+            grantId=gid,
+            expiresAt=(now + timedelta(seconds=-1 if expired else 900)).isoformat(),
+            grantToken="sensitive-long-" + gid + str(self.renewals),
+            grantExpiresAt=(now + timedelta(days=90)).isoformat(),
+            operator=dict(id=op, name=op),
+            ledger=dict(id=ledger, name=ledger),
+            routes={"voucher:AB": "sup/v_ab"},
+            permissions=dict(administrator=True, resources=resources),
+        )
+        self.active[gid] = grant
+        return grant
+
+    def __call__(self, r):
+        path = r.url.path.removeprefix("/api/v1/")
+        ledger = r.headers["X-OIT-Ledger"]
+        assert r.headers["X-OIT-Client"] == "service" and r.url.host == "oit.invalid"
+        data = json.loads(r.content) if r.content else {}
+        self.calls.append(path)
+        if path.startswith("_session/") and path != "_session/renew":
+            assert r.headers["Authorization"] == "Bearer sensitive-admin"
+
+        def ok(**obj):
+            return httpx.Response(200, json=obj)
+
+        if path == "_session":
+            return ok(ledger=ledger, operator="manager", administrator=True, csrfVerified=True)
+        if path == "_session/grants":
+            return ok(
+                grants=[
+                    dict(
+                        status="active",
+                        operatorId=g["operator"]["id"],
+                        clientId="sync",
+                        grantId=k,
+                        ledger=ledger,
+                        grantExpiresAt=g["grantExpiresAt"],
+                    )
+                    for k, g in self.active.items()
+                    if g["ledger"]["id"] == ledger
+                ],
+                next="",
+            )
+        if path == "_session/batch-issue":
+            self.targets.append(data["operatorIds"])
+            if self.lost_issue:
+                self.grant(ledger, data["operatorIds"][0])
+                raise httpx.ReadTimeout("commit unknown")
+            return ok(
+                results=[
+                    dict(operatorId=o, code="not_found")
+                    if o == "two" and len(self.targets) == 1
+                    else dict(operatorId=o, grant=self.grant(ledger, o, expired=o == "one"))
+                    for o in data["operatorIds"]
+                ]
+            )
+        if path == "_session/renew":
+            self.renewals += 1
+            assert data["clientSecret"] == "sensitive-key"
+            current = next(g for g in self.active.values() if g["grantToken"] == data["grantToken"])
+            return ok(**self.grant(ledger, current["operator"]["id"]))
+        if path == "_session/revoke":
+            if self.revoke_down:
+                return httpx.Response(503)
+            for k in data["grantIds"]:
+                self.active.pop(k)
+            return ok(results=[dict(grantId=k, status="revoked") for k in data["grantIds"]])
+        if path == "_admin/organization":
+            return httpx.Response(503)
+        actor = next(
+            g["operator"]["id"]
+            for g in self.active.values()
+            if r.headers["Authorization"] == "Bearer " + g["token"] and g["ledger"]["id"] == ledger
+        )
+        if path == "sup/v_ab/1/send":
+            assert r.headers["X-CSRF-Token"] == "sensitive-csrf"
+            self.writes += 1
+            raise httpx.ReadTimeout("sensitive-response")
+        assert path == "sup/v_ab/by-number/AB-1"
+        return ok(operator=actor, ledger=ledger, grantToken="sensitive-hidden")
+
+
+@pytest.mark.skipif(
+    not os.getenv("OIT_PACKAGE"), reason="requires packaged extension and macOS Local isolation"
+)
+def test_installed(caplog):
+    contracts = Path(os.environ["OIT_SOURCE"]) / "contracts"
+    version = json.loads((contracts / "manifest.json").read_text())["version"]
+    remote = OIT()
+    with (
+        tempfile.TemporaryDirectory(dir="/private/tmp") as d,
+        native(
+            Path(d), Path(os.environ["OIT_PACKAGE"]), contracts, httpx.MockTransport(remote)
+        ) as (admin, a, b, model),
+    ):
+        assert "授权管理" in admin.client.get("/oit").text
+
+        def manage(action, ledger="east", **kw):
+            r = admin.client.post(
+                "/oit/admin",
+                json=dict(
+                    action=action,
+                    ledger=ledger,
+                    session=dict(token="sensitive-admin", csrfToken="sensitive-csrf"),
+                    **kw,
+                ),
+                headers=admin.headers,
+            )
+            assert "sensitive-" not in r.text
+            if action == "directory":
+                assert r.status_code == 400
+                return
+            r.raise_for_status()
+            return r.json()["bindings"]
+
+        def invoke(user=a, agent="default", name="oit_call", **kw):
+            text = user.chat(model, name, kw, b.uid, agent)
+            assert "sensitive-" not in text
+            assert text.startswith("{"), text[:100]
+            return json.loads(text)
+
+        from page import setup
+
+        setup(admin, a, b, version)
+        pair = dict(user=a.uid, operator="one")
+
+        def concurrent_read(agent):
+            member = copy(a)
+            member.headers = a.headers.copy()
+            return invoke(member, agent, **READ)
+
+        with ThreadPoolExecutor(2) as pool:
+            assert [r["operator"] for r in pool.map(concurrent_read, ["default", "second"])] == [
+                "one",
+                "one",
+            ]
+        assert remote.calls.count("sup/v_ab/by-number/AB-1") == 2
+        assert remote.renewals == 1
+        manage("retry")
+        assert remote.targets == [["one", "two"], ["two"]]
+        manage("directory")
+        assert invoke(b, **READ)["operator"] == "two"
+        count = len(remote.calls)
+        entries = invoke(name="oit_apis", module="sup", path="/sources", detail=True)["apis"]
+        assert entries[0]["parameters"] and entries[0]["responses"]
+        assert invoke(b, name="oit_apis", path="/sources")["apis"] == []
+        for args in [
+            dict(READ, protocol="browser"),
+            dict(READ, path="/../_session"),
+            dict(READ, path="/_session/grants"),
+            dict(READ, ledger="west"),
+            dict(READ, path="/sup/v_ab/1/send", method="POST"),
+            dict(READ, path="/sup/v_ab/by-number/%2f"),
+            dict(READ, path="/ebm/ebm_rep.pay/books/bills/read", method="POST"),
+        ]:
+            assert "error" in invoke(**args)
+        assert len(remote.calls) == count
+        assert (
+            "未知"
+            in invoke(method="POST", path="/sup/v_ab/1/send", body={"baseline": "a" * 64})["error"]
+        )
+        assert remote.writes == 1
+        manage("bind", "west", pairs=[pair])
+        manage("issue", "west")
+        assert invoke(agent="second", ledger="west", **READ)["ledger"] == "west"
+        manage("bind", pairs=[dict(user=a.uid, operator="three")])
+        for agent in ("default", "second"):
+            assert "error" in invoke(agent=agent, **READ)
+        manage("issue", users=[a.uid])
+        assert invoke(**READ)["operator"] == "three"
+        remote.revoke_down = True
+        rows = manage("revoke", users=[a.uid])
+        assert any(r["status"] == "revoke_pending" for r in rows)
+        assert "error" in invoke(**READ)
+        remote.revoke_down = False
+        manage("revoke", users=[a.uid])
+        remote.lost_issue = True
+        rows = manage("issue", users=[a.uid])
+        assert any(r["status"] == "reauthorize" for r in rows)
+        count = len(remote.targets)
+        manage("retry")
+        assert len(remote.targets) == count
+        assert "error" in invoke(agent="second", **READ)
+        assert invoke(b, **READ)["operator"] == "two"
+        assert "sensitive-" not in caplog.text
+        assert "unbound" in caplog.text and "unknown" in caplog.text
+        a.call("plugins/oit/enabled", {"enabled": False})
+        a.chat(model, "oit_apis", {}, a.uid)
+        assert not {"oit_apis", "oit_call"} & model.tools
