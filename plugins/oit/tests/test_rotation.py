@@ -1,0 +1,82 @@
+"""Test the public HTTP boundary with a synthetic Hub and real contract."""
+
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from qwenpaw.hub.models import RuntimeState
+from test_native import OIT, READ
+
+from oit_hub import install
+
+
+@pytest.mark.skipif(not os.getenv("OIT_SOURCE"), reason="requires oit-go contracts")
+def test_concurrent_rotation_and_restart(tmp_path):
+    contracts = Path(os.environ["OIT_SOURCE"]) / "contracts"
+    version = json.loads((contracts / "manifest.json").read_text())["version"]
+    (tmp_path / "secrets").mkdir()
+    remote = OIT()
+    account = SimpleNamespace(user_id="a", username="Alice", disabled=False, is_admin=True)
+    record = SimpleNamespace(
+        tenant_id="personal-a", owner_user_id="a", runtime_id="ra", state=RuntimeState.RUNNING
+    )
+
+    def start():
+        hub = FastAPI()
+        hub.state.auth_service = SimpleNamespace(
+            list_users=lambda: [account],
+            get_user=lambda _: account,
+            verify_token=lambda token: account if token == "admin" else None,
+        )
+        service = hub.state.runtime_service = SimpleNamespace(
+            root_dir=tmp_path, credential_provider=lambda r: {}, get=lambda _: record
+        )
+        client = TestClient(install(hub, tmp_path / "sock", contracts, httpx.MockTransport(remote)))
+        client.headers["Authorization"] = "Bearer admin"
+        key = service.credential_provider(record)["OIT_BRIDGE_TOKEN"]
+        return client, {"Authorization": "Bearer " + key}
+
+    def call(_):
+        return client.post("/oit/tool", headers=headers, json=req).json()
+
+    req = dict(runtime="ra", tenant="personal-a", name="oit_call", arguments=READ)
+    client, headers = start()
+    auth = dict(ledger="east", session=dict(token="sensitive-admin", csrfToken="sensitive-csrf"))
+    with client:
+        for payload in (
+            dict(
+                action="configure",
+                url="https://oit.invalid",
+                client="sync",
+                secret="sensitive-key",
+                version=version,
+                ledgers=["east"],
+                default="east",
+            ),
+            dict(action="bind", **auth, pairs=[dict(user="a", operator="one")]),
+            dict(action="issue", **auth),
+        ):
+            client.post("/oit/admin", json=payload).raise_for_status()
+        assert (
+            client.post(
+                "/oit/tool", headers=headers, json=dict(req, tenant="personal-b")
+            ).status_code
+            == 403
+        )
+        with ThreadPoolExecutor(4) as pool:
+            assert all(r["operator"] == "one" for r in pool.map(call, range(4)))
+        assert remote.renewals == 1
+    old = headers
+    client, headers = start()
+    with client:
+        assert client.post("/oit/tool", headers=old, json=req).status_code == 403
+        assert call(0)["operator"] == "one"
+        assert remote.renewals == 2
+        account.disabled = True
+        assert client.post("/oit/tool", headers=headers, json=req).status_code == 403
