@@ -60,6 +60,9 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
 	if err := s.governance(mux); err != nil {
 		return err
 	}
+	if err := s.memory(mux); err != nil {
+		return err
+	}
 	return s.backups(mux)
 }
 

@@ -94,6 +94,30 @@ paths:
         '403': {$ref: '#/components/responses/Denied'}
         '404': {description: Unknown operation}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /memory:
+    get:
+      summary: Read the platform memory mirror (system administrator only, no extra approval)
+      description: Sealed and deleted entries are never served. Owners reach their own memory through their agent's directives; other agents have no read path.
+      parameters:
+        - {name: agent, in: query, schema: {type: string}, description: Restrict to one agent}
+        - {name: q, in: query, schema: {type: string}, description: Keyword search (full-text index with substring fallback)}
+      responses:
+        '200':
+          description: Visible memory entries ordered by agent and id
+          headers:
+            X-Operation-ID: {$ref: '#/components/headers/Operation'}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items: {$ref: '#/components/schemas/MemoryEntry'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '503': {$ref: '#/components/responses/Unavailable'}
 components:
   securitySchemes:
     session: {type: http, scheme: bearer}
@@ -113,6 +137,23 @@ components:
       headers:
         X-Operation-ID: {$ref: '#/components/headers/Operation'}
   schemas:
+    MemoryEntry:
+      type: object
+      required: [agent, id, content, revision, sealed, deleted, created, updated]
+      properties:
+        agent: {type: string}
+        id: {type: string}
+        content: {type: string}
+        revision: {type: integer}
+        sealed: {type: boolean, description: Hidden because a business source was revoked}
+        deleted: {type: boolean, description: Removed by the user; kept with history for audit}
+        ledger: {type: string, description: Provenance identity of the producing turn}
+        operator: {type: string}
+        message_id: {type: string}
+        conversation: {type: string}
+        turn: {type: integer, format: int64}
+        created: {type: string, format: date-time}
+        updated: {type: string, format: date-time}
     Operation:
       type: object
       required: [id, at, actor, action, code, status]

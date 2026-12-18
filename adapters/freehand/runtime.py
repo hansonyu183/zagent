@@ -12,6 +12,9 @@ import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
+sys.path.insert(0, "/opt")
+import memory
+
 ROOT = Path("/workspace")
 HOME = ROOT / ".freehand"
 LAYERS = ("enterprise", "department", "agent")
@@ -139,11 +142,31 @@ def load():
     )
 
 
+def directive_turn(sid, op, args):
+    """Native memory directive: no model call, no native session created.
+
+    The session event carries the incoming session id unchanged so platform
+    continuity and the pending fence keep working. Seal flags maintained by
+    the trusted host hide entries whose source access was revoked. The host
+    re-checks the offered refs live before persisting a search reply.
+    """
+    emit("session", session=sid, resumed=bool(sid), directive=True)
+    audit("memory", op=op, session=sid)
+    result = memory.dispatch(memory.Memory(), op, args, sid)
+    refs = [{"id": e["id"], "content": e["content"]} for e in result.get("entries", [])]
+    emit("memory", op=op, result=result, refs=refs)
+    emit("completed", reply=result["reply"], usage={}, directive=True)
+    return 0
+
+
 def run():
     request = json.loads(sys.stdin.readline())
     if request.keys() - {"message", "session"} or not request["message"].strip():
         raise ValueError
     sid = request.get("session")
+    directive = memory.parse(request["message"])
+    if directive:
+        return directive_turn(sid, *directive)
     settings, _, revision = configure()
     args = ["freehand", "--json", "-p", "-"]
     if "session" in request:

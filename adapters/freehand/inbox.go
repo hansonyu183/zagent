@@ -34,6 +34,8 @@ ALTER TABLE freehand_messages
  ADD COLUMN IF NOT EXISTS payable_filters boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS turn bigint DEFAULT 0;
 ALTER TABLE freehand_messages ALTER COLUMN turn DROP DEFAULT;
+ALTER TABLE freehand_messages ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'chat';
+ALTER TABLE freehand_messages ADD COLUMN IF NOT EXISTS memory_id text;
 CREATE UNIQUE INDEX IF NOT EXISTS freehand_pending ON freehand_messages(ledger,operator_id,agent,conversation)
  WHERE reply IS NULL;`
 
@@ -147,6 +149,31 @@ type Inbox struct {
 	Command func(ctx context.Context, agent string) *exec.Cmd
 	// Observe runs synchronously only on the executing delivery.
 	Observe func(scope Scope, messageID, conversationID string, progress Progress)
+	// FilterMemory lets the trusted host re-check current source permissions
+	// for the entries of a memory search before its reply is persisted. It
+	// returns the still-visible refs; an error cancels the whole directive
+	// turn. The sandbox already hides entries the host sealed on the last
+	// sync, so a nil filter keeps the native rendering.
+	FilterMemory func(ctx context.Context, s Scope, refs []MemoryRef) ([]MemoryRef, error)
+}
+
+// MemoryRef identifies one memory entry offered to the caller.
+type MemoryRef struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+}
+
+// RenderMemory is the one agreed text shape for search results, shared with
+// the sandbox adapter.
+func RenderMemory(refs []MemoryRef) string {
+	if len(refs) == 0 {
+		return "没有匹配的记忆。"
+	}
+	lines := make([]string, len(refs))
+	for i, r := range refs {
+		lines[i] = r.ID + " " + r.Content
+	}
+	return strings.Join(lines, "\n")
 }
 
 var errSource = errors.New("message source unavailable")
@@ -232,7 +259,7 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 		} else {
 			var matches bool
 			err = tx.QueryRow(ctx, `SELECT agent=$4 AND conversation=$5 AND fingerprint=$6,
- native_session IS NOT NULL, reply IS NOT NULL, history.numbers,history.payable
+ (native_session IS NOT NULL OR kind='directive'), reply IS NOT NULL, history.numbers,history.payable
  FROM freehand_messages m `+sources+` WHERE ledger=$1 AND operator_id=$2 AND message_id=$3`, append(key, digest[:])...).Scan(&matches, &terminal, &done, &refs, &payable)
 			if err == nil && !matches {
 				return ErrConflict
@@ -261,12 +288,36 @@ func (b Inbox) Deliver(ctx context.Context, m Message) error {
 	if err != nil {
 		return ErrUnknown
 	}
+	kind := "chat"
+	reply := result.Reply
+	memoryID := ""
+	if result.Directive {
+		kind = "directive"
+		// The sandbox hides host-sealed entries; re-check live permissions
+		// and keep one rendered shape when the host provides a filter.
+		if result.Op == "search" && b.FilterMemory != nil && result.Reply != nil {
+			refs, err := b.FilterMemory(ctx, s, result.Refs)
+			if err != nil {
+				return ErrUnknown
+			}
+			rendered := RenderMemory(refs)
+			reply = &rendered
+		} else if result.Op != "search" && len(result.Result) > 0 {
+			// The platform sync locates the producing turn by this id.
+			var outcome struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(result.Result, &outcome) == nil {
+				memoryID = outcome.ID
+			}
+		}
+	}
 	// Finish only the receipt write even if cancellation raced completion.
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	tag, err := b.DB.Exec(save, `UPDATE freehand_messages SET turn=$8,native_session=$6,reply=$7
+	tag, err := b.DB.Exec(save, `UPDATE freehand_messages SET turn=$8,native_session=NULLIF($6,''),kind=$9,reply=$7,memory_id=NULLIF($10,'')
  WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND native_session IS NULL`,
-		append(key, result.Session, result.Reply, turn)...)
+		append(key, result.Session, reply, turn, kind, memoryID)...)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrUnknown
 	}
@@ -309,7 +360,7 @@ func (b Inbox) Read(ctx context.Context, id, conversation string) (string, error
 	var refs []string
 	var payable bool
 	err = b.DB.QueryRow(ctx, `SELECT reply,history.numbers,history.payable FROM freehand_messages m `+sources+`
- WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND native_session IS NOT NULL`,
+ WHERE ledger=$1 AND operator_id=$2 AND message_id=$3 AND agent=$4 AND conversation=$5 AND (native_session IS NOT NULL OR kind='directive')`,
 		s.Ledger, s.Operator, id, s.Agent, conversation).Scan(&reply, &refs, &payable)
 	if err != nil {
 		return "", ErrUnknown
@@ -325,9 +376,13 @@ func (b Inbox) Read(ctx context.Context, id, conversation string) (string, error
 
 type event struct {
 	Progress
-	Session string
-	Resumed bool
-	Reply   *string
+	Session   string
+	Resumed   bool
+	Directive bool
+	Op        string
+	Refs      []MemoryRef
+	Result    json.RawMessage
+	Reply     *string
 }
 
 func run(ctx context.Context, cmd *exec.Cmd, text, sid string, notify func(Progress)) (event, error) {
@@ -375,12 +430,14 @@ func run(ctx context.Context, cmd *exec.Cmd, text, sid string, notify func(Progr
 func consume(ctx context.Context, in io.Writer, out io.Reader, sid string, notify func(Progress)) (event, error) {
 	stream := json.NewDecoder(out)
 	var start event
-	if stream.Decode(&start) != nil || start.Type != "session" || start.Session == "" ||
-		start.Resumed != (sid != "") || sid != "" && start.Session != sid {
+	if stream.Decode(&start) != nil || start.Type != "session" ||
+		start.Resumed != (sid != "") || sid != "" && start.Session != sid ||
+		!start.Directive && start.Session == "" {
 		return event{}, ErrUnknown
 	}
 	stop := context.AfterFunc(ctx, func() { in.Write([]byte{3}) })
 	defer stop()
+	var result event
 	for {
 		var next event
 		if stream.Decode(&next) != nil {
@@ -389,6 +446,10 @@ func consume(ctx context.Context, in io.Writer, out io.Reader, sid string, notif
 		switch next.Type {
 		case "model_call", "tool_start", "tool_end", "text":
 			notify(Progress{Type: next.Type, Delta: next.Delta})
+		case "memory":
+			result.Op = next.Op
+			result.Refs = next.Refs
+			result.Result = next.Result
 		case "completed", "cancelled":
 			if next.Session != start.Session || stream.Decode(&event{}) != io.EOF {
 				return event{}, ErrUnknown
@@ -399,7 +460,12 @@ func consume(ctx context.Context, in io.Writer, out io.Reader, sid string, notif
 			if next.Reply == nil || next.Usage == nil {
 				return event{}, ErrUnknown
 			}
-			return next, nil
+			result.Progress = next.Progress
+			result.Session = next.Session
+			result.Resumed = next.Resumed
+			result.Directive = next.Directive || start.Directive
+			result.Reply = next.Reply
+			return result, nil
 		default:
 			return event{}, ErrUnknown
 		}

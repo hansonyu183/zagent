@@ -35,8 +35,16 @@ func main() {
 		path = "/governance/" + url.PathEscape(args[1])
 	case len(args) == 2 && args[0] == "audit":
 		path = "/operations/" + url.PathEscape(args[1])
+	case args[0] == "memory" && len(args) <= 3:
+		path = "/memory"
+		if len(args) >= 2 {
+			path += "?agent=" + url.QueryEscape(args[1])
+		}
+		if len(args) == 3 {
+			path += "&q=" + url.QueryEscape(args[2])
+		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: zagentctl status [agent] | audit ID | govern ACTION | recovery ACTION (password on stdin, then JSON for govern/recovery)")
+		fmt.Fprintln(os.Stderr, "usage: zagentctl status [agent] | audit ID | govern ACTION | recovery ACTION | memory [agent] [keyword] (password on stdin, then JSON for govern/recovery)")
 		os.Exit(2)
 	}
 	res := run(path)

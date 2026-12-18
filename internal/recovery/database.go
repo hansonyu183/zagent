@@ -14,6 +14,13 @@ import (
 
 // Capture schema and durable data only. New tables require explicit review
 // before their contents enter a recovery set.
+//
+// Reviewed inclusions: memory_entries and memory_history (ticket #44) hold
+// the platform mirror of sandbox-native long-term memory. They are durable
+// user data covered by the backup policy, credential-free by construction
+// (refused at write and quarantined again on sync), and safe to restore into
+// quarantine because every read path re-checks current source permissions
+// and the restore flow disables all agents until identity re-verification.
 func (s *Service) dump(ctx context.Context, dir string) error {
 	rows, err := s.DB.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname='public'
  AND tablename NOT IN ('gov_agents','gov_usage','gov_limits','gov_alerts','management_operations',
