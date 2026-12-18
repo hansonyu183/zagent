@@ -190,7 +190,9 @@ class Control:
             if not g:
                 self.clear(row, "failed:not_issued" if row["status"] == "verify" else "revoked")
             elif (
-                row.get("grantId") != g["grantId"]
+                # Renewal preserves the ID and can preserve the second-resolution expiry.
+                row["status"] == "verify"
+                or row.get("grantId") != g["grantId"]
                 or not row.get("grantToken")
                 or row["grantExpiresAt"] != g["grantExpiresAt"]
             ):
@@ -198,8 +200,6 @@ class Control:
                 self.clear(
                     row, "revoke_pending" if row["status"] == "revoke_pending" else "reauthorize"
                 )
-            elif row["status"] == "verify":
-                row["status"] = "active"
         self.vault.save(self.config, self.rows)
 
     def batch(self, rows, ledger, session, action, actor):

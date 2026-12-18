@@ -1,6 +1,7 @@
 """Disposable Hub, native local sandbox, synthetic OpenAI stream."""
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -15,25 +16,31 @@ from oit_hub import install
 
 
 class Model:
+    def __init__(self):
+        self.requests = {}
+        self.replies = {}
+
     def __call__(self, request):
         body = json.loads(request.content)
         msg = body["messages"][-1]
         tool = msg["role"] == "user"
         if tool:
+            call_id = re.search(r"call_[0-9a-f]{24}", str(msg["content"]))[0]
+            name, args = self.requests.pop(call_id)
             self.tools = {t["function"]["name"] for t in body["tools"]}
             delta = {
                 "role": "assistant",
                 "tool_calls": [
                     dict(
                         index=0,
-                        id="call_probe",
+                        id=call_id,
                         type="function",
-                        function=dict(name=self.name, arguments=json.dumps(self.args)),
+                        function=dict(name=name, arguments=json.dumps(args)),
                     )
                 ],
             }
         else:
-            self.result = msg["content"]
+            self.replies[msg["tool_call_id"]] = msg["content"]
             delta = {"role": "assistant", "content": "ok"}
         chunk = dict(
             id="chatcmpl-probe", object="chat.completion.chunk", created=1, model=body["model"]
@@ -79,7 +86,8 @@ class Member:
 
     def chat(self, model, name, args, claim, agent="default"):
         self.headers["X-Agent-Id"] = agent
-        model.name, model.args, model.result = name, args, None
+        call_id = "call_" + uuid.uuid4().hex[:24]
+        model.requests[call_id] = name, args
         path = "console/chat/task"
         task = self.call(
             path,
@@ -88,7 +96,7 @@ class Member:
                 user_id=claim,
                 session_id="console:" + uuid.uuid4().hex,
                 input=[
-                    dict(role="user", type="message", content=[dict(type="text", text="Run probe")])
+                    dict(role="user", type="message", content=[dict(type="text", text=call_id)])
                 ],
                 request_context={"approval_level": "off"},
             ),
@@ -96,8 +104,7 @@ class Member:
         for _ in range(160):
             time.sleep(0.2)
             if self.call(path + "/" + task["task_id"])["status"] == "finished":
-                assert model.result is not None
-                return model.result
+                return model.replies.pop(call_id)
         raise TimeoutError("tool")
 
 

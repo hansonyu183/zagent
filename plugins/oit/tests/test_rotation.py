@@ -34,6 +34,7 @@ def test_concurrent_rotation_and_restart(tmp_path):
 
     enabled = True
     offline = True
+    lost = False
 
     def runtime(request):
         assert request.url.path == "/api/plugins/oit/status"
@@ -44,6 +45,9 @@ def test_concurrent_rotation_and_restart(tmp_path):
         if offline and request.url.path.endswith("/renew"):
             offline = False
             raise httpx.ConnectError("not connected")
+        if lost and request.url.path.endswith("/renew"):
+            remote.active["east-one"]["grantToken"] = "sensitive-rotated"
+            raise httpx.ReadTimeout("lost reply")
         return remote(request)
 
     def start():
@@ -113,3 +117,16 @@ def test_concurrent_rotation_and_restart(tmp_path):
         enabled = True
         account.disabled = True
         assert client.post("/oit/tool", headers=headers, json=req).status_code == 403
+
+    account.disabled = False
+    lost = True
+    client, headers = start()
+    with client:
+        assert "error" in call(0)
+        rows = (
+            client.post("/oit/admin", json=dict(action="check", **auth))
+            .raise_for_status()
+            .json()["bindings"]
+        )
+        assert rows[0]["status"] == "reauthorize"
+        assert "error" in call(0)
