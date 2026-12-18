@@ -207,6 +207,10 @@ func decision(rules map[string]string, q Check) string {
 		}
 	case "operation":
 		tool := rules["tool:"+parts[1]]
+		// Generic API connections never inherit permission to read a new operation.
+		if parts[1] == "openapi" && value == "" {
+			return "deny"
+		}
 		if tool == "" || tool == "deny" || value == "deny" {
 			return "deny"
 		}

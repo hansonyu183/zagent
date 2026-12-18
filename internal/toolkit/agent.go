@@ -175,7 +175,7 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 		if tool == Nextcloud {
 			digest, err = l.cloud(ctx, id, p, i, state.Releases[i.Version], input)
 		} else {
-			data, digest, err = l.query(ctx, id, p, i, state.Releases[i.Version], input)
+			data, digest, err = l.query(ctx, tx, id, p, i, state.Releases[i.Version], input)
 		}
 	default:
 		// Sign outside the runtime with the authenticated principal’s key. The container

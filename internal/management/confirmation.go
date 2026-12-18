@@ -48,11 +48,6 @@ type Confirmations struct {
 // Confirmation is a receipt. No state authorizes disclosure.
 type Confirmation struct{ ID, State string }
 
-func confirmedOperation(name string) bool {
-	parts := strings.SplitN(name, ":", 3)
-	return len(parts) == 3 && parts[0] == "operation" && parts[1] != "" && parts[2] != "" && strings.TrimSpace(name) == name
-}
-
 // Recheck the active personal binding and #41 policy in the writing transaction.
 func (s Confirmations) scope(ctx context.Context, tx pgx.Tx, request string) (principal.Identity, []byte, error) {
 	var empty principal.Identity
@@ -64,7 +59,7 @@ func (s Confirmations) scope(ctx context.Context, tx pgx.Tx, request string) (pr
 		return empty, nil, err
 	}
 	b := op.Binding
-	if !confirmedOperation(op.Operation) || op.Target == [32]byte{} || op.Parameters == [32]byte{} || op.Baseline == [32]byte{} {
+	if !strings.HasPrefix(op.Operation, "operation:") || op.Target == [32]byte{} || op.Parameters == [32]byte{} || op.Baseline == [32]byte{} {
 		return empty, nil, governance.Forbidden
 	}
 	err = tx.QueryRow(ctx, `SELECT 1 FROM gov_agents WHERE id=$1 AND enabled AND owner_id IS NULL AND channel=$2 AND subject=$3 FOR SHARE`, b.Agent, b.Channel, b.Subject).Scan(nil)

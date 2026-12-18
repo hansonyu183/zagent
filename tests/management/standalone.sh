@@ -11,7 +11,7 @@ cleanup(){
 trap cleanup EXIT
 initdb -D "$tmp/db" -A trust --no-locale -E UTF8 >/dev/null
 pg_ctl -D "$tmp/db" -o "-k $tmp -h ''" -l "$tmp/log" -w start
-for db in za_standalone za46decision za_inbox za_queue; do createdb "$db"; done
+for db in za_standalone za46decision za_inbox za_messages za_queue; do createdb "$db"; done
 go build -o "$tmp/" ./cmd/zagent ./cmd/zagent-confirm
 PGDATABASE=za_standalone ZA_STANDALONE=1 go test -count=1 -race -run '^TestStandalone$' ./internal/management
 PGDATABASE=za46decision ZA46_CONFIRM_BIN="$tmp" go test -count=1 -race -run '^TestDecisionHost$' ./internal/management

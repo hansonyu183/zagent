@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/hansonyu183/zagent/internal/egress"
+	"github.com/hansonyu183/zagent/internal/governance"
+	"github.com/jackc/pgx/v5"
 )
 
 // APIConnection belongs to one trusted directory entry. Neither the URL nor
@@ -116,7 +118,7 @@ func (l Library) transport(id, host string) http.RoundTripper {
 	}}
 }
 
-func (l Library) query(ctx context.Context, id string, p Principal, i Install, expected string, input []byte) (json.RawMessage, string, error) {
+func (l Library) query(ctx context.Context, tx pgx.Tx, id string, p Principal, i Install, expected string, input []byte) (json.RawMessage, string, error) {
 	var q apiQuery
 	dec := json.NewDecoder(bytes.NewReader(input))
 	dec.DisallowUnknownFields()
@@ -124,7 +126,8 @@ func (l Library) query(ctx context.Context, id string, p Principal, i Install, e
 		return nil, "", invalid
 	}
 	a := p.Connections[q.Connection]
-	if i.Mode != "private" || a.Agent != id || !p.policy.AllowsOperation("openapi", q.Connection+"."+q.Operation) {
+	operation := q.Connection + "." + q.Operation
+	if i.Mode != "private" || a.Agent != id || !p.policy.AllowsOperation("openapi", operation) {
 		return nil, "", denied
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -140,6 +143,18 @@ func (l Library) query(ctx context.Context, id string, p Principal, i Install, e
 	data, err := readJSON(l.transport(id, a.Host), req)
 	if err != nil {
 		return nil, "", err
+	}
+	// A policy may have been revoked while waiting on the external service.
+	policies, err := governance.Policies(ctx, tx, []string{id})
+	if err != nil {
+		return nil, "", unavailable
+	}
+	if !policies[id].AllowsCall("openapi") || !policies[id].AllowsOperation("openapi", operation) {
+		return nil, "", denied
+	}
+	data, err = json.Marshal(data)
+	if err != nil {
+		return nil, "", dependency
 	}
 	return data, fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }

@@ -2,16 +2,24 @@ package management
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
-	"github.com/hansonyu183/zagent/internal/freehandhost"
-	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/principal"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/hansonyu183/zagent/adapters/freehand"
+	"github.com/hansonyu183/zagent/adapters/freehand/firstsend"
+	"github.com/hansonyu183/zagent/internal/freehandhost"
+	"github.com/hansonyu183/zagent/internal/governance"
+	"github.com/hansonyu183/zagent/internal/principal"
+	"github.com/hansonyu183/zagent/internal/signedproof"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestStandalone(t *testing.T) {
@@ -65,11 +73,65 @@ func TestStandalone(t *testing.T) {
 	if e != nil || scope.Agent != "alice" {
 		t.Fatal(scope, e)
 	}
+	// A synthetic runtime isolates the signed transport from paid model calls.
+	inbox, e := pgxpool.New(ctx, "dbname=za_messages")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer inbox.Close()
+	if _, e = inbox.Exec(ctx, freehand.Schema); e != nil {
+		t.Fatal(e)
+	}
+	pub, secret, e := ed25519.GenerateKey(nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	calls := 0
+	r := firstsend.Receiver{MessageKey: pub, Platform: db, CheckSource: func(_ context.Context, s freehand.Scope, op, id, conv string) error {
+		if s != scope {
+			return governance.Forbidden
+		}
+		return nil
+	}, Inbox: freehand.Inbox{DB: inbox, Command: func(ctx context.Context, agent string) *exec.Cmd {
+		if agent != "alice" {
+			t.Fatal("wrong recipient")
+		}
+		calls++
+		return exec.CommandContext(ctx, "sh", "-c", `read line; echo '{"type":"session","session":"synthetic"}'; echo '{"type":"completed","session":"synthetic","usage":{},"reply":"ok"}'`)
+	}}}
+	now := time.Now().Unix()
+	claims := map[string]any{"aud": "zagent.freehand", "purpose": "deliver", "channel": "chat", "subject": "worker", "messageId": "m", "conversationId": "c", "iat": now, "exp": now + 60}
+	digest := (freehand.Message{Entry: "chat", Text: "hello"}).Fingerprint()
+	claims["fingerprint"] = hex.EncodeToString(digest[:])
+	proof, e := signedproof.Sign(secret, claims)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for n := 0; n < 2; n++ {
+		if e = r.DeliverPrepared(ctx, []byte(`{"messageId":"m","conversationId":"c","entry":"chat","text":"hello"}`), proof); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if calls != 1 {
+		t.Fatal("replayed execution")
+	}
+	delete(claims, "fingerprint")
+	claims["purpose"] = "read"
+	proof, e = signedproof.Sign(secret, claims)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if got, e := r.Read(ctx, "m", "c", proof); e != nil || got != "ok" {
+		t.Fatal(got, e)
+	}
 	who.Channel = "other"
 	if _, e = freehandhost.ResolveSelf(ctx, db, who); e == nil {
 		t.Fatal("foreign channel")
 	}
 	post("/governance/activate", `{"agent":"alice","enabled":false}`, 200)
+	if _, e = r.Read(ctx, "m", "c", proof); e == nil {
+		t.Fatal("read after disable")
+	}
 	who.Channel = "chat"
 	if _, e = freehandhost.ResolveSelf(ctx, db, who); e == nil {
 		t.Fatal("disabled user")
