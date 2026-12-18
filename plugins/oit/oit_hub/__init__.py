@@ -4,16 +4,18 @@ import os
 import secrets
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from qwenpaw.hub.control_app import create_hub_app
 from qwenpaw.hub.models import RuntimeState
+from qwenpaw.utils.http import is_loopback_host
 
 from .catalog import Refused
-from .control import Control, audit
+from .control import ACTIONS, Control, audit
 
 
-def install(hub, socket: Path, contracts: Path, transport=None):
+def install(hub, socket: Path, contracts: Path, transport=None, *, runtime_transport=None):
     app = FastAPI(
         lifespan=hub.router.lifespan_context, docs_url=None, redoc_url=None, openapi_url=None
     )
@@ -36,7 +38,7 @@ def install(hub, socket: Path, contracts: Path, transport=None):
     def provision(record):
         values = original(record)
         key = secrets.token_urlsafe(32)
-        keys[record.runtime_id] = (record.tenant_id, key)
+        keys[record.runtime_id] = (record.tenant_id, key, values["QWENPAW_RUNTIME_INTERNAL_TOKEN"])
         return {**values, "OIT_BRIDGE_TOKEN": key, "OIT_BRIDGE_SOCKET": str(socket)}
 
     service.credential_provider = provision
@@ -71,10 +73,7 @@ def install(hub, socket: Path, contracts: Path, transport=None):
                 if data.get("ledger") in control.config.get("ledgers", [])
                 else None,
                 None,
-                data.get("action")
-                if data.get("action")
-                in ("configure", "directory", "bind", "issue", "retry", "check", "revoke", "unbind")
-                else "invalid",
+                data.get("action") if data.get("action") in ACTIONS else "invalid",
                 result,
             )
 
@@ -83,7 +82,7 @@ def install(hub, socket: Path, contracts: Path, transport=None):
         rid = data.get("runtime")
         if not isinstance(rid, str) or rid not in keys:
             raise HTTPException(403)
-        tenant, key = keys[rid]
+        tenant, key, internal = keys[rid]
         if not secrets.compare_digest(
             request.headers.get("authorization", "").encode(), ("Bearer " + key).encode()
         ):
@@ -95,6 +94,7 @@ def install(hub, socket: Path, contracts: Path, transport=None):
         user = auth.get_user(record.owner_user_id)
         if (
             record.state != RuntimeState.RUNNING
+            or not is_loopback_host(record.host)
             or not user
             or user.disabled
             or tenant != "personal-" + user.user_id
@@ -102,6 +102,25 @@ def install(hub, socket: Path, contracts: Path, transport=None):
             or data.get("tenant") != tenant
         ):
             raise HTTPException(403)
+        try:
+            with httpx.Client(transport=runtime_transport, trust_env=False, timeout=3) as client:
+                status = (
+                    client.get(
+                        httpx.URL(
+                            scheme="http",
+                            host=record.host,
+                            port=record.port,
+                            path="/api/plugins/oit/status",
+                        ),
+                        headers={"X-QwenPaw-Runtime-Token": internal},
+                    )
+                    .raise_for_status()
+                    .json()
+                )
+            if status.get("enabled") is not True or status.get("loaded") is not True:
+                raise HTTPException(403)
+        except (httpx.HTTPError, ValueError, AttributeError):
+            raise HTTPException(403) from None
         try:
             if data.get("name") not in ("oit_call", "oit_apis") or not isinstance(
                 data.get("arguments"), dict

@@ -9,4 +9,4 @@ cp main.py plugin.json "$stage/oit/"
 cp oit_hub/*.py oit_hub/admin.html "$stage/oit_hub/"
 cp README.md "$stage/"
 out=$PWD/dist/oit.zip
-(cd "$stage" && zip -q -FS "$out" oit/* oit_hub/* README.md)
+(cd "$stage" && zip -q -X -FS "$out" oit/* oit_hub/* README.md)

@@ -24,8 +24,27 @@ def test_concurrent_rotation_and_restart(tmp_path):
     remote = OIT()
     account = SimpleNamespace(user_id="a", username="Alice", disabled=False, is_admin=True)
     record = SimpleNamespace(
-        tenant_id="personal-a", owner_user_id="a", runtime_id="ra", state=RuntimeState.RUNNING
+        tenant_id="personal-a",
+        owner_user_id="a",
+        runtime_id="ra",
+        state=RuntimeState.RUNNING,
+        host="127.0.0.1",
+        port=1234,
     )
+
+    enabled = True
+    offline = True
+
+    def runtime(request):
+        assert request.url.path == "/api/plugins/oit/status"
+        return httpx.Response(200, json={"enabled": enabled, "loaded": enabled})
+
+    def network(request):
+        nonlocal offline
+        if offline and request.url.path.endswith("/renew"):
+            offline = False
+            raise httpx.ConnectError("not connected")
+        return remote(request)
 
     def start():
         hub = FastAPI()
@@ -35,9 +54,19 @@ def test_concurrent_rotation_and_restart(tmp_path):
             verify_token=lambda token: account if token == "admin" else None,
         )
         service = hub.state.runtime_service = SimpleNamespace(
-            root_dir=tmp_path, credential_provider=lambda r: {}, get=lambda _: record
+            root_dir=tmp_path,
+            credential_provider=lambda r: {"QWENPAW_RUNTIME_INTERNAL_TOKEN": "test"},
+            get=lambda _: record,
         )
-        client = TestClient(install(hub, tmp_path / "sock", contracts, httpx.MockTransport(remote)))
+        client = TestClient(
+            install(
+                hub,
+                tmp_path / "sock",
+                contracts,
+                httpx.MockTransport(network),
+                runtime_transport=httpx.MockTransport(runtime),
+            )
+        )
         client.headers["Authorization"] = "Bearer admin"
         key = service.credential_provider(record)["OIT_BRIDGE_TOKEN"]
         return client, {"Authorization": "Bearer " + key}
@@ -69,6 +98,7 @@ def test_concurrent_rotation_and_restart(tmp_path):
             ).status_code
             == 403
         )
+        assert "error" in call(0)
         with ThreadPoolExecutor(4) as pool:
             assert all(r["operator"] == "one" for r in pool.map(call, range(4)))
         assert remote.renewals == 1
@@ -78,5 +108,8 @@ def test_concurrent_rotation_and_restart(tmp_path):
         assert client.post("/oit/tool", headers=old, json=req).status_code == 403
         assert call(0)["operator"] == "one"
         assert remote.renewals == 2
+        enabled = False
+        assert client.post("/oit/tool", headers=headers, json=req).status_code == 403
+        enabled = True
         account.disabled = True
         assert client.post("/oit/tool", headers=headers, json=req).status_code == 403

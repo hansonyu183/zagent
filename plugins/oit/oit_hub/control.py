@@ -1,25 +1,26 @@
 import json
 import logging
-import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from threading import RLock
 from urllib.parse import urlsplit
 
 import httpx
-from cryptography.fernet import Fernet
 
-from .catalog import Catalog, Refused, expand, load, require, validate
+from .catalog import Catalog, Refused, load, require, validate
+from .vault import Vault
+
+ACTIONS = ("configure", "directory", "bind", "issue", "retry", "check", "revoke", "unbind")
 
 log = logging.getLogger("oit.audit")
 log.setLevel(logging.INFO)
 
 
 def now():
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def expiry(value):
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 def audit(actor, ledger, operator, action, result):
@@ -71,28 +72,12 @@ class Control:
         self.contracts = contracts
         self.transport = transport
         self.lock = RLock()
-        self.path = root / "oit.enc"
-        key = root / "secrets" / "oit.key"
-        if not key.exists() and not self.path.exists():
-            with os.fdopen(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
-                f.write(Fernet.generate_key())
-        self.cipher = Fernet(key.read_bytes())
-        state = (
-            json.loads(self.cipher.decrypt(self.path.read_bytes())) if self.path.exists() else {}
-        )
+        self.vault = Vault(root)
+        state = self.vault.read()
         self.config = state.get("config", {})
         self.rows = state.get("rows", [])
         self.sessions = {}
-        self.doc = load(contracts, self.config["version"]) if self.config else None
-
-    def save(self):
-        raw = json.dumps(dict(config=self.config, rows=self.rows)).encode()
-        temp = self.path.with_suffix(".new")
-        with temp.open("wb") as f:
-            f.write(self.cipher.encrypt(raw))
-            f.flush()
-            os.fsync(f.fileno())
-        temp.replace(self.path)
+        self.doc = load(contracts, self.config["version"]) if self.config else {}
 
     def overview(self):
         with self.lock:
@@ -117,7 +102,7 @@ class Control:
             and len(set(ledgers)) == len(ledgers)
             and (not data.get("default") or data["default"] in ledgers)
         )
-        require(data["client"] and data["secret"])
+        require(all(isinstance(data[k], str) and data[k].strip() for k in ("client", "secret")))
         if self.rows:
             require(
                 url == self.config["url"]
@@ -135,7 +120,7 @@ class Control:
             default=data.get("default"),
         )
         self.sessions.clear()
-        self.save()
+        self.vault.save(self.config, self.rows)
 
     def send(self, ledger, path, session=None, body=None, query=None, method=None):
         headers = {"X-OIT-Ledger": ledger, "X-OIT-Client": "service"}
@@ -158,11 +143,13 @@ class Control:
             if not response.is_success:
                 raise RemoteError(response.status_code)
             return response.json()
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            raise RemoteError(-1) from None
         except (httpx.HTTPError, ValueError):
             raise RemoteError(0) from None
 
     def grants(self, ledger, session):
-        query = {}
+        query: dict[str, str] = {}
         while True:
             page = self.send(ledger, "/_session/grants", session, query=query)
             yield from (
@@ -181,12 +168,7 @@ class Control:
         row["status"] = status
 
     def accept(self, row, grant, renew=False):
-        validate(
-            grant,
-            expand(
-                self.doc["components"]["schemas"]["IssuedGrant"], self.doc["components"]["schemas"]
-            ),
-        )
+        validate(grant, self.doc["components"]["schemas"]["IssuedGrant"])
         require(
             grant["clientId"] == self.config["client"]
             and grant["operator"]["id"] == row["operator"]
@@ -216,14 +198,16 @@ class Control:
                 self.clear(
                     row, "revoke_pending" if row["status"] == "revoke_pending" else "reauthorize"
                 )
-        self.save()
+            elif row["status"] == "verify":
+                row["status"] = "active"
+        self.vault.save(self.config, self.rows)
 
     def batch(self, rows, ledger, session, action, actor):
         issuing = action in ("issue", "retry")
         pending = "verify" if issuing else "revoke_pending"
         for row in rows:
             self.clear(row, pending)
-        self.save()
+        self.vault.save(self.config, self.rows)
         if issuing:
             payload = dict(
                 operatorIds=[r["operator"] for r in rows], clientId=self.config["client"]
@@ -255,7 +239,7 @@ class Control:
                     row["status"] = "revoked"
         except (Refused, ValueError, KeyError, TypeError):
             pass
-        self.save()
+        self.vault.save(self.config, self.rows)
         unknown = [r for r in rows if r["status"] == pending]
         if unknown:
             try:
@@ -283,6 +267,7 @@ class Control:
     def manage(self, data, actor, users):
         with self.lock:
             action = data["action"]
+            require(action in ACTIONS, "未知管理操作")
             if action == "configure":
                 self.configure(data)
                 return self.overview()
@@ -298,7 +283,8 @@ class Control:
                 "需要本账套管理员直接登录",
             )
             # Derived sessions cannot list grants, even for an administrator.
-            self.send(ledger, "/_session/grants", session, query={"limit": 1})
+            if action != "check":
+                self.send(ledger, "/_session/grants", session, query={"limit": 1})
             if action == "directory":
                 return {
                     "people": [
@@ -326,6 +312,8 @@ class Control:
                 require(selected is None or len(targets) == len(selected))
             if action == "check":
                 self.reconcile(targets, ledger, session)
+                for row in targets:
+                    audit(actor, ledger, row["operator"], action, row["status"])
                 return self.overview()
             if action in ("issue", "retry"):
                 batch = [
@@ -336,7 +324,6 @@ class Control:
                     and (action != "retry" or r["status"].startswith("failed:"))
                 ]
             else:
-                require(action in ("bind", "revoke", "unbind"), "未知管理操作")
                 uncertain = [r for r in targets if r["status"] == "verify"]
                 if uncertain:
                     self.reconcile(uncertain, ledger, session)
@@ -352,7 +339,7 @@ class Control:
                     if not any(r["ledger"] == ledger and r["user"] == u for r in self.rows):
                         self.rows.append(dict(ledger=ledger, user=u, operator=o, status="bound"))
                         audit(actor, ledger, o, "bind", "ok")
-                self.save()
+                self.vault.save(self.config, self.rows)
             return self.overview()
 
     def current(self, row):
@@ -367,27 +354,42 @@ class Control:
                 clientSecret=self.config["secret"],
                 grantToken=row["grantToken"],
             )
-            self.clear(row, "verify")
-            self.save()
+            row["status"] = "verify"
+            outcome = "verify"
+            self.sessions.pop(key, None)
+            self.vault.save(self.config, self.rows)
             try:
                 grant = self.send(row["ledger"], "/_session/renew", body=payload)
                 self.accept(row, grant, True)
+                outcome = "ok"
             except RemoteError as exc:
+                if exc.status == -1:
+                    row["status"] = "active"
+                    outcome = "not_sent"
+                    raise Refused("未连接到 OIT，请稍后重试") from None
                 if exc.status == 401:
-                    row["status"] = "reauthorize"
+                    self.clear(row, "reauthorize")
+                    outcome = "reauthorize"
                 raise Refused("续签失败，请联系管理员查证或重新授权") from None
             finally:
-                self.save()
-                audit(row["user"], row["ledger"], row["operator"], "renew", row["status"])
+                self.vault.save(self.config, self.rows)
+                audit(row["user"], row["ledger"], row["operator"], "renew", outcome)
         return self.sessions[key]
 
     def tool(self, uid, name, args, *, renew_on_expiry=True):
         with self.lock:
             ledger = args.get("ledger", self.config.get("default"))
             args = {k: v for k, v in args.items() if k != "ledger"}
-            require(ledger, "请指定已绑定账套")
             row = next((r for r in self.rows if r["user"] == uid and r["ledger"] == ledger), None)
-            require(row, "账套未绑定")
+            if not row:
+                audit(
+                    uid,
+                    ledger if ledger in self.config.get("ledgers", []) else None,
+                    None,
+                    name,
+                    "unbound",
+                )
+                raise Refused("账套未绑定" if ledger else "请指定已绑定账套")
             action = name
             result = "denied"
             try:
@@ -395,7 +397,6 @@ class Control:
                 if name == "oit_apis":
                     data = catalog.search(args)
                 else:
-                    require(name == "oit_call")
                     template, path = catalog.resolve(args)
                     method = args["method"].upper()
                     action = method + " " + template

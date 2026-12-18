@@ -1,7 +1,9 @@
 import json
 import os
 import tempfile
-from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -18,9 +20,11 @@ class OIT:
         self.active = {}
         self.renewals = 0
         self.writes = 0
+        self.revoke_down = False
+        self.lost_issue = False
 
     def grant(self, ledger, op, expired=False):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         gid = ledger + "-" + op
         resources = {"voucher-type-AB": dict(read=True, write=True, operations={"send": True})}
         if op != "two":
@@ -73,6 +77,9 @@ class OIT:
             )
         if path == "_session/batch-issue":
             self.targets.append(data["operatorIds"])
+            if self.lost_issue:
+                self.grant(ledger, data["operatorIds"][0])
+                raise httpx.ReadTimeout("commit unknown")
             return ok(
                 results=[
                     dict(operatorId=o, code="not_found")
@@ -87,6 +94,8 @@ class OIT:
             current = next(g for g in self.active.values() if g["grantToken"] == data["grantToken"])
             return ok(**self.grant(ledger, current["operator"]["id"]))
         if path == "_session/revoke":
+            if self.revoke_down:
+                return httpx.Response(503)
             for k in data["grantIds"]:
                 self.active.pop(k)
             return ok(results=[dict(grantId=k, status="revoked") for k in data["grantIds"]])
@@ -148,7 +157,18 @@ def test_installed(caplog):
 
         setup(admin, a, b, version)
         pair = dict(user=a.uid, operator="one")
-        assert invoke(**READ)["operator"] == "one"
+
+        def concurrent_read(agent):
+            member = copy(a)
+            member.headers = a.headers.copy()
+            return invoke(member, agent, **READ)
+
+        with ThreadPoolExecutor(2) as pool:
+            assert [r["operator"] for r in pool.map(concurrent_read, ["default", "second"])] == [
+                "one",
+                "one",
+            ]
+        assert remote.calls.count("sup/v_ab/by-number/AB-1") == 2
         assert remote.renewals == 1
         manage("retry")
         assert remote.targets == [["one", "two"], ["two"]]
@@ -182,10 +202,22 @@ def test_installed(caplog):
             assert "error" in invoke(agent=agent, **READ)
         manage("issue", users=[a.uid])
         assert invoke(**READ)["operator"] == "three"
+        remote.revoke_down = True
+        rows = manage("revoke", users=[a.uid])
+        assert any(r["status"] == "revoke_pending" for r in rows)
+        assert "error" in invoke(**READ)
+        remote.revoke_down = False
         manage("revoke", users=[a.uid])
+        remote.lost_issue = True
+        rows = manage("issue", users=[a.uid])
+        assert any(r["status"] == "reauthorize" for r in rows)
+        count = len(remote.targets)
+        manage("retry")
+        assert len(remote.targets) == count
         assert "error" in invoke(agent="second", **READ)
         assert invoke(b, **READ)["operator"] == "two"
         assert "sensitive-" not in caplog.text
+        assert "unbound" in caplog.text and "unknown" in caplog.text
         a.call("plugins/oit/enabled", {"enabled": False})
         a.chat(model, "oit_apis", {}, a.uid)
         assert not {"oit_apis", "oit_call"} & model.tools

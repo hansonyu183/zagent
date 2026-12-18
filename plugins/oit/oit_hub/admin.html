@@ -33,7 +33,7 @@ table{width:100%;table-layout:fixed}output{color:#a33328}h2{font-size:17px}
 </details>
 <details><summary>全部账套批量签发</summary>
 <p>为每个已绑定账套分别输入直接登录凭据。凭据只用于本次操作。</p>
-<div id="sessions"></div><button id="all">为所有已绑定用户签发或更新</button>
+<div id="sessions"></div><button data-action="all">为所有已绑定用户签发或更新</button>
 </details>
 <p>未勾选时处理本账套全部绑定。更换操作员会先撤销旧授权。</p>
 <button data-action="issue">签发或更新</button><button data-action="retry">仅重试失败项</button><button data-action="check">查证授权</button>
@@ -121,7 +121,6 @@ async function run(action){
   render()
 }
 el('ledger').onchange=()=>{for(const id of ['token','csrf','pairs'])el(id).value='';el('people').textContent='';render()}
-el('all').dataset.action='all'
 document.querySelectorAll('#load,[data-action]').forEach(b=>b.onclick=async()=>{
   const buttons=document.querySelectorAll('button')
   buttons.forEach(x=>x.disabled=true)

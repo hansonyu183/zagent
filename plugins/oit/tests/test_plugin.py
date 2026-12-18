@@ -1,3 +1,8 @@
+import json
+import os
+import shutil
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from qwenpaw.hub.control_app import create_hub_app
@@ -42,7 +47,13 @@ def test_isolation(host):
     )
 
 
-def test_bad_contract(host):
+@pytest.mark.skipif(not os.getenv("OIT_SOURCE"), reason="requires oit-go contracts")
+def test_bad_contract(host, tmp_path):
+    contracts = tmp_path / "contracts"
+    shutil.copytree(Path(os.environ["OIT_SOURCE"]) / "contracts", contracts)
+    version = json.loads((contracts / "manifest.json").read_text())["version"]
+    with (contracts / "browser.openapi.json").open("ab") as f:
+        f.write(b" ")
     client, _, _ = host
     r = client.post(
         "/oit/admin",
@@ -51,7 +62,7 @@ def test_bad_contract(host):
             url="https://oit.invalid",
             client="sync",
             secret="synthetic",
-            version="bad",
+            version=version,
             ledgers=["east"],
             default="east",
         ),
