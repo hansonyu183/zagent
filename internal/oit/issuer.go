@@ -23,21 +23,22 @@ func NewToolService(ctx context.Context, db *pgxpool.Pool, endpoint string, key 
 
 type issuer struct{ endpoint, callerKey string }
 
-func (i *issuer) post(ctx context.Context, b Binding, action, credential, token, csrf string, out any) error {
+func (i *issuer) post(ctx context.Context, b Binding, action, credential, token, csrf, scope string, out any) error {
 	data, err := json.Marshal(struct {
-		Agent      string `json:"agent"`
+		Client     string `json:"client"`
 		Operator   string `json:"operator"`
 		Credential string `json:"credential,omitempty"`
-	}{b.Agent, b.Operator, credential})
+		Scope      string `json:"scope,omitempty"`
+	}{b.Agent, b.Operator, credential, scope})
 	if err != nil {
 		return ErrOffline
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, i.endpoint+"/api/v1/_agent/"+action, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, i.endpoint+"/api/v1/_delegation/"+action, bytes.NewReader(data))
 	if err != nil {
 		return ErrOffline
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-OIT-Agent-Key", i.callerKey)
+	req.Header.Set("X-OIT-Delegation-Key", i.callerKey)
 	if csrf != "" {
 		req.Header.Set("X-CSRF-Token", csrf)
 	}
@@ -46,7 +47,7 @@ func (i *issuer) post(ctx context.Context, b Binding, action, credential, token,
 
 func (i *issuer) Issue(ctx context.Context, b Binding, token, csrf string) ([]byte, error) {
 	var response struct{ Credential string }
-	if err := i.post(ctx, b, "issue", "", token, csrf, &response); err != nil {
+	if err := i.post(ctx, b, "issue", "", token, csrf, "", &response); err != nil {
 		return nil, err
 	}
 	return []byte(response.Credential), nil
@@ -58,7 +59,7 @@ func (i *issuer) Exchange(ctx context.Context, b Binding, credential []byte) (Ac
 		ExpiresAt    time.Time
 		Permissions  struct{ CanReadAB *bool }
 	}
-	if err := i.post(ctx, b, "exchange", string(credential), "", "", &response); err != nil {
+	if err := i.post(ctx, b, "exchange", string(credential), "", "", "", &response); err != nil {
 		return Access{}, err
 	}
 	if response.Scope != "identity-ab-v1" || response.Token == "" || !response.ExpiresAt.After(time.Now()) || response.Permissions.CanReadAB == nil {
@@ -69,7 +70,7 @@ func (i *issuer) Exchange(ctx context.Context, b Binding, credential []byte) (Ac
 
 func (i *issuer) Revoke(ctx context.Context, b Binding) error {
 	var response struct{ State string }
-	if err := i.post(ctx, b, "revoke", "", "", "", &response); err != nil {
+	if err := i.post(ctx, b, "revoke", "", "", "", "", &response); err != nil {
 		return err
 	}
 	if response.State != "revoked" {
@@ -80,7 +81,7 @@ func (i *issuer) Revoke(ctx context.Context, b Binding) error {
 
 func (i *issuer) Status(ctx context.Context, b Binding) (string, error) {
 	var response struct{ State string }
-	if err := i.post(ctx, b, "status", "", "", "", &response); err != nil {
+	if err := i.post(ctx, b, "status", "", "", "", "", &response); err != nil {
 		return "", err
 	}
 	switch response.State {

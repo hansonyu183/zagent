@@ -19,7 +19,20 @@ func (s *Service) OnlineOverdue(ctx context.Context, monitor, recipient BrowserS
 	if err != nil {
 		return false, err
 	}
-	due := map[int64]openItem{}
+	matched, err := overlap(bills, visible, day)
+	if err != nil || !matched {
+		return false, err
+	}
+	if err = s.checkBrowser(ctx, monitor, true, Dedicated); err != nil {
+		return false, err
+	}
+	if err = s.CheckBrowser(ctx, recipient, true); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+func overlap(bills, visible []OpenItem, day string) (bool, error) {
+	due := map[int64]OpenItem{}
 	for _, b := range bills {
 		if b.DueDate == "" {
 			continue
@@ -34,12 +47,6 @@ func (s *Service) OnlineOverdue(ctx context.Context, monitor, recipient BrowserS
 	}
 	for _, b := range visible {
 		if due[b.BillID] == b {
-			if err = s.checkBrowser(ctx, monitor, true, Dedicated); err != nil {
-				return false, err
-			}
-			if err = s.CheckBrowser(ctx, recipient, true); err != nil {
-				return false, err
-			}
 			return true, nil
 		}
 	}

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 scenario=query
 tree=HEAD
-revision=7c31386c0200c1d895a436dac12e310b9c5b155e
+revision=505ba02552592f23a21960ee8c9caae500086947
 . tests/scheduler/oit.sh
 cp tests/scheduler/testdata/query.go internal/oit/rated_test.go
 cp tests/scheduler/testdata/baseline.go tests/oit/rated.go

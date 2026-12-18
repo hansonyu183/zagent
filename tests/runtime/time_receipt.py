@@ -19,7 +19,7 @@ def verify(stack):
                     ZAGENT_IMAGE=docker("image", "inspect", "-f", "{{.Id}}", "za53:host"))
     oit = Path(os.environ["OIT_SRC"]).resolve()
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=oit, text=True).strip() == (
-        "7c31386c0200c1d895a436dac12e310b9c5b155e")
+        "c3a1bb9d2df506fbf4fc24617f19b05b0fc6dfb9")
     assert not subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain"], cwd=oit)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -30,23 +30,20 @@ def verify(stack):
     for name in ("postgres_east", "postgres_grants", "inbox"):
         subprocess.run(["createdb", name], env=host, check=True)
     for name, path in (("postgres_east", "tests/oit/identity.sql"),
-                       ("postgres_grants", oit / "internal/agentgrant/schema.sql")):
+                       ("postgres_grants", oit / "internal/delegation/schema.sql")):
         subprocess.run(["psql", "-Xq", "-d", name, "-v", "ON_ERROR_STOP=1", "-v", "amount=11.25", "-f", path],
                        env=host, check=True)
     (root / "config").write_text(json.dumps(dict(listen="127.0.0.1:" + port, ledgers=[
         dict(id="east", driver="postgres", schema="isolated", dsn="dbname=postgres_east")])))
     subprocess.run(["go", "build", "-mod=readonly", "-o", root / "oit", "./cmd/oit"], cwd=oit, check=True)
     subprocess.run(["go", "build", "-o", str(root) + "/", "./cmd/zagent-first-install", "./cmd/oit-tools"], check=True)
-    # Same collaboration gate as the scheduler's TestTimeTask, only in this driver.
     src = root / "src"
     src.mkdir()
-    for rev in (["HEAD"], ["3c0ff5d4e804cfce4d8ed3ea3c742b25e6feb133", "internal/collaboration"]):
-        archive = subprocess.check_output(["git", "archive", *rev])
-        subprocess.run(["tar", "-xf", "-"], cwd=src, input=archive, check=True)
-    shutil.copy(src / "tests/recovery/testdata/task.go", src / "internal/scheduler")
+    archive = subprocess.check_output(["git", "archive", "HEAD"])
+    subprocess.run(["tar", "-xf", "-"], cwd=src, input=archive, check=True)
     client = src / "internal/taskclient"
     shutil.copy(client / "testdata/receipt.go", client / "receipt_test.go")
-    subprocess.run(["go", "test", "-race", "-tags", "collaboration", "-c", "-o", root / "driver",
+    subprocess.run(["go", "test", "-race", "-c", "-o", root / "driver",
                     "./internal/taskclient"], cwd=src, check=True)
     govern = governance(root, env)
     govern("create", kind="user", id="buyer", ledger="east", operator="worker", department="test")
@@ -66,14 +63,13 @@ def verify(stack):
         assert docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) == "none"
         output, _ = proc.communicate("installed\n")
         assert proc.returncode == 0, output
-    assert docker("exec", cid, "cat", "/workspace/receipt.calls").splitlines() == ["work", "return"]
+    assert docker("exec", cid, "cat", "/workspace/receipt.calls").splitlines() == ["return"]
     checkpoint, = sql(host, """SELECT operation_ref FROM scheduler_batches b
-        JOIN collaboration_tasks t ON t.id=b.collaboration_id AND t.batch_id=b.id AND t.agent=b.agent
         WHERE b.state='done' AND attempt=2 AND evidence=operation_ref
-        AND operation_ref='ab:'||t.id::text||':'||b.id::text""")
+        AND operation_ref='ab:'||b.agent||':'||b.id::text""")
     assert sql(dict(host, PGDATABASE="inbox"), """SELECT message_id,agent,ledger,operator_id,ab_number,turn,reply
         FROM freehand_messages WHERE native_session IS NOT NULL""") == [checkpoint + "|buyer|east|worker|AB-1|1|received"]
-    print("one registered time batch, one tool call, one native return, reconciled on attempt 2")
+    print("one personal time batch, one tool call, one native return, reconciled on attempt 2")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import (
 
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/organization"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -21,23 +22,18 @@ func (s *service) governance(mux *http.ServeMux) error {
 	if err != nil {
 		return err
 	}
+	s.organization, err = organization.New(ctx, s.db, identities, readOrganization)
+	if err != nil {
+		return err
+	}
 	directory := governance.Directory{Identities: identities}
 	routes := map[string]endpoint{
-		"create":     command(s, directory.Create),
-		"agents":     command(s, governance.List),
-		"associate":  command(s, directory.Associate),
-		"department": command(s, governance.SetDepartment),
-		"activate":   command(s, directory.Activate),
-		"sync": func(w http.ResponseWriter, r *http.Request, u session) {
-			operators, code := u.operators(r.Context())
-			if code != 200 {
-				s.record(w, r, u, code, "")
-				return
-			}
-			command(s, func(ctx context.Context, tx pgx.Tx, _ struct{}) (any, error) {
-				return directory.Sync(ctx, tx, u.ledger, operators)
-			})(w, r, u)
-		},
+		"create":        command(s, directory.Create),
+		"agents":        command(s, governance.List),
+		"associate":     command(s, directory.Associate),
+		"department":    command(s, governance.SetDepartment),
+		"activate":      command(s, directory.Activate),
+		"sync":          s.syncOrganization,
 		"template":      command(s, governance.SaveTemplate),
 		"assign":        command(s, governance.Assign),
 		"effective":     command(s, governance.Effective),
@@ -58,25 +54,6 @@ func (s *service) governance(mux *http.ServeMux) error {
 		mux.HandleFunc("POST /governance/"+name, s.protected(handler))
 	}
 	return nil
-}
-
-func (u session) operators(ctx context.Context) ([]governance.Operator, int) {
-	if u.ledger == "" {
-		return nil, 403
-	}
-	var out struct {
-		Data struct {
-			Resource string
-			Rows     []governance.Operator
-		}
-	}
-	if code := u.request(ctx, "GET", directoryPath, nil, &out); code != 200 {
-		return nil, code
-	}
-	if out.Data.Resource != "users" {
-		return nil, 503
-	}
-	return out.Data.Rows, 200
 }
 
 func command[T any](s *service, run func(context.Context, pgx.Tx, T) (any, error)) endpoint {

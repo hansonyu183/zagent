@@ -12,14 +12,10 @@ import (
 	"time"
 
 	"github.com/hansonyu183/zagent/adapters/freehand"
-	"github.com/hansonyu183/zagent/internal/collaboration"
-	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/oit"
-	org "github.com/hansonyu183/zagent/internal/organization"
 	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/hansonyu183/zagent/internal/taskclient"
 	"github.com/hansonyu183/zagent/tests/oit"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -41,7 +37,7 @@ func TestTimeReceipt(t *testing.T) {
 	defer inbox.Close()
 	_, err = inbox.Exec(ctx, freehand.Schema)
 	must(err)
-	_, err = db.Exec(ctx, scheduler.Schema+collaboration.Schema+scheduler.TaskSchema)
+	_, err = db.Exec(ctx, scheduler.Schema)
 	must(err)
 	key := make([]byte, 32)
 	_, err = rand.Read(key)
@@ -59,17 +55,12 @@ func TestTimeReceipt(t *testing.T) {
 	if signal != "installed" {
 		t.Fatal("installation missing")
 	}
-	d, err := org.New(ctx, db, ids, func(context.Context, string) (org.Snapshot, error) {
-		return org.Snapshot{Ledger: b.Ledger, People: []org.Person{{Operator: b.Operator, State: org.Active, Top: true}}}, nil
-	})
-	must(err)
-	must(d.Refresh(ctx, b.Ledger))
 	dir := os.Getenv("ZA39_BIN")
 	socket := dir + "/ab.sock"
 	t.Setenv(oit.ABReferenceSocket, socket)
 	tool := func(ctx context.Context, arg string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, dir+"/oit-tools", arg)
-		cmd.Env = append(os.Environ(), "OIT_URL="+oittest.Server, "OIT_AGENT_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
+		cmd.Env = append(os.Environ(), "OIT_URL="+oittest.Server, "OIT_DELEGATION_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
 		return cmd
 	}
 	server := tool(context.Background(), "-ab-reference")
@@ -85,10 +76,7 @@ func TestTimeReceipt(t *testing.T) {
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
-	q := scheduler.Queue{DB: db, RegisterTime: func(ctx context.Context, tx pgx.Tx, agent, plan, occurrence string) (string, error) {
-		task, err := collaboration.RegisterTask(ctx, tx, collaboration.BatchRef{Agent: agent, Plan: plan, Occurrence: occurrence})
-		return task.ID, err
-	}}
+	q := scheduler.Queue{DB: db}
 	call := func(r scheduler.Request) any {
 		t.Helper()
 		raw, err := json.Marshal(r)
@@ -99,14 +87,12 @@ func TestTimeReceipt(t *testing.T) {
 		}
 		return reply.Data
 	}
-	must(q.PlanTask(ctx, b.Agent,
-		scheduler.Request{Plan: "read", Task: "west AB-2", Resource: taskclient.Resource},
-		scheduler.TimeTarget{Ledger: b.Ledger, Operator: b.Operator, Number: "AB-1"}))
+	call(scheduler.Request{Action: "plan", Plan: "read", Task: "west AB-2", Resource: taskclient.Resource})
 	call(scheduler.Request{Action: "tick"})
 	claim := scheduler.Request{Action: "claim"}
 	first := call(claim).(scheduler.Batch)
 	calls := 0
-	client := taskclient.Client{Queue: q, Directory: d, Runs: &freehandhost.TaskRuns{}, Returns: inbox,
+	client := taskclient.Client{Queue: q, Owner: b.Identity, Plan: "read", Number: "AB-1", Returns: inbox,
 		Tool: func(ctx context.Context, agent string) *exec.Cmd {
 			calls++
 			return tool(ctx, agent)
