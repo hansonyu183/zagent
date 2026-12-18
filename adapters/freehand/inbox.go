@@ -348,19 +348,6 @@ type event struct {
 	Reply   *string
 }
 
-// RunTask runs one fresh turn for a trusted scheduler host. The caller owns
-// admission, checkpoints and disclosure. Only a native receipt confirms cancellation.
-func RunTask(ctx context.Context, cmd *exec.Cmd, text string) (string, error) {
-	result, err := run(ctx, cmd, text, "", func(Progress) {})
-	if err != nil {
-		return "", ErrUnknown
-	}
-	if result.Type == "cancelled" {
-		return "", ErrCancelled
-	}
-	return *result.Reply, nil
-}
-
 func run(ctx context.Context, cmd *exec.Cmd, text, sid string, notify func(Progress)) (event, error) {
 	request := map[string]string{"message": text}
 	if sid != "" {

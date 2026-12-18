@@ -45,7 +45,7 @@ func TestCurrentHost(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/_session":
 			io.WriteString(w, `{"ledger":"east","operator":"buyer","csrfVerified":true}`)
-		case "POST /api/v1/sup/v_ab/aa-check":
+		case "POST /api/v1/sup/v_ab/permissions":
 			io.WriteString(w, `{"verified":"permission"}`)
 		case "GET /api/v1/sup/v_ab/definition":
 			io.WriteString(w, `{"type":"AB","enabled":true,"material":true}`)
@@ -78,7 +78,7 @@ func TestCurrentHost(t *testing.T) {
 	defer l.Close()
 	go management.ServeReceipts(ctx, l, db)
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, "oit-tools"), "-confirm-current")
-	cmd.Env = append(os.Environ(), "ZAGENT_CONFIRM_CURRENT_SOCKET="+socket, "OIT_URL="+srv.URL, "OIT_AGENT_KEY="+strings.Repeat("aa", 32), "ZAGENT_OIT_SEAL_KEY="+strings.Repeat("bb", 32))
+	cmd.Env = append(os.Environ(), "ZAGENT_CONFIRM_CURRENT_SOCKET="+socket, "OIT_URL="+srv.URL, "OIT_DELEGATION_KEY="+strings.Repeat("aa", 32), "ZAGENT_OIT_SEAL_KEY="+strings.Repeat("bb", 32))
 	cmd.Stderr = os.Stderr
 	w, err := cmd.StdinPipe()
 	check(err)

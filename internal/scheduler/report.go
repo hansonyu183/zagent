@@ -99,25 +99,8 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	case "recheck":
 		from, state = "held", "verify"
 	}
-	// A delayed reply can still match the lease after ownership changes.
-	// Lock the checkpoint before checking the task, including for rejection.
-	var plan, occurrence, taskID string
-	err := tx.QueryRow(ctx, `SELECT plan,occurrence,coalesce(collaboration_id::text,'') FROM scheduler_batches
- WHERE agent=$1 AND id=$2 AND attempt=$3 AND state=$4 FOR UPDATE`, agent, q.ID, q.Attempt, from).Scan(&plan, &occurrence, &taskID)
-	if err == pgx.ErrNoRows {
-		return conflict
-	}
-	if err != nil {
-		return err
-	}
-	if taskID != "" {
-		if err := CheckTask(ctx, tx, agent, plan, occurrence, taskID, false); err != nil {
-			return err
-		}
-	}
-	_, err = tx.Exec(ctx, `UPDATE scheduler_batches SET state=$2,available=clock_timestamp(),
- progress=coalesce(nullif($3,''),progress) WHERE id=$1`, q.ID, state, q.Progress)
-	return err
+	return changed(tx.Exec(ctx, `UPDATE scheduler_batches SET state=$2,available=clock_timestamp(),
+ progress=coalesce(nullif($3,''),progress) WHERE id=$1 AND agent=$4 AND attempt=$5 AND state=$6`, q.ID, state, q.Progress, agent, q.Attempt, from))
 }
 
 func cancel(ctx context.Context, tx pgx.Tx, agent string, q Request) error {

@@ -26,7 +26,7 @@ func main() {
 	if err != nil || len(key) != 32 {
 		log.Fatal("invalid tool key")
 	}
-	s, err := oit.NewToolService(ctx, db, os.Getenv("OIT_URL"), key, os.Getenv("OIT_AGENT_KEY"))
+	s, err := oit.NewToolService(ctx, db, os.Getenv("OIT_URL"), key, os.Getenv("OIT_DELEGATION_KEY"))
 	if err != nil {
 		log.Fatal("tool initialization failed")
 	}

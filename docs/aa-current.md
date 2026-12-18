@@ -4,11 +4,11 @@
 
 AA 来源的六种 AB 操作由受信宿主独占标准输入输出，每次一条 JSON。
 
-1. Mode 为 begin，Original 包含 Agent、Ledger、Operator、原在线 Login 和 Check（#266 aa-check 的 permission 请求）。收到 execution 的 result 后由宿主持久保存独立键，再回写该键的 JSON 字符串确认保存。此后登记 Wait，返回状态及确认 ID。操作名只按正式清单生成。工具或模型不能选择身份、原键、目标或批准。
+1. Mode 为 begin，Original 包含 Agent、Ledger、Operator、原在线 Login 和 Check（本地 AACheck，phase 为 permission）。收到 execution 的 result 后由宿主持久保存独立键，再回写该键的 JSON 字符串确认保存。此后登记 Wait，返回状态及确认 ID。操作名只按正式清单生成。工具或模型不能选择身份、原键、目标或批准。
 2. 登记结果未知或提交前重启仅用 Mode 为 resume、原 Key 与原 Original 调 Reconcile。不能补建、重投或改用重登后的令牌。现权、会话、原请求、版本、AB 基线及 AA 行任一不符均不能继续。
-3. 会话仅在进程内持有，Mode 为 forget 加 Key 移除，退出或过期后不可用。决定时再次核对，证据不带单号、数量或令牌。确认状态不授权写入。aa-check 不代表办理。
+3. 会话仅在进程内持有，Mode 为 forget 加 Key 移除，退出或过期后不可用。决定时再次核对，证据不带单号、数量或令牌。确认状态不授权写入。permissions 不代表办理。
 4. 取得本人批准后，宿主发送 `{"Mode":"apply","Key":"原执行键"}`。此命令不接收新参数。只有同一管理连接有效、原动作 Consume 提交成功并确认存下核对材料时，才会提交一次。办理前必须具备 sup.v_ab.by-number、sup.v_ab.posting 的 allow 读取策略。建单须有定义与编号预览读取权，确认时同时固定当前定义和下一编号。既有单每次从原 ID 的 posting 取同 revision 的完整 receipt。上游仅在已明确启用的环境按本人现权办理，不扩展离线授权。
-5. 提交后或丢回执时先用 aa-check result，按号回读再对照 ID 的 posting、状态、来源及 revision。仅回 snapshot-matched 或 unresolved。上游没有请求 UUID，匹配仅说明当前快照符合原操作，不能作为唯一执行或库存、应付、日志独立验收证明。未决禁止重投。仅以 Mode 为 verify 加原 Key 和 Original 再核。oit_aa_results 用托管密钥加密提交前 receipt 和 revision，仅修改的 result 带 before，建单只存密封标记，均绑定原会话、身份、参数和键。消费与提交之间中断也可能保持未决。
+5. 提交后或丢回执时先用 results，按号回读再对照 ID 的 posting、状态、来源及 revision。仅回 snapshot-matched 或 unresolved。上游没有请求 UUID，匹配仅说明当前快照符合原操作，不能作为唯一执行或库存、应付、日志独立验收证明。未决禁止重投。仅以 Mode 为 verify 加原 Key 和 Original 再核。oit_aa_results 用托管密钥加密提交前 receipt 和 revision，仅修改的 result 带 before，建单只存密封标记，均绑定原会话、身份、参数和键。消费与提交之间中断也可能保持未决。
 
 定向验证使用全新隔离 PostgreSQL，PGHOST 与 ZA45_CURRENT_TEST 同为私有绝对目录，放入本次构建的 oit-tools，空库名 za45current，OIT_RELEASE_REPO 指向 oit-go ccb71c3。运行 `go test -race -tags oit_wait -count=1 -run '^TestCurrentHost$' ./cmd/oit-tools`。使用回环 OIT 合成响应，不产生员工决定。
 
@@ -24,7 +24,7 @@ go test -overlay "$PGHOST/overlay.json" -race -count=1 -tags oit_wait -run '^Tes
 
 ## 员工终端与受信宿主
 
-依照 [oit-go #270](https://github.com/hansonyu183/oit-go/blob/c19d545/docs/employee-confirmation.md) 用专用 oit-confirm 实例承载登录和确认。受信宿主构建 `go build ./cmd/oit-purchase`，建立两对私有 Unix 双向流。
+依照 [员工确认契约](../integrations/oit/docs/employee-confirmation.md) 用专用 oit-confirm 实例承载登录和确认。受信宿主构建 `go build ./cmd/oit-purchase`，建立两对私有 Unix 双向流。
 
 - 第一对分别交给 oit-confirm 的 requests-fd 和 oit-purchase 的文件描述符 3。
 - 第二对一端用作 oit-tools -confirm-current 的标准输入和输出，另一端由 oit-confirm 的 current-fd 与 oit-purchase 的文件描述符 4 共享。只允许这两个读写方按顺序交接。
@@ -33,7 +33,7 @@ go test -overlay "$PGHOST/overlay.json" -race -count=1 -tags oit_wait -run '^Tes
 
 ## 六项真实办理与独立回读
 
-在 ZAgent 根目录设置 OIT_SRC 为干净的 oit-go c19d545 检出、MYSQL_HOME 为 MySQL 8.0.41 发行目录，使用 Go 1.26.6、PostgreSQL 18.4、OpenSSL 3 和 Python 3 运行 `python3 -B tests/oit/purchase_live.py`。合成期初取自主线可达的 42ca145，与上游原引用 4f88c2c 文件树完全相同。无需现有服务、业务 DSN 或个人密钥。
+在 ZAgent 根目录设置 OIT_SRC 为干净的 oit-go 505ba02 检出、MYSQL_HOME 为 MySQL 8.0.41 发行目录，使用 Go 1.26.6、PostgreSQL 18.4、OpenSSL 3 和 Python 3 运行 `python3 -B tests/oit/purchase_live.py`。合成期初取自主线可达的 42ca145，与上游原引用 4f88c2c 文件树完全相同。无需现有服务、业务 DSN 或个人密钥。
 
 脚本只使用本轮新建的私有 Unix socket 数据库和回环进程。沿用上游 tests/receipt 原生结构、AA-91、期初流水和 workflow.sql 两个角色。PostgreSQL 的 AA-91 配置不能启用 browserVouchers，直接登录有路由但权限集为空。将本轮生成的合成账套装入独立 MySQL，补齐目录和展示结构，通过 -check-schema 后走真实浏览器登录、本人绑定、工具进程及管理决定。伪终端用合成员工选择和当次口令驱动真实 oit-confirm、zagent-confirm、管理进程及 oit-purchase。专用 Ed25519 种子仅供本轮隔离终端使用。已覆盖正式签发链，未验真人交互、Agent 自主调用或离线办理。
 

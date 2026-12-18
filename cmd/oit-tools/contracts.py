@@ -28,9 +28,9 @@ def digest(data):
 def online(side, method, path, op, tool, headers):
     name = op["operationId"].split(".", 1)[1]
     policy = op["x-online-permissions"]
-    check = op["operationId"] == "service.sup.v_ab.aa-check"
+    check = op["operationId"] in {"service.sup.v_ab.permissions", "service.sup.v_ab.results"}
     if check:
-        require((side, method, path) == ("service", "post", "/api/v1/sup/v_ab/aa-check"))
+        require((side, method, path) == ("service", "post", "/api/v1/sup/v_ab/" + name.split(".")[-1]))
         require(policy.get("actionSource") == "onlineActions" and policy.get("allVouchers") == ["AA", "AB"])
     for field in (("sources",) if check else ("checks", "sources")):
         values = policy[field]
@@ -72,9 +72,21 @@ def inventory(index, docs, tool, report):
     profiles = Counter()
     hosts = index.get("hostOperations", {})
     if hosts:
-        require(hosts == {"organization": "service.admin.organization", "payable-monitor-v1": "service.agent.payable-monitor"})
-        require(docs["service"]["components"]["securitySchemes"]["agentKey"] ==
-                {"in": "header", "name": "X-OIT-Agent-Key", "type": "apiKey"})
+        require(hosts == {"organization": "service.admin.organization"})
+        paths = docs["service"]["paths"]
+        require(paths["/api/v1/ebm/ebm_rep.pay/C/open"]["get"]["operationId"] == "service.ebm.pay.C.open")
+        for action in ("issue", "exchange", "status", "revoke"):
+            op = paths["/api/v1/_delegation/" + action]["post"]
+            security = {"delegationKey": []}
+            if action == "issue":
+                security["bearer"] = []
+            require(op["security"] == [security])
+            schema = op["requestBody"]["content"]["application/json"]["schema"]
+            require(set(schema["required"]) == ({"client", "operator", "credential"} if action == "exchange" else {"client", "operator"}))
+            if action == "exchange":
+                require(schema["properties"]["scope"]["enum"] == ["payable-open"])
+        require(docs["service"]["components"]["securitySchemes"]["delegationKey"] ==
+                {"in": "header", "name": "X-OIT-Delegation-Key", "type": "apiKey"})
     for side, doc in docs.items():
         other = docs["browser" if side == "service" else "service"]["paths"]
         registered = {}
@@ -107,14 +119,8 @@ def inventory(index, docs, tool, report):
                     auth = op["x-authorization"]
                     require(side == "service" and headers == ["X-OIT-Client", "X-OIT-Ledger"] and
                             "x-online-permissions" not in op and auth["sources"])
-                    if name == hosts["organization"]:
-                        require((method, path, op["security"]) == ("get", "/api/v1/_admin/organization", [{"bearer": []}]))
-                        require(auth["feature"] == "organization" and auth["session"] == "online-admin")
-                    else:
-                        require((method, path, op["security"]) == ("post", "/api/v1/_agent/payable-monitor", [{"agentKey": []}]))
-                        require((auth["feature"], auth["scope"], auth["object"], auth["action"]) ==
-                                ("payableMonitor", "payable-monitor-v1", "ebm_rep.pay", "A"))
-                        require(auth["checks"] == ["plan", "bothBindings", "bothOperators", "bothObjectScopes"])
+                    require((method, path, op["security"]) == ("get", "/api/v1/_admin/organization", [{"bearer": []}]))
+                    require(auth["feature"] == "organization" and auth["session"] == "online-admin")
                 elif "x-online-permissions" in op:
                     capability = online(side, method, path, op, tool, headers)
                     pair = pairs.setdefault(capability, {})
@@ -308,14 +314,15 @@ def purchase_actions(entries, operations):
     prefix = "service.sup.v_ab."
     root = "/api/v1/sup/v_ab"
     require(operations[prefix + "posting"][:3] == ("service", "get", root + "/{id}/posting"))
-    check = operations[prefix + "aa-check"][3]
-    request = check["requestBody"]["content"]["application/json"]["schema"]
-    response = check["responses"]["200"]["content"]["application/json"]["schema"]
-    require(set(request["required"]) == {"phase", "action", "number", "sourceNumber", "sourceId", "sourceItemId"})
-    require(response["required"] == ["verified"] and response["properties"]["verified"]["enum"] == ["permission", "result"])
     actions = {"create-from-aa": "ABSTU", "edit": "A", "send": "A", "withdraw": "A",
                "approve": "ABSTUC", "unapprove": "ABSTUD"}
-    require(set(request["properties"]["action"]["enum"]) == set(actions))
+    for phase in ("permission", "result"):
+        check = operations[prefix + phase + "s"][3]
+        request = check["requestBody"]["content"]["application/json"]["schema"]
+        response = check["responses"]["200"]["content"]["application/json"]["schema"]
+        require(set(request["required"]) == {"action", "number", "sourceNumber", "sourceId", "sourceItemId"})
+        require(response["required"] == ["verified"] and response["properties"]["verified"]["enum"] == [phase])
+        require(set(request["properties"]["action"]["enum"]) == set(actions))
     require(len(entries) == len(actions) and {e["action"] for e in entries} == set(actions))
     for e in entries:
         action = e["action"]
@@ -323,7 +330,7 @@ def purchase_actions(entries, operations):
         args = ["number", "date", "sourceNumber", "sourceItemId", "quantity"] if create else ["id", "baseline"]
         if edit:
             args.append("quantity")
-        require(e == dict(action=action, arguments=args, checkOperation=prefix+"aa-check", module="sup",
+        require(e == dict(action=action, arguments=args, permissionOperation=prefix+"permissions", resultOperation=prefix+"results", module="sup",
                           lookupOperation=prefix+"by-number", postingOperation=prefix+"posting",
                           operationId=prefix+action, readOnly=False, requiresConfirmation=True,
                           routeKey="voucher:AB", session="service-self", source="AA",
@@ -398,7 +405,7 @@ def verify(index, docs, report):
         for route, row in report["operations"].items():
             if row["operationId"] in bound:
                 row["onlineTool"] = bound[row["operationId"]]
-            elif row["operationId"] == "service.sup.v_ab.aa-check" and summary.get("checks"):
+            elif row["operationId"] in {"service.sup.v_ab.permissions", "service.sup.v_ab.results"} and summary.get("checks"):
                 row["trustedCheck"] = True
             elif row["mapping"] == "unmapped":
                 report["closed"].append(route)

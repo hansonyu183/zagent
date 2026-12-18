@@ -10,15 +10,16 @@ cleanup() {
 trap cleanup EXIT
 export GOPROXY=off
 go build -o "$tmp/zagent-presence" ./cmd/zagent-presence
-mkdir "$tmp/oit"
-git -C "${OIT_SRC:-../oit-go}" archive ae86e70acf97da85543a6b2330551ca66b51ce40 | tar -xf - -C "$tmp/oit"
-cp tests/scheduler/testdata/channel_test.go "$tmp/oit/cmd/oit/httpapi/za55_test.go"
+OIT_SRC=$(cd "${OIT_SRC:-$root/../oit-go}" && pwd)
+(cd "$OIT_SRC" && go build -o "$tmp/oit" ./cmd/oit)
+go test -race -c -o "$tmp/check" ./integrations/oit/tests/firstsend/testdata
 cd "$tmp"
-go work init "$root" ./oit
 unset PGHOSTADDR PGSERVICE PGPORT PGOPTIONS
 export PGHOST="$tmp" PGUSER=postgres PGDATABASE=postgres
 initdb -U postgres -A trust -D db --no-locale -E UTF8 >/dev/null
 pg_ctl -D db -o "-k $tmp -h ''" -l "$tmp/log" -w start
-psql -Xq -v ON_ERROR_STOP=1 -f oit/internal/firstsend/schema.sql
-go test -race -count=1 -run '^TestEmployeeTiming$' -v ./oit/cmd/oit/httpapi
+psql -Xq -v ON_ERROR_STOP=1 -f "$root/integrations/oit/firstsend/schema.sql"
+createdb east
+psql -Xq -v ON_ERROR_STOP=1 -d east -v amount=11.25 -f "$OIT_SRC/tests/agent/ledger.sql"
+./check -test.run '^TestEmployeeTiming$' -test.v
 test "$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT count(*),bool_and(attempted) FROM oit_channel.first_send')" = '1|t'

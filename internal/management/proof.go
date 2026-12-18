@@ -4,8 +4,8 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/hansonyu183/zagent/integrations/oit/signedproof"
 	hostapi "github.com/hansonyu183/zagent/internal/endpoint"
 	"github.com/hansonyu183/zagent/internal/governance"
 )
@@ -21,22 +21,16 @@ func proofKey(publicKey string) (ed25519.PublicKey, error) {
 
 func signedPayload(publicKey, proof string) ([]byte, error) {
 	key, err := proofKey(publicKey)
-	if err != nil || len(proof) > hostapi.ProofLimit || strings.ContainsAny(proof, "\r\n") {
-		return nil, governance.Forbidden
+	if err != nil {
+		return nil, err
 	}
-	encoding := base64.RawURLEncoding.Strict()
-	payload, encoded, ok := strings.Cut(proof, ".")
-	signature, err := encoding.DecodeString(encoded)
-	if !ok || err != nil || !ed25519.Verify(key, []byte(payload), signature) {
-		return nil, governance.Forbidden
-	}
-	raw, err := encoding.DecodeString(payload)
-	if err != nil || !utf8.Valid(raw) {
+	raw := signedproof.Payload(key, proof)
+	if raw == nil {
 		return nil, governance.Forbidden
 	}
 	return raw, nil
 }
 
 func validProofTime(issued, expires, now int64) bool {
-	return issued > 0 && issued <= now && now < expires && expires-issued <= 60
+	return issued > 0 && issued <= now && now < expires && expires-issued <= hostapi.ChoiceLifetime
 }

@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from tests.freehand.acceptance import docker
-from tests.freehand.firstsend import signer, source
+from tests.freehand.firstsend import MODULE, signer, source
 from tests.freehand.inbox import fixture
 from tests.freehand.linked import sql
 
@@ -16,7 +16,7 @@ def verify(stack):
     src = source()
     subprocess.run(
         ["go", "test", "-count=1", "-run", "^TestReferenceVectors$", "./adapters/freehand/firstsend"],
-        env={**os.environ, "ZA40_VECTORS": str(src / "internal/firstsend/testdata")},
+        env={**os.environ, "ZA40_VECTORS": str(MODULE / "firstsend/testdata")},
         check=True,
     )
     root, env, box = fixture(stack)

@@ -60,7 +60,7 @@ ZAGENT_IMAGE=postgres:17-alpine tests/management/run.sh
 
 ## OIT 员工本人状态和唤醒
 
-部署 `go build -o ./bin/ ./cmd/zagent ./cmd/zagent-presence`。管理进程沿用现有数据库、沙箱引擎、已安装框架和受信网关配置。仅在管理进程预置 `ZAGENT_PRESENCE_PUBLIC_KEY`，使用 [oit-go #249](https://github.com/hansonyu183/oit-go/blob/b1acdd7166183e9e6fa46f3748e57b0d0bcef6ac/docs/presence-proof.md) 专用 Ed25519 公钥的无填充 base64url，不能复用操作确认、消息或会话密钥。私钥留在 OIT。
+部署 `go build -o ./bin/ ./cmd/zagent ./cmd/zagent-presence`。管理进程沿用现有数据库、沙箱引擎、已安装框架和受信网关配置。仅在管理进程预置 `ZAGENT_PRESENCE_PUBLIC_KEY`，使用 [渠道状态证明](../integrations/oit/docs/presence-proof.md) 专用 Ed25519 公钥的无填充 base64url，不能复用操作确认、消息或会话密钥。私钥由 ZAgent 受信渠道宿主持有。
 
 在受信宿主同一系统账号下，给管理进程和渠道管理适配器指定同一 `ZAGENT_PRESENCE_SOCKET` 绝对路径。父目录由该账号独占，权限 0700，禁止挂进沙箱。未设置时不启用。不要把套接字、数据库、管理员密码或 Docker 权限分给 OIT。无新增 HTTP 路由。
 
@@ -76,7 +76,7 @@ ZAGENT_IMAGE=postgres:17-alpine tests/management/run.sh
 
 管理端每次验签后重新核验本人绑定、启用和实际安装。管理审计只记录脱敏处理人、动作、时间与结果码，0 表示结果尚未确认。无效证明未取得员工身份。适配器不负责渠道签发、投递或回执。
 
-定向核验时将 OIT_PRESENCE_VECTOR 指向 #249 的 internal/presence/testdata/presence-v1.json，运行 `go test -race -count=1 -run '^TestPresence' ./internal/management`。
+定向核验时将 OIT_PRESENCE_VECTOR 指向 本仓库的 integrations/oit/presence/testdata/presence-v1.json，运行 `go test -race -count=1 -run '^TestPresence' ./internal/management`。
 
 ## 受信宿主操作确认
 
@@ -87,4 +87,4 @@ ZAGENT_IMAGE=postgres:17-alpine tests/management/run.sh
 * 工具宿主监听 `ZAGENT_CONFIRM_CURRENT_SOCKET`。每次决定管理端从等待记录取原执行键，发一个 JSON 字符串。工具按同一 Current 规则重核本人、现权与原基线，成功用 `json.NewEncoder(conn).Encode(evidence)` 写一份 management.OperationEvidence（最多 4096 字节）后关闭，失败直接关闭。仅传绑定、操作名与目标、参数、版本的摘要。缺来源保持等待。
 * 操作名为 `operation:oit:` 加 tool。按号只读与 oit-go #266 onlineActions 六项分别绑定，禁止复用批准。办理需要工具用原在线会话做 aa-check permission 和相应来源复核。核查本身不能登记为办理。管理端不签发、不执行业务。员工展示及签发接线、环境密钥轮换和工具现权服务需分别落实。
 
-定向测试使用全新合成 PostgreSQL 库 za46decision。PGHOST 与 ZA46_CONFIRM_BIN 指向同一独占绝对目录，内置本次构建的 zagent 和 zagent-confirm。设置 OIT_CONFIRM_VECTOR 指向 oit-go 的 internal/confirmation/testdata/confirmation-v1.json，运行 `go test -count=1 -run '^Test(DecisionHost|ConfirmationVector)$' ./internal/management`。进程测试使用临时签名及合成来源，不调用业务接口。
+定向测试使用全新合成 PostgreSQL 库 za46decision。PGHOST 与 ZA46_CONFIRM_BIN 指向同一独占绝对目录，内置本次构建的 zagent 和 zagent-confirm。验签使用 integrations/oit/tests/confirmation-v1.json，运行 `go test -count=1 -run '^Test(DecisionHost|ConfirmationVector)$' ./internal/management`。进程测试使用临时签名及合成来源，不调用业务接口。

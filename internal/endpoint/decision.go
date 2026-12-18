@@ -29,3 +29,24 @@ func SubmitDecision(ctx context.Context, r io.Reader) error {
 	}
 	return err
 }
+
+const (
+	ChoiceAudience = "zagent.management"
+	ChoicePurpose  = "oit.operation-confirmation.v1"
+	ChoiceLifetime = 60 // seconds
+)
+
+type EmployeeChoice struct {
+	Audience string `json:"aud"`
+	Purpose  string `json:"purpose"`
+	Ledger   string `json:"ledger"`
+	Operator string `json:"operator"`
+	ID       string `json:"confirmationId"`
+	Choice   string `json:"choice"`
+	Issued   int64  `json:"iat"`
+	Expires  int64  `json:"exp"`
+}
+
+func ValidChoice(id, choice string) bool {
+	return ConfirmationID.MatchString(id) && (choice == "approved" || choice == "rejected")
+}

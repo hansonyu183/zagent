@@ -1,6 +1,6 @@
 # Codex 与 Pi 单轮运行时
 
-[#49](https://github.com/hansonyu183/zagent/issues/49) 的[适配器](../adapters/rpc/runtime.py)按镜像选择框架。用户 Agent 和独立 Agent 沿用相同的[单轮消息、事件、取消和退出约定](freehand.md#部署与调用)，启动命令为 `python -I /opt/agent-runtime.py`。调用前必须核实身份、启用状态、沙箱归属和当前权限。渠道不能指定框架、模型或原生会话文件。
+[#49](https://github.com/hansonyu183/zagent/issues/49) 的[适配器](../adapters/rpc/runtime.py)按镜像选择框架。用户 Agent 和独立 Agent 沿用相同的[单轮消息、事件、取消和退出约定](freehand.md#部署与调用)，启动命令为 `python -I /opt/agent-runtime.py`。调用前必须核实身份、启用状态、沙箱归属和当前权限。渠道不能指定框架、模型或原生会话文件。Codex 关闭两版多 Agent 工具，Pi 只开放 bash。禁止通过渠道或工具调用其他 Agent。
 
 部署端将无密钥快照写入 /etc/zagent-runtime.json（root 所有、0444）。以下仅为测试示例。shell 取自[治理](governance.md)对 operation:shell:call 的 check，只有 allow 可启动这一带命令执行能力的配置。配置变化隔离原生 HOME，旧会话不能直接续接。快照与沙箱中的文件均不能代替外部授权。
 
@@ -108,7 +108,7 @@ docker image rm za49:cfg-pi za49:cfg-codex
 
 沿用 [#109 的私有 Inbox 和签名 Receiver](freehand.md#本地单轮接收40供-46-准备) 及同一持久库。宿主在核实镜像、配置、shell 准入和目标后，把 `rpc.Command(socket, containerID)` 赋给 `Inbox.Command`。由[执行入口](../adapters/rpc/command.go)按认证 Agent 复核当前沙箱归属、运行状态及固定容器 ID，直接经标准输入交付。仅支持已运行目标，不安装或唤醒。身份、来源和模型授权仍由受信宿主及网关逐次核实。换框架不得清库重投或把另一框架的会话当成可续接会话。
 
-在独占引擎设置 ZAGENT_SOCKET 及 `DOCKER_HOST=unix://$ZAGENT_SOCKET`，OIT_SRC 指向干净的 oit-go afb98ec，TMPDIR 指向可执行的私有短路径，预留回环端口 18737。运行[签名收件验收](../tests/rpc/inbox.py)。
+在独占引擎设置 ZAGENT_SOCKET 及 `DOCKER_HOST=unix://$ZAGENT_SOCKET`，OIT_SRC 指向干净的 oit-go 505ba02，TMPDIR 指向可执行的私有短路径，预留回环端口 18737。运行[签名收件验收](../tests/rpc/inbox.py)。
 
 ```sh
 for framework in pi codex; do
@@ -210,16 +210,3 @@ ZA49_TEST_FRAMEWORK="$f" ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:
 
 - 生产网关、真实供应商、已有工作区的跨框架迁移仍待验证。
 - #46 仍需正式 OIT 客户端和渠道传输验收。个人微信、企业微信的身份、直达、唤醒与去重尚未联验。结果未知时只按原 ID 对账，原生线程续接不能证明业务完成。
-- #51 四种组合及撤回见[固定组合联验](../tests/rpc/collaboration.md)。受信宿主在提交登记后用 TaskRuns 运行任务，按任务 UUID、执行方、批次和轮次中断。调用方负责准入和回送前复核。真实员工意图、渠道和 OIT 业务读写未验。
-
-## 历史协作的跨进程投递（#49）
-
-[disclosure.New](../internal/freehandhost/disclosure/mailbox.go) 供同一受信执行宿主的不同进程调用。业务方负责真实签批、任务准入和固定原请求。两个进程都必须能核实原授权及被请求方的来源。沙箱不持有连接，不相互读取。仅支持已绑定本人用户 Agent 作为接收方。
-
-1. 在独立的私有 PostgreSQL 库安装 `disclosure.Schema`。该库复用 Inbox，须与平台库和员工收件库物理分库。不要把协作回执接到员工会话、历史同步或个人记忆入口。
-2. 两端注入相同的 `HistoryRelease`。Source 使用被请求方受信历史读端，接入 #155 后统一使用 ForHistory()，即使未配置偏好也要排除控制回执。Approved 在传入的事务内调用 #122 的 collaboration.Approved，逐项比较原任务、双方、审批展示和指定轮次。Field 只提取本次获批字段，不得返回整段回复或模型归纳。审批锁不跨外部核权和推理。
-3. 生产方用 `Stage(ctx, route)` 登记原审批 UUID、任务、双方、原消息与会话及字段摘要。提交后生产进程可以退出。相同请求不可改投。登记结果不明时用原请求核对，禁止改 ID。交接表不写原文，私有收件表保留本次独立会话的框架回执。
-4. 消费方用 `Ready(ctx)` 找未领取 ID，按宿主现有任务准入调用 `Deliver(ctx, id)`。Ready 仅作发现，撤批后未领取的记录仍可列出，不表示允许自动轮询重试。宿主重取原字段并比对摘要，Inbox 先持久去重，取得已安装命令后再核权才执行。每次审批独立会话。按原 ID 调 `Receipt(ctx, id)` 仅返回完成、取消或错误，不回传模型回复。断连或执行结果不明留原记录对账，不自动重投，不证明业务回滚。
-5. 三库之间没有分布式事务。最后一次核权与框架实际读取之间仍有时间窗口。此入口不承担已在执行的任务中断、撤销既成披露、跨机器恢复或调度器接线。
-
-用 `python3 -B -m tests.rpc.disclosure` 定向复验。脚本在临时树组合当前 HEAD 与 D #122 bbba4b1，三个临时数据库。真实调度登记、Ask、Decide、Approved、Revoke 和本人绑定查询，合成人员、原始记录、AB 权限及框架协议。生产进程退出后，两个独立消费者只产生一次限定颜色输入。另一次模拟执行读取后无终态，重启再查仍未知，无第二次输入。同请求字段变化和撤批均拒投，来源失权后不可回读。独立核对执行日志与收件 SQL。#140 的真实签发、Freehand 和 Pi 回环证据沿用此前分段结果，本轮没有连跑真实渠道和框架。未安装常驻服务。
