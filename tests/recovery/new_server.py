@@ -28,9 +28,8 @@ def restore(root, evidence):
     state = """SELECT enabled,phase,active,resident,checked_at IS NULL
         FROM gov_agents a JOIN sandbox_holds h ON a.id=h.agent
         JOIN sandbox_schedule USING(agent) JOIN recovery_identities USING(agent)
-        WHERE a.id='alice' AND owner_id IS NULL AND ledger IS NULL AND operator IS NULL"""
+        WHERE a.id='alice' AND owner_id IS NULL AND channel='trial' AND subject='worker'"""
     assert sql(state, db) == "f|quarantined|f|f|t"
-    assert sql("SELECT count(*) FROM oit_bindings", db) == "0"
     assert sql("SELECT count(*) FROM gov_assignments", db) == "0"
     assert json.loads((dest / "assets/settings.json").read_text()) == {"image": image}
     assert hashlib.sha256((dest / "assets/receipt").read_bytes()).hexdigest() == evidence["tool"]

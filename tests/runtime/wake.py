@@ -1,11 +1,11 @@
-"""Exclusive empty engine with a fresh za-data-alice quota volume and synthetic OIT."""
+"""Exclusive empty engine with a fresh za-data-alice quota volume and synthetic users."""
 
 import os
 import secrets
 import subprocess
 from contextlib import ExitStack
 
-from tests.freehand.linked import OIT, bind, sql
+from tests.freehand.linked import bind, sql
 from tests.freehand.quota import governance, management
 from tests.tools.acceptance import docker
 
@@ -14,7 +14,7 @@ def install_personal(stack):
     assert not docker("ps", "-aq")
     settings = {k: os.environ[k] for k in ("ZAGENT_SOCKET", "ZAGENT_IMAGE")}
     settings["ZAGENT_FREEHAND_GATEWAY"] = "https://gateway.test/v1"
-    root, env = management(stack, OIT_URL=OIT, **settings)
+    root, env = management(stack, **settings)
     govern = governance(root, env)
     bind(stack, root, env, govern)
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))
@@ -62,7 +62,7 @@ def verify(stack):
         run("busy")
     assert sql(env, schedule) == before
     docker("exec", cid, "test", "!", "-e", "/workspace/.freehand/sessions")
-    assert sql(env, "SELECT to_regclass('freehand_messages') IS NULL") == ["t"]
+    assert sql(env, "SELECT to_regclass('channel_messages') IS NULL") == ["t"]
     docker("stop", "-t", "1", cid)
     govern("model", agent="alice", key="local", model="changed", rate=2)
     run("pending")

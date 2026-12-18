@@ -1,5 +1,7 @@
 # Codex 与 Pi 单轮运行时
 
+> 暂缓项目历史实验，仅存档。旧环境、身份和外部服务不构成当前安装或验收要求。
+
 [#49](https://github.com/hansonyu183/zagent/issues/49) 的[适配器](../adapters/rpc/runtime.py)按镜像选择框架。用户 Agent 和独立 Agent 沿用相同的[单轮消息、事件、取消和退出约定](freehand.md#部署与调用)，启动命令为 `python -I /opt/agent-runtime.py`。调用前必须核实身份、启用状态、沙箱归属和当前权限。渠道不能指定框架、模型或原生会话文件。Codex 关闭两版多 Agent 工具，Pi 只开放 bash。禁止通过渠道或工具调用其他 Agent。
 
 部署端将无密钥快照写入 /etc/zagent-runtime.json（root 所有、0444）。以下仅为测试示例。shell 取自[治理](governance.md)对 operation:shell:call 的 check，只有 allow 可启动这一带命令执行能力的配置。配置变化隔离原生 HOME，旧会话不能直接续接。快照与沙箱中的文件均不能代替外部授权。

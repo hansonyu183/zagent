@@ -18,7 +18,7 @@ import (
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/freehandhost/local"
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/principal"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -42,12 +42,12 @@ func TestProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := oit.Identity{Ledger: "trial", Operator: "worker"}
+	id := principal.Identity{Channel: "trial", Subject: "worker"}
 	allowed := true
 	reads := 0
 	host := local.Host{
 		CheckEntry: func(_ context.Context, s freehand.Scope) error {
-			if !allowed || s != (freehand.Scope{Ledger: "trial", Operator: "worker", Agent: "alice"}) {
+			if !allowed || s != (freehand.Scope{Channel: "trial", Subject: "worker", Agent: "alice"}) {
 				return governance.Forbidden
 			}
 			return nil
@@ -79,7 +79,7 @@ func TestProbe(t *testing.T) {
 		if entry != nil || err != nil {
 			t.Fatal("expected sleeping", err)
 		}
-		if _, err = host.Probe(ctx, oit.Identity{Ledger: "trial", Operator: "manager"}); !errors.Is(err, governance.Forbidden) {
+		if _, err = host.Probe(ctx, principal.Identity{Channel: "trial", Subject: "manager"}); !errors.Is(err, governance.Forbidden) {
 			t.Fatal("dedicated identity accepted", err)
 		}
 		allowed = false
@@ -109,10 +109,10 @@ func TestProbe(t *testing.T) {
 	}
 }
 
-func sign(t *testing.T, key ed25519.PrivateKey, id oit.Identity, purpose, mid, cid, digest string) string {
+func sign(t *testing.T, key ed25519.PrivateKey, id principal.Identity, purpose, mid, cid, digest string) string {
 	t.Helper()
 	now := time.Now().Unix()
-	fields := map[string]any{"aud": "zagent.freehand", "purpose": purpose, "ledger": id.Ledger, "operator": id.Operator, "messageId": mid, "conversationId": cid, "iat": now, "exp": now + 30}
+	fields := map[string]any{"aud": "zagent.freehand", "purpose": purpose, "channel": id.Channel, "subject": id.Subject, "messageId": mid, "conversationId": cid, "iat": now, "exp": now + 30}
 	if digest != "" {
 		fields["fingerprint"] = digest
 	}
@@ -125,7 +125,7 @@ func sign(t *testing.T, key ed25519.PrivateKey, id oit.Identity, purpose, mid, c
 	return payload + "." + encode(ed25519.Sign(key, []byte(payload)))
 }
 
-func checkDeliveryBoot(t *testing.T, ctx context.Context, host local.Host, id oit.Identity, key ed25519.PrivateKey) {
+func checkDeliveryBoot(t *testing.T, ctx context.Context, host local.Host, id principal.Identity, key ed25519.PrivateKey) {
 	if _, err := host.Receiver.Inbox.DB.Exec(ctx, freehand.Schema); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func checkDeliveryBoot(t *testing.T, ctx context.Context, host local.Host, id oi
 	}
 	deliver := func(r *firstsend.Receiver, mid string) error {
 		m := freehand.Message{MessageID: mid, ConversationID: mid, Entry: "chat", Text: "cold-marker"}
-		raw, err := json.Marshal(map[string]any{"messageId": mid, "conversationId": mid, "entry": m.Entry, "text": m.Text, "context": map[string]any{}})
+		raw, err := json.Marshal(map[string]any{"messageId": mid, "conversationId": mid, "entry": m.Entry, "text": m.Text})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -12,7 +12,7 @@ from isolated import command, docker, isolated, management, repositories, sql
 from s3 import run
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tests.freehand.linked import OIT, bind
+from tests.freehand.linked import bind
 
 
 def verify(root, remote):
@@ -27,8 +27,7 @@ def verify(root, remote):
     repositories(root, [(remote, key)])
     box = "/sandboxes/alice"
     with ExitStack() as stack:
-        api = stack.enter_context(management(root, image=image, OIT_URL=OIT, ZAGENT_TOOL_DIRECTORY=str(directory)))
-        # The synthetic ledger and binding test need neither Docker nor S3 credentials.
+        api = stack.enter_context(management(root, image=image, ZAGENT_TOOL_DIRECTORY=str(directory)))
         env = {k: v for k, v in os.environ.items() if k.startswith(("PG", "GO")) or k in ("PATH", "HOME", "TMPDIR")}
         bind(stack, root, env, lambda action, **params: api("/governance/" + action, params))
         api("/tools", {"tool": "receipt", "action": "register", "version": "1"}, want=204)
@@ -48,9 +47,8 @@ def verify(root, remote):
     entries = json.loads(command("restic", "--no-cache", "-r", remote, "-p", key, "snapshots", "--json"))
     assert [item["id"] for item in entries] == [snapshot]
     # Send only current identity rows from the frozen authority, never the historical dump.
-    assert sql("SELECT count(*) FROM oit_bindings WHERE sealed IS NOT NULL") == "0"
-    authority = command("pg_dump", "--data-only", "--table=gov_agents", "--table=oit_agents",
-                        "--table=oit_bindings", os.environ["PGDATABASE"])
+    authority = command("pg_dump", "--data-only", "--table=gov_agents",
+                        os.environ["PGDATABASE"])
     evidence = {
         "remote": remote, "snapshot": snapshot, "image": image, "source": source,
         "expected": expected, "tool": hashlib.sha256(package).hexdigest(), "authority": authority,
@@ -68,10 +66,8 @@ def verify(root, remote):
 if __name__ == "__main__":
     ssh_config = os.environ["ZA52_SSH_CONFIG"]
     image = os.environ["ZAGENT_IMAGE"]
-    src = os.getenv("OIT_SRC", "../oit-go")
 
     def replay(root):
-        os.environ["OIT_SRC"] = src
         run(root, verify)
 
     isolated(replay)

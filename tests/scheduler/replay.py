@@ -34,24 +34,18 @@ def start(stack, args, env=None):
     return proc
 
 
-def provision(api, size, stack=None, *, receipts=False):
+def provision(api, size, stack=None):
     def govern(action, **body):
         api("/governance/" + action, body)
 
     rules = {"tool:scheduler": "allow"}
-    if receipts:
-        rules["tool:oit"] = "allow"
-    else:
-        owner = "owner"
-        govern("create", kind="user", id=owner)
+    owner = "owner"
+    govern("create", kind="user", id=owner)
     govern("template", name="schedule", rules=rules)
     boxes = {}
     for i in range(size):
         agent = f"load{i}"
-        if receipts:
-            govern("create", kind="user", id=agent, ledger="west", operator=agent)
-        else:
-            govern("create", kind="dedicated", id=agent, owner=owner, department="test")
+        govern("create", kind="dedicated", id=agent, owner=owner, department="test")
         govern("activate", agent=agent, enabled=True)
         govern("assign", scope="agent:" + agent, template="schedule")
         path = "/sandboxes/" + agent
@@ -100,10 +94,10 @@ def isolate(env):
     os.environ["LC_ALL"] = "C"
 
 
-def attach(stack, size, script, binary, env, *, receipts=False):
+def attach(stack, size, script, binary, env):
     isolate(env)
     api = login(env)
-    boxes = provision(api, size, stack, receipts=receipts)
+    boxes = provision(api, size, stack)
     proc = start(stack, [binary, *client(script)])
     wait(lambda: sql("SELECT to_regclass('scheduler_agents')") == "scheduler_agents")
     observe()

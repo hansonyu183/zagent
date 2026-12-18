@@ -101,3 +101,19 @@ Alpine 3.22.2 aarch64 上实测。脚本建临时库并启动两个真实进程�
 要求 tool:nextcloud、操作调用、网络目标和目标的 document 读、建策略均允许。例如 document:writer:team:finance:balance.csv:create 与同范围 read。服务端仍须授予实际访问权。现有 GET /catalog 提供注册版本，POST /call/nextcloud 传入 JSON 字节，字段 target 为完整目标，content 为标准 Base64。通用请求沿用 8192 字节限制。只支持条件新建和立即原址回读核对摘要，不覆盖、建目录、跟随重定向、改投或自动重试。回读失败时可能已创建，须先核实。
 
 仅开发接入。使用 go test ./internal/toolkit -run TestNextcloud 验证版本包及本地 TLS 回环 WebDAV 回执，未连线上 Nextcloud。
+
+## 通用 OpenAPI 查询
+
+通过普通注册、部署和授权流程安装 openapi 版本 1，模式为 private。需要 tool:openapi、operation:openapi:call、对应操作与目标网络均允许。操作策略名为 operation:openapi:连接名.操作标识。受信目录内每个 Agent 单独设置 Keys.openapi 和 Connections，不与模型共享凭证。以下为配置结构示例，凭证及摘要需由部署者在仓库外设置。
+
+```json
+{"Connections":{"orders":{"Agent":"alice","Host":"service.example:443","Token":"<personal bearer>","Spec":"/private/service.json","SHA256":"<sha256>","Operations":{"lookup":"/v1/orders/{id}"}}}}
+```
+
+请求通过 POST /call/openapi 提交。宿主用固定地址、凭证、可选 X- 请求头和摘要固定的 OpenAPI 3 JSON，按 operationId 与路径双重匹配。仅接受已获准的只读 GET、直接定义在操作上的简单路径和查询参数。远端继续核验权限和参数。拒绝重定向、任意路径、未知参数、未授权操作及大于 1 MiB 的响应。需确认的动作不自动执行。当前不提供通用写入或自动续签。
+
+```json
+{"Connection":"orders","Operation":"lookup","Params":{"id":"A1"}}
+```
+
+同一配置方式适用于其他 ERP。删除连接后该连接不可调用，其他工具不依赖它。

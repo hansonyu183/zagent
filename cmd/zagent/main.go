@@ -11,9 +11,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hansonyu183/zagent/internal/abgate"
 	"github.com/hansonyu183/zagent/internal/endpoint"
 	"github.com/hansonyu183/zagent/internal/management"
+	"github.com/hansonyu183/zagent/internal/toolgate"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -64,7 +64,7 @@ func serve(server *http.Server, db *pgxpool.Pool) error {
 		if path == "" {
 			continue
 		}
-		listener, err := abgate.Listen(path)
+		listener, err := toolgate.Listen(path)
 		if err != nil {
 			return fmt.Errorf("%s unavailable: %w", name, err)
 		}

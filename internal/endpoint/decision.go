@@ -32,15 +32,15 @@ func SubmitDecision(ctx context.Context, r io.Reader) error {
 
 const (
 	ChoiceAudience = "zagent.management"
-	ChoicePurpose  = "oit.operation-confirmation.v1"
+	ChoicePurpose  = "channel.operation-confirmation.v1"
 	ChoiceLifetime = 60 // seconds
 )
 
 type EmployeeChoice struct {
 	Audience string `json:"aud"`
 	Purpose  string `json:"purpose"`
-	Ledger   string `json:"ledger"`
-	Operator string `json:"operator"`
+	Channel  string `json:"channel"`
+	Subject  string `json:"subject"`
 	ID       string `json:"confirmationId"`
 	Choice   string `json:"choice"`
 	Issued   int64  `json:"iat"`

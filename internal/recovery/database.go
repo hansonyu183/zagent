@@ -75,7 +75,7 @@ func restoreDatabase(ctx context.Context, id, dir, db string) error {
  INSERT INTO recovery_batches SELECT :'snapshot',agent,plan,id,to_jsonb(b) FROM scheduler_batches b;
  DELETE FROM scheduler_batches;
  DELETE FROM scheduler_plans;
- UPDATE gov_agents SET enabled=false,ledger=NULL,operator=NULL,department='quarantined';
+ UPDATE gov_agents SET enabled=false,department='quarantined';
  UPDATE sandbox_schedule SET active=false,resident=false;
  UPDATE tool_library SET installs='{}';
  DELETE FROM sandbox_holds WHERE phase<>'deleted';

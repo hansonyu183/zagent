@@ -69,7 +69,7 @@ def verify(stack):
     assert docker("inspect", "-f", "{{.State.Status}}", cid) == "exited"
     assert sql(dict(host, PGDATABASE="inbox"), """
         SELECT count(*),count(DISTINCT native_session),count(reply)
-        FROM freehand_messages WHERE agent='bot'
+        FROM channel_messages WHERE agent='bot'
     """) == ["3|1|2"]
     receipt = json.loads(subprocess.check_output(update, env=host))
     current = govern("configuration", agent="bot")
@@ -82,7 +82,7 @@ def verify(stack):
     deliver("updated")
     assert sql(dict(host, PGDATABASE="inbox"), """
         SELECT count(*),count(DISTINCT native_session),count(reply)
-        FROM freehand_messages WHERE agent='bot'
+        FROM channel_messages WHERE agent='bot'
     """) == ["4|2|3"]
     print("same container and workspace, v2 loaded, stale command rejected, new turn completed")
 

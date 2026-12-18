@@ -1,5 +1,7 @@
 # C1 · 三框架运行验收
 
+> 暂缓项目历史实验，仅存档。旧环境、身份和外部服务不构成当前安装或验收要求。
+
 [#36](https://github.com/hansonyu183/zagent/issues/36) 对照 [#29](https://github.com/hansonyu183/zagent/issues/29) 的 P0 出口。2026-12-17，macOS arm64、Go 1.26.6、Python 3.12、Node 26.5.0，Colima Linux arm64 / Docker Engine 29.5.2。使用真实框架和本地回环模拟模型，每次请求固定返回 11 输入、3 输出 token。只验证协议、执行与持久化，无法评估推理质量、供应商计费或硬额度。
 
 ## 九项能力

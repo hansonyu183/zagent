@@ -52,13 +52,11 @@
 go run ./cmd/zagent-recovery -target 0 -snapshot "$SNAPSHOT" -dir "$NEW_DIR" -db za_restore_trial
 ```
 
-在同一事务导入和隔离。平台库仅导出已核定的持久表数据，其他表只保留结构。历史治理授权、OIT 绑定、平台密钥和旧审批不导入。停用所有 Agent，清空旧账套、操作员与工具安装绑定，保留负责人编号供身份比对，关闭常驻。原计划和所有批次原样存入 recovery_plans 与 recovery_batches，清空调度器的在线表。保持独立 Agent 类型并隔离身份。历史删除标记禁止编号复用。历史文件和单体 history.json 仅供受控核查。恢复出的 platform.dump 不得直接导入在线库。
+平台恢复会隔离全部 Agent，保留原属主和渠道身份用于比对。旧权限、密钥和确认不能直接复用。重新放行前应冻结旧执行端，逐项比对当前平台身份与权限。工具凭证由各工具独立恢复。
 
 ### 逐项解除隔离
 
 恢复库使用原始快照 ID 作为核对依据。必须先隔离旧执行端，确保任务不会双跑。另备一份同一 PostgreSQL 实例上的权威当前状态库，使用只读事务核对，不能拿旧快照自证当前授权。缺少可信当前状态时继续隔离，不执行以下命令。恢复操作由受信宿主管理员完成。
-
-**OIT 计划放行前**，先部署下述[离线 AB 门禁](#恢复后的离线-ab-门禁)，由[受信工具服务](oit-identity.md)核对当前账套、操作员及所需授权。冻结当前库前先核对已有离线授权，确认上游 revoked 时通过 Stop 清理失效绑定。仅在线绑定不代表可离线执行。即使 GrantStatus 返回 active，仍需针对具体业务操作核实当前权限。拒绝、缺失、状态不一致或无法核实时，相关步骤保持暂停，不执行对应放行命令。不得以重放业务写入核实权限，不向恢复命令交付工具密钥。
 
 ```sh
 go run ./cmd/zagent-recovery -db za_restore_trial -snapshot "$SNAPSHOT" -current "$CURRENT_DB" -agent alpha
@@ -66,9 +64,9 @@ go run ./cmd/zagent-recovery -db za_restore_trial -snapshot "$SNAPSHOT" -current
 go run ./cmd/zagent-recovery -db za_restore_trial -snapshot "$SNAPSHOT" -current "$CURRENT_DB" -agent alpha -plan watch
 ```
 
-第一步要求当前对象启用、原归属和身份一致，涉及 OIT 时还要求当前平台库主绑定标记为 active。按当前部门恢复，之后重新关联和绑定。负责人、操作员或账套变化时保持隔离。启用本身不会派发任务。第二步逐计划检查身份、双方调度和资源许可，拒绝已取消、缺少、变更和重复放行的计划。核对期间冻结两端管理变更，避免基线漂移。只恢复历史与当前都存在且未结束的批次，使用当前计划游标。原批次号不变，增加领取轮次，旧回复失效。终态事件保留去重记录，当前仍待批的保持等待，结果未知优先走 [#47 的核实流程](scheduler.md)，无法确认继续搁置。已转出计划必须在权威库标记取消或移除。未纳入此快照的新任务另行核对。事件和条件计划的批次去重集合若已变化，整项继续隔离。
-
 逐项核对工具版本、审计、任务结果与 assets。核对镜像来源和摘要后可用 docker image load 导入独立引擎，重新配置 ZAGENT_IMAGE 和密钥。先按当前权威目录重建身份、负责人及组织关系，复核撤权、旧审批与已转出任务，再按 Agent 从目标仓库 restore。原工具按现行权限重新部署。禁止将原始配置、旧凭证或旧权限直接投入服务。PostgreSQL 与各工作区按顺序采集，整机一致性演练需先停止业务写入，核对在途结果。
+
+恢复后的 tool: 计划须由可信工具通过 ZAGENT_TOOL_GATE_SOCKET 验证快照、实例、批次和尝试号。缺少核验端时保持隔离，不放行。独立操作不恢复旧批准。
 
 ## #29 自动化验收
 
@@ -82,8 +80,6 @@ ZAGENT_IMAGE=za52:alpine python3 -B tests/recovery/acceptance.py
 
 2026-12-17 在 macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2、Alpine 3.22.2、restic 0.20.0 验证。两套独立本地仓库，错钥失败，全量后增量新增数据减少。回填 45 天前的测试快照，清理过期日备，保留手动和永久归档。破坏第二仓库数据包后独立读取原容器文件、停用标记与唤醒拒绝。修复后校验通过才释放。历史恢复后治理复核返回 403，登录态与临时文件未恢复。独立 SQL 核对新库、历史任务和工具库。九个原批次全部留在历史区，启用后在线队列仍为空。选定计划核权后放回一个排队、一个待批及三个待核实批次，并保留两条终态去重记录。旧回复、重复事件均返回 409，已处理的历史待批不回退。另核对销毁、影响预览与二次确认。
 
-同机新库、目录与容器演练不覆盖真实新服务器、独立磁盘故障域、NAS、云存储、生产容量和恢复时限。该轮未联验 OIT、跨人移交、真实审批、框架切换及业务系统撤权，合成待批和取消记录仅验证调度隔离。
-
 ### #52 本地仓库与 HTTPS S3 兼容仓库
 
 在仓库根目录使用一次性空白 Docker 引擎，将 ZAGENT_SOCKET 指向该引擎的专用 Unix 套接字。准备私有临时目录 TMPDIR、已缓存的 Go 依赖、Python 3、PostgreSQL 服务端与客户端、OpenSSL 3、restic 和 VersityGW。临时目录所在文件系统须支持扩展属性。仅用普通用户运行。
@@ -96,49 +92,11 @@ GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/r
 
 2026-12-17 使用 macOS arm64、Go 1.26.6、PostgreSQL 18.4、Docker 29.5.2、VersityGW 1.12.0 和 restic 0.20.0 实测。管理接口手动备份后，独立 restic 查询核对两个快照 ID，互换解密口令均被拒绝。修改合成文件后以错误 S3 签名密钥再次备份，本地有两份快照，对象端仅一份，接口与审计返回 503，recovery_log 只保留第一次成功回执。移走本地仓库、删除本地口令、源文件与源库后，zagent-recovery 从目标 1 恢复到新目录和新库，64 KiB 文件 SHA-256 匹配，SQL 核对快照来源及停用隔离状态。此轮仅覆盖平台库和 assets 的本机 S3 协议路径，未验证容器工作区、独立故障域、异机、NAS 或真实云存储。
 
-### #52 隔离 OIT 绑定撤销后恢复
-
-在专用空白 PostgreSQL 集群上设置 PGHOST 为私有套接字目录，指定 PGPORT、私有 TMPDIR，确认回环端口 39552 空闲。本机 OIT_SRC 指向已有 oit-go 源码，默认 ../oit-go。执行 `GOPROXY=off tests/oit/identity.sh recovery`。脚本复用 [#66 合成账套](oit-identity.md)，生成临时调用密钥，源库和恢复库分别使用随机密封密钥。只运行平台库快照与恢复隔离段，直接使用 pg_dump 文件的 SHA-256 标识本次导入，未经过 restic 仓库。
-
-2026-12-17 在 macOS arm64、Go 1.26.6、PostgreSQL 18.4、oit-go d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20 实测。快照时四个主绑定均有有效离线授权，各有一个排队批次。随后通过 OIT 绑定服务分别撤权、停用、解绑，保留一个合法对照。恢复至新库后独立回读如下。
-
-- 当前库三条失效绑定密文已清空，oit-go 状态 API 均返回 revoked，授权库三条已撤销、一条仍有效。新库无绑定及策略分配，四个批次保留在隔离区。三者身份核对、启用、计划放行及指定账套读取均被拒绝。
-- 合法对照核对身份后仅重新关联仍不能启用。本人重新登录后完成绑定和显式授权，随后启用成功，缺少当前策略时放行失败。重新配置与原来相同的测试权限后，在线计划和批次仍为零，领取为空。独立登录 API、west 账套 SQL 和工具离线查询的 AB-1 金额一致。逐计划核对放行后仅领取一个原批次，轮次为 2，其余三者仍隔离。
-- 单独收回 east 的 AB 读权，GrantStatus 仍为 active，工具返回 ErrDenied 且无数据。另对合法对照直接调用 oit-go 撤销，状态 API 和授权库均确认撤销，源库和首次恢复库仍为 active 且有密文，两端离线读取均返回 ErrOffline。再次导入同一历史库，身份核对能通过，本人仅在线绑定并启用后仍不能离线读取。由受信工具执行 Stop 再核对，计划放行被拒，放行时间为空，在线批次为零。
-
-**#79 当时未通过的反例**。在隔离副本上跳过上述工具核对，直接执行计划放行，实际返回成功，SQL 回读原批次为 queued。未启动执行端，未发生业务写入。当时 Reconcile 仅读取冻结的当前平台库，无法独立证明上游授权和业务权限。受信工具核对后的拒绝不计为自动拦截通过。未覆盖真实异机、跨人移交、真实审批或业务写入，#52 保持开放。
-
-### 恢复后的离线 AB 门禁
-
-仅覆盖恢复的 `tool:oit` 计划，操作固定为 [#80 的 identity-ab-v1 离线 AB 按号只读](oit-offline-ab.md)。授权单位是本次恢复、计划、批次、发生标识和下一领取轮次。OIT 身份下未声明资源或仅声明调度权限的历史计划、未支持的 `operation:oit:*` 均不放行。不可改写资源名来绕过核验。其他资源仍走原平台策略。工具、数据库及宿主账号仅供受信运维使用，不能授予渠道、沙箱或任务作者。
-
-1. 隔离恢复并核实身份，在恢复库重新绑定和显式授权。为每个恢复库使用一个独立的宿主私有目录（同一受信系统账号所有、0700，受信父目录）。恢复、调度和工具进程分别配置同一个绝对 Unix 套接字路径 `ZAGENT_AB_SOCKET`。三个进程不要共享密钥环境。只在独立工具进程中按原绑定服务配置 `OIT_URL`（受信本机 oit-go）、`OIT_DELEGATION_KEY` 和 `ZAGENT_OIT_SEAL_KEY`（恢复库当前 32 字节密封密钥的十六进制表示）。工具进程的 PGDATABASE 指向恢复库，启动 `go run ./cmd/zagent-ab-check`。不向恢复或调度进程传入工具密钥、会话或单据内容。
-2. 仅受信管理员根据当前权威业务记录逐项核实操作、账套、操作员及单号。在恢复库登记下面的目标。禁止从任务正文、主账套、旧快照或在线会话推断。每次导入会生成独立的 recovery_source.instance，旧登记不随备份导入。核对快照、计划、批次 ID 与 occurrence，确认未取消、转出或完成。第一次可领取轮次为历史和当前 attempt 较大值加 2（恢复隔离加 1，领取再加 1）。后续重试按当时的 attempt 加 1 独立核实登记。不能复用旧轮次或更换原业务目标。冻结登记和管理变更，撤销及状态变化仍以工具实时校验为准。
-
-```sql
--- 在专用恢复库使用 psql 绑定经独立核对的参数，核实恰好插入一行。
-INSERT INTO recovery_ab_targets(instance,agent,plan,id,occurrence,attempt,ledger,operator,number)
-SELECT s.instance,h.agent,h.plan,h.id,h.original->>'occurrence',
-       :'next_attempt'::integer,:'ledger',:'operator',:'number'
-FROM recovery_source s JOIN recovery_batches h USING(snapshot)
-WHERE s.instance=:'instance'::uuid AND s.snapshot=:'snapshot'
-  AND h.agent=:'agent' AND h.plan=:'plan' AND h.id=:'batch'::bigint
-  AND h.original->>'occurrence'=:'occurrence';
-```
-
-3. 用上文逐计划命令放行。每个未终结的对应批次均须核实，缺少目标、服务异常、状态不明或任一非 allow 结果都会回滚整次放行。计划未放行时没有在线批次。已放行后，调度器在候选唤醒和领取时分别发起新请求。只有私有通道返回与本次随机挑战、阶段和全部标识一致的明确 allow 才可继续。没有可转交的许可，领取不会复用放行结论。撤权后未领取的批次保持原状态，不发给客户端。新周期和新事件缺少本次历史核对依据，保持暂停。已交付的工作无法通过领取检查追回，实际执行仍须实时核权。
-
-**#79 复验**。同一隔离命令 `GOPROXY=off tests/oit/identity.sh recovery` 增加独立工具进程。2026-12-17 使用本机未修改的 oit-go d323679、PostgreSQL 18.4、Go 1.26.6。仅上游撤销时授权库记录已撤销，本地仍 active 且保留密文，放行被拒，released_at 为空且在线计划和批次均为零。另一副本先放行再撤权，领取为空，SQL 仍为 queued、attempt 1、无租约。合法对照独立 API、SQL 和工具金额一致，原批次领取为第 2 轮。重试缺少第 3 轮登记时未交付。错恢复实例、轮次、操作员、账套、单号、服务缺失、业务撤权和仅在线绑定均拒绝。另用 `go test -race ./internal/abgate` 验证旧响应及标识错配被拒，仅作传输层测试。未验证其他单据、写入、真实异机或跨人移交，#52 保持开放。
-
 ### 历史快照与 Freehand 生效登记（#52）
 
 历史归档保留原生派生文件供离线核对。恢复到容器时跳过由适配器生成的 `.freehand/config.json` 和 `.freehand/AGENTS.md`，避免原生框架在发布前读到旧模型、设置和指令。工作区根目录的 AGENTS.md 等普通工作文件仍恢复。平台库白名单不导入模型密钥、模型选择、指令、框架配置、安装与加载登记。清单中的容器 ID 仅供历史核对。
 
 恢复期间保持渠道、任务和模型调用隔离。重新核实身份、绑定和启用后，唤醒仅用于维护。按当前授权配置模型、指令和框架，执行[受信发布](freehand-install.md)，核对新容器、摘要和加载回执，等待治理事务提交并回读当前生效版本后再开放业务。仅凭启用、模型预留或相同版本号均不能判定已生效。
-
-在一次性空白引擎上按[安装验收](freehand-install.md#定向验收)准备镜像和专用 PostgreSQL，卷改用 `tests/runtime/volume.sh a52cfg 256`，同样初始化卷根属主。另需 restic、本机只读 oit-go 源码和空闲的本机 39526 端口。执行 `ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' za40:install) tests/oit/identity.sh configuration`。用例创建临时密钥、仓库和合成账套，清空本次生成的源文件后复用专用卷。结束后丢弃测试卷。
-
-2026-12-17 本机隔离实测使用 PostgreSQL 18.4、restic 0.20.0、Docker 29.5.2、Freehand 0.1.5 和 oit-go d323679。整机快照后撤销旧模型密钥，导入新库并恢复工作区。重新绑定和启用仍无法沿用旧授权预留模型或加载旧配置。新旧期望版本均为 1，旧容器发布被拒绝，当前发布前未确认，成功后核对原生文件与两张回执表。未接入在线流量、付费模型或异机。
 
 ### 可写根的 Docker init 挂载点（#52）
 
@@ -169,8 +127,6 @@ GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/r
 
 ### #52 新虚拟服务器从唯一 S3 目标恢复
 
-沿用上面的 HTTPS S3 夹具。源端使用独占空引擎、原版 adapters/freehand 镜像、本机只读 OIT_SRC 和空闲的 127.0.0.1:18737。PATH 中的本地 Go 须满足两个项目的版本。另建名为 za52dr 的一次性 Colima Linux arm64 虚拟机，不挂载宿主目录、不自动转发端口。使用自己的空盘、内核和 Docker 引擎，只预装受信 PostgreSQL 18 Alpine 镜像并标记为 za52:pg。不要预装业务镜像。测试后销毁两套引擎和临时盘。
-
 在新机准备仅当前用户可访问的 /tmp/za52-target。按仓库相对路径复制 tests/recovery 下的 new_server.sh、new_server.py、isolated.py、acceptance.py 及 tests/tools/acceptance.py。bin/ 下放置 Linux arm64 restic、zagent 与 zagent-recovery。仅传程序与测试代码。源端在仓库根目录运行以下命令，ZA52_SSH_CONFIG 指向专用虚拟机生成的 SSH 配置，ZAGENT_SOCKET 和 ZAGENT_IMAGE 分别为源端专用引擎套接字和受信镜像完整 ID。
 
 ```sh
@@ -179,22 +135,6 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$KIT/" ./cmd/zagent ./cmd/zag
 GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/recovery/s3_workspace.py
 ```
 
-[源端](../tests/recovery/s3_workspace.py)通过真实 oit-go 登录及绑定合成用户，登记 receipt 工具和测试策略，核对调用策略允许。手动备份只配置 VersityGW 仓库。删除源容器及匿名卷，独立查询对象快照。SSH 仅在回环转发 HTTPS。合成恢复口令、临时证书、S3 访问材料及冻结当前身份数据通过 SSH 标准输入单独交付。身份数据仅含当前治理对象、OIT 对象和无密文绑定，从停写后的当前库导出，不从历史快照复制。
-
 [新机](../tests/recovery/new_server.sh)在无网络 PostgreSQL 容器内初始化独立库。原生客户端经 docker exec 运行，管理及恢复进程在新机上使用私有 Unix 套接字。[验收程序](../tests/recovery/new_server.py)先检查默认隔离，再导入当前身份到独立核对库。核对本人后删除第一次解出的 alice.tar，再由管理恢复接口从 S3 填充全新容器。配置指可移植的无密钥 settings.json；历史身份、模型与框架生效登记仍按上文隔离。
 
-2026-12-17 在同一物理 Mac 上的两个独立 Linux 虚拟机引擎实测。源平台 PostgreSQL 18.4，目标 Ubuntu 24.04、PostgreSQL 18.7，Docker 29.5.2、Freehand 0.1.5、VersityGW 1.12.0、restic 0.20.0、oit-go ea08acb。快照 c5569a1e6d64。新库来源一致，用户停用、未核权、调度非活动且非常驻，绑定和旧策略分配均为空。工具版本摘要、工具包文件、可移植配置及原镜像 ID 一致，断网独立运行 Freehand 版本检查通过。原策略检查由成功变为 403。核对后仍未启用，新容器保持 created，唤醒返回 409。独立复制 64 KiB 文件，SHA-256 为 ab3e339592009a231470c6986f1f619fd5daedebe934104c640b88201ad466e0，与源容器一致。
-
 此项覆盖新虚拟服务器，未验证异地物理机、NAS、真实云或生产恢复时间。现有调度验收核对旧轮次拒绝、已取消及已完成任务不再执行，归属验收核对负责人变更后拒绝放行。
-
-## AB 操作确认消费后的历史恢复（#52，依赖 #67 草稿）
-
-2026-12-17，主线 7227bb3，macOS arm64、Go 1.26.6、PostgreSQL 18.4。查重范围包括 [#90 的平台重启](https://github.com/hansonyu183/zagent/pull/90)、[#67 的等待对账](https://github.com/hansonyu183/zagent/blob/a256123/docs/oit-entry.md)和本页离线 AB 门禁。本次只验消费完成后导入旧平台库。沿用 #90 的合成账套、真实 TestABEmployeeDelivery 和员工签发入口。临时合并树使用 [#67 a256123](https://github.com/hansonyu183/zagent/commit/a25612394440bf631de9cebcdcdf8471ac41049c)，oit-go 29df54019e8692fb668f0454d8875a0deccf6f7d 构建回读 vcs.modified=false。
-
-在空白专用 PostgreSQL 集群设置 PGHOST=127.0.0.1、PGPORT、PGUSER、PGPASSWORD，ZA52_PORT 设为另一个空闲回环端口。TMPDIR 指向本轮短路径私有目录，OIT_SRC 指向本地已有的 oit-go 仓库。运行 `GOPROXY=off tests/recovery/operation.sh`，结束后销毁专用集群和临时目录。脚本从已提交的 HEAD 及上述 D 提交构建一次性副本，原检出不变。
-
-- 同一 west/worker 的 AB-1 只读请求，按原执行键、确认 ID 先核对 waiting，再经员工测试入口签发同意并核对 approved。两处各调用一次 Service.dump。随后原库发放一笔结果，金额 22.50 与独立本人 API、账套 SQL 相符。确认状态 consumed，重放无数据。
-- 原管理实例退出后，两份历史库分别以平台库导出文件的 SHA-256 标记快照，调用 restoreDatabase 导入不同的新库。恢复子进程没有工具密钥。两库 buyer 均停用并隔离，未保留身份、策略分配、执行记录或确认行。备份白名单只保留这两张操作表的结构。
-- 分别对照当前库执行 Reconcile，使用新密封密钥、同一操作员重新登录、授权、关联、启用并重新配置确认策略。管理实例可用时，原确认 ID 和执行键调用 Consume 均返回 Conflict。按原键执行 -resume 和 -deliver 均返回 unavailable，未披露数据，也未补建记录。同参数重新发起请求，得到新执行键、新确认 ID 和未消费的 waiting。当前库仍为 consumed。waiting、approved 两个子测试均通过。
-
-本项只核实数据库快照恢复后的只读操作确认隔离。未重复 restic、整机、性能或故障矩阵。未验证 [#57](https://github.com/hansonyu183/zagent/issues/57) 实际转交。

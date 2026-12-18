@@ -1,4 +1,4 @@
-"""Run with an exclusive Docker engine and an isolated synthetic oit-go ledger."""
+"""Run with an exclusive Docker engine and isolated platform users."""
 
 import hashlib
 import json
@@ -23,8 +23,6 @@ from tests.freehand.acceptance import configure, docker, turn, upload
 from tests.freehand.quota import controls, governance, management
 from tests.tools.acceptance import http, verify_receipt
 
-OIT_ADDR = ("127.0.0.1", 18737)
-OIT = f"http://{OIT_ADDR[0]}:{OIT_ADDR[1]}"
 AGENTS = ("alice", "bot")
 
 
@@ -41,93 +39,11 @@ def sql(env, query):
 
 
 def bind(stack, root, env, govern, *, bot_owner="alice"):
-    source = Path(os.getenv("OIT_SRC", "../oit-go")).resolve()
-    print("oit-go", subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip())
-    subprocess.run(
-        ["go", "build", "-mod=readonly", "-o", root / "oit", "./cmd/oit"], cwd=source, check=True
-    )
-    subprocess.run(["createdb", "ledger"], env=env, check=True)
-    subprocess.run(
-        [
-            "psql",
-            "-Xq",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-d",
-            "ledger",
-            "-f",
-            "tests/management/ledger.sql",
-            "-f",
-            "tests/management/directory.sql",
-        ],
-        env=env,
-        check=True,
-    )
-    config = root / "config"
-    config.write_text(
-        json.dumps(
-            {
-                "listen": OIT.removeprefix("http://"),
-                "ledgers": [
-                    {
-                        "id": "trial",
-                        "driver": "postgres",
-                        "schema": "isolated",
-                        "dsn": "dbname=ledger sslmode=disable",
-                    }
-                ],
-            }
-        )
-    )
-    # TestConnect requires this fixed port. Never reuse a concurrent fixture.
-    with socket.socket() as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        probe.bind(OIT_ADDR)
-        probe.listen()
-    proc = start(stack, env, root / "oit", "-config", config)
-    for _ in range(100):
-        assert proc.poll() is None
-        try:
-            with urlopen(OIT + "/healthz", timeout=1):
-                break
-        except URLError:
-            time.sleep(0.05)
-    else:
-        raise TimeoutError("oit-go unavailable")
-    proofs = {}
-    for agent, operator in zip(AGENTS, ("worker", "manager"), strict=True):
-        req = Request(
-            OIT + "/api/v1/_session/signin",
-            json.dumps({"operator": operator, "password": "abc123"}).encode(),
-            headers={
-                "X-OIT-Client": "service",
-                "X-OIT-Ledger": "trial",
-                "Content-Type": "application/json",
-            },
-        )
-        with urlopen(req) as res:
-            proofs["ZA41_" + operator.upper()] = json.load(res)["token"]
-        extra = {} if agent == "alice" else {"owner": bot_owner, "department": "company"}
-        govern(
-            "create",
-            id=agent,
-            kind="user" if agent == "alice" else "dedicated",
-            ledger="trial",
-            operator=operator,
-            **extra,
-        )
-    subprocess.run(
-        ["go", "test", "-count=1", "-run", "^TestConnect$", "./tests/management"],
-        env={**env, **proofs, "HOME": os.environ["HOME"]},
-        check=True,
-    )
+    govern("create",id="alice",kind="user",channel="trial",subject="worker")
+    govern("create",id="bot",kind="dedicated",owner=bot_owner,department="company")
     for agent in AGENTS:
-        govern("activate", agent=agent, enabled=True)
-    assert sql(
-        env, "SELECT agent,operator,state FROM oit_bindings WHERE ledger='trial' ORDER BY agent"
-    ) == ["alice|worker|active", "bot|manager|active"]
-    assert proc.poll() is None
-    print("two bindings active", flush=True)
+        govern("activate",agent=agent,enabled=True)
+    assert sql(env,"SELECT id FROM gov_agents WHERE enabled AND id IN ('alice','bot') ORDER BY id")==list(AGENTS)
 
 
 RECEIPT = r"""printf '%s\n' '{"Action":"call","Tool":"receipt","Input":"linked"}' | python -I /opt/tool.py >> results"""
@@ -334,7 +250,6 @@ def run(stack, image, handler, check):
     assert os.environ["DOCKER_HOST"] == "unix://" + socket
     root, env = management(
         stack,
-        OIT_URL=OIT,
         ZAGENT_SOCKET=socket,
         ZAGENT_IMAGE=image,
         ZAGENT_TOOL_DIRECTORY=str(Path(stack.enter_context(tempfile.TemporaryDirectory())) / "directory"),

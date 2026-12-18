@@ -20,8 +20,8 @@ import (
 )
 
 type session struct {
-	operator, ledger, proof string
-	expires                 time.Time
+	subject, channel string
+	expires          time.Time
 }
 type service struct {
 	backup   *recovery.Service
@@ -30,7 +30,6 @@ type service struct {
 	started  time.Time
 	mu       sync.Mutex
 	sessions map[string]session
-	organizationSync
 }
 
 func Register(mux *http.ServeMux, db *pgxpool.Pool, password string) error {
@@ -77,23 +76,17 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) bo
 }
 
 func (s *service) login(w http.ResponseWriter, r *http.Request) {
-	var c struct{ Operator, Password, Ledger string }
+	var c struct{ Operator, Password string }
 	if !decodeJSON(w, r, 4096, &c) || c.Password == "" || c.Operator == "" {
 		s.record(w, r, session{}, 400, "")
 		return
 	}
-	user := session{operator: c.Operator, ledger: c.Ledger}
-	if c.Ledger != "" {
-		if code := user.signIn(r.Context(), c.Password); code != 200 {
-			s.record(w, r, session{}, code, "")
-			return
-		}
-	} else if c.Operator != "admin" || subtle.ConstantTimeCompare([]byte(c.Password), []byte(s.password)) != 1 {
+	user := session{subject: c.Operator}
+	if c.Operator != "admin" || subtle.ConstantTimeCompare([]byte(c.Password), []byte(s.password)) != 1 {
 		s.record(w, r, session{}, 401, "")
 		return
-	} else {
-		user.expires = time.Now().Add(15 * time.Minute)
 	}
+	user.expires = time.Now().Add(15 * time.Minute)
 	var buf [32]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		w.WriteHeader(503)
@@ -110,7 +103,7 @@ func (s *service) login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.sessions[token] = user
-	s.connectOrganization(token, user)
+
 	s.mu.Unlock()
 	reply(w, map[string]string{"token": token})
 }
@@ -120,7 +113,7 @@ func (s *service) authenticate(w http.ResponseWriter, r *http.Request, logout bo
 	s.mu.Lock()
 	user := s.sessions[token]
 	if ok && logout {
-		s.disconnectOrganization(token)
+
 		delete(s.sessions, token)
 	}
 	s.mu.Unlock()
@@ -144,16 +137,6 @@ func (s *service) protected(next endpoint) http.HandlerFunc {
 		user, ok := s.authenticate(w, r, false)
 		if !ok {
 			return
-		}
-		if user.ledger != "" {
-			if code := user.verify(r.Context()); code != 200 {
-				s.record(w, r, user, code, "")
-				return
-			}
-			if !user.oitAdmin() {
-				s.record(w, r, user, 403, "")
-				return
-			}
 		}
 		if r.Pattern == "/sandboxes/" {
 			r = r.WithContext(context.WithValue(r.Context(), adminKey{}, true))

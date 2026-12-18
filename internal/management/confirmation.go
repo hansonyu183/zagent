@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/principal"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS management_confirmations (
 // OperationEvidence comes from the trusted source, never employee or model input.
 // Target, parameters and source revision are digests, not business payloads.
 type OperationEvidence struct {
-	Binding                      oit.Binding
+	Binding                      principal.Binding
 	Operation                    string
 	Target, Parameters, Baseline [32]byte
 }
@@ -48,22 +48,14 @@ type Confirmations struct {
 // Confirmation is a receipt. No state authorizes disclosure.
 type Confirmation struct{ ID, State string }
 
-// One established read and the six AA-sourced AB actions in oit-go #266.
-// Never accept a check, lookup or posting capability as a write decision.
 func confirmedOperation(name string) bool {
-	switch name {
-	case "operation:oit:sup.v_ab.by-number",
-		"operation:oit:sup.v_ab.create-from-aa", "operation:oit:sup.v_ab.edit",
-		"operation:oit:sup.v_ab.send", "operation:oit:sup.v_ab.withdraw",
-		"operation:oit:sup.v_ab.approve", "operation:oit:sup.v_ab.unapprove":
-		return true
-	}
-	return false
+	parts := strings.SplitN(name, ":", 3)
+	return len(parts) == 3 && parts[0] == "operation" && parts[1] != "" && parts[2] != "" && strings.TrimSpace(name) == name
 }
 
 // Recheck the active personal binding and #41 policy in the writing transaction.
-func (s Confirmations) scope(ctx context.Context, tx pgx.Tx, request string) (oit.Identity, []byte, error) {
-	var empty oit.Identity
+func (s Confirmations) scope(ctx context.Context, tx pgx.Tx, request string) (principal.Identity, []byte, error) {
+	var empty principal.Identity
 	if s.Current == nil || strings.TrimSpace(request) == "" {
 		return empty, nil, governance.Forbidden
 	}
@@ -75,9 +67,7 @@ func (s Confirmations) scope(ctx context.Context, tx pgx.Tx, request string) (oi
 	if !confirmedOperation(op.Operation) || op.Target == [32]byte{} || op.Parameters == [32]byte{} || op.Baseline == [32]byte{} {
 		return empty, nil, governance.Forbidden
 	}
-	err = tx.QueryRow(ctx, `SELECT 1 FROM gov_agents a JOIN oit_bindings b ON b.agent=a.id JOIN oit_agents o ON o.agent=a.id
- WHERE a.id=$1 AND a.enabled AND a.owner_id IS NULL AND o.kind='user'
- AND b.ledger=$2 AND b.operator=$3 AND b.state='active' FOR SHARE`, b.Agent, b.Ledger, b.Operator).Scan(nil)
+	err = tx.QueryRow(ctx, `SELECT 1 FROM gov_agents WHERE id=$1 AND enabled AND owner_id IS NULL AND channel=$2 AND subject=$3 FOR SHARE`, b.Agent, b.Channel, b.Subject).Scan(nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return empty, nil, governance.Forbidden
 	}
@@ -156,10 +146,10 @@ func (s Confirmations) decide(ctx context.Context, id, proof string) error {
 			return err
 		}
 		// Waiting for the row lock and rechecking the source can outlast the proof.
-		if decision.Ledger != handler.Ledger || decision.Operator != handler.Operator || !bytes.Equal(digest, saved) {
+		if decision.Channel != handler.Channel || decision.Subject != handler.Subject || !bytes.Equal(digest, saved) {
 			return governance.Forbidden
 		}
-		if _, err = logOperation(ctx, tx, session{operator: handler.Operator, ledger: handler.Ledger}, "confirmation/"+decision.Choice, 200, id); err != nil {
+		if _, err = logOperation(ctx, tx, session{subject: handler.Subject, channel: handler.Channel}, "confirmation/"+decision.Choice, 200, id); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE management_confirmations SET state=$2,decided_at=clock_timestamp()

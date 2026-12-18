@@ -44,11 +44,11 @@ def verify(stack):
         docker("unpause", cid)
     check("hot")
     inbox = dict(host, PGDATABASE="inbox")
-    assert sql(inbox, "SELECT count(*) FROM freehand_messages") == ["0"]
-    sql(inbox, "ALTER TABLE freehand_messages RENAME COLUMN payable_filters TO absent")
+    assert sql(inbox, "SELECT count(*) FROM channel_messages") == ["0"]
+    sql(inbox, "ALTER TABLE channel_messages RENAME COLUMN fingerprint TO absent")
     check("missing")
-    sql(inbox, "ALTER TABLE freehand_messages RENAME COLUMN absent TO payable_filters")
-    sql(inbox, "ALTER TABLE freehand_messages RENAME TO unavailable")
+    sql(inbox, "ALTER TABLE channel_messages RENAME COLUMN absent TO fingerprint")
+    sql(inbox, "ALTER TABLE channel_messages RENAME TO unavailable")
     check("missing")
     assert sql(host, schedule) == before
     docker("exec", cid, "test", "!", "-e", "/workspace/.freehand/sessions")

@@ -4,11 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
-	"github.com/hansonyu183/zagent/internal/organization"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -18,22 +15,12 @@ func (s *service) governance(mux *http.ServeMux) error {
 	if _, err := s.db.Exec(ctx, governance.Schema); err != nil {
 		return err
 	}
-	identities, err := oit.New(ctx, s.db, os.Getenv("OIT_URL"), nil, nil)
-	if err != nil {
-		return err
-	}
-	s.organization, err = organization.New(ctx, s.db, identities, readOrganization)
-	if err != nil {
-		return err
-	}
-	directory := governance.Directory{Identities: identities}
 	routes := map[string]endpoint{
-		"create":        command(s, directory.Create),
+		"create":        command(s, governance.Create),
+		"channel":       command(s, governance.SetChannel),
 		"agents":        command(s, governance.List),
-		"associate":     command(s, directory.Associate),
 		"department":    command(s, governance.SetDepartment),
-		"activate":      command(s, directory.Activate),
-		"sync":          s.syncOrganization,
+		"activate":      command(s, governance.Activate),
 		"template":      command(s, governance.SaveTemplate),
 		"assign":        command(s, governance.Assign),
 		"effective":     command(s, governance.Effective),
@@ -82,7 +69,7 @@ func command[T any](s *service, run func(context.Context, pgx.Tx, T) (any, error
 				code = 403
 			case errors.Is(err, pgx.ErrNoRows):
 				code = 404
-			case errors.Is(err, governance.Conflict), errors.Is(err, oit.ErrDenied), errors.As(err, &pg) && (pg.Code == "23505" || pg.Code == "23503"):
+			case errors.Is(err, governance.Conflict), errors.As(err, &pg) && (pg.Code == "23505" || pg.Code == "23503"):
 				code = 409
 			}
 			s.record(w, r, u, code, "")

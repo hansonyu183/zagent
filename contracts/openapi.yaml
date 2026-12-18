@@ -5,7 +5,7 @@ paths:
   /sessions:
     post:
       security: []
-      summary: Authenticate locally or via oit-go. A session alone grants no management rights.
+      summary: Authenticate the platform administrator.
       requestBody:
         required: true
         content:
@@ -15,7 +15,6 @@ paths:
               additionalProperties: false
               required: [operator, password]
               properties:
-                ledger: {type: string, description: Empty for local login}
                 operator: {type: string}
                 password: {type: string, format: password, writeOnly: true}
       responses:

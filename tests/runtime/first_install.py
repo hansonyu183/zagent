@@ -1,11 +1,11 @@
-"""Exclusive empty engine with a fresh za-data-bot quota volume and synthetic OIT."""
+"""Exclusive empty engine with a fresh za-data-bot quota volume and synthetic users."""
 import json
 import os
 import secrets
 import subprocess
 from contextlib import ExitStack
 
-from tests.freehand.linked import OIT, bind, sql
+from tests.freehand.linked import bind, sql
 from tests.freehand.quota import governance, management
 from tests.scheduler.acceptance import wait
 from tests.tools.acceptance import docker, http
@@ -22,7 +22,7 @@ def prepare(stack, agent, framework=None):
     else:
         settings["ZAGENT_RPC_GATEWAY"] = "https://gateway.test/v1"
         settings["ZAGENT_" + framework.upper() + "_IMAGE"] = settings["ZAGENT_IMAGE"]
-    root, env = management(stack, directory=None, OIT_URL=OIT, **settings)
+    root, env = management(stack, directory=None, **settings)
     govern = governance(root, env)
     bind(stack, root, env, govern)
     govern("key", id="local", account="test", provider="script", secret=secrets.token_hex(16))

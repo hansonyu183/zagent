@@ -11,7 +11,7 @@ import (
 	"github.com/hansonyu183/zagent/adapters/freehand/firstsend"
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/principal"
 )
 
 type Host struct {
@@ -25,7 +25,7 @@ var unavailable = errors.New("local Freehand entry unavailable")
 
 // Probe accepts only an authenticated employee identity. Only a verified
 // sleeping target returns nil, nil. Reprobe after wake. Never cache the result.
-func (h Host) Probe(ctx context.Context, id oit.Identity) (*firstsend.Receiver, error) {
+func (h Host) Probe(ctx context.Context, id principal.Identity) (*firstsend.Receiver, error) {
 	r := h.Receiver
 	if r.Platform == nil || h.CheckEntry == nil || r.CheckSource == nil || len(r.MessageKey) != ed25519.PublicKeySize ||
 		r.Inbox.DB == nil || r.Inbox.DB == r.Platform || r.Inbox.Command == nil {
@@ -47,18 +47,18 @@ func (h Host) Probe(ctx context.Context, id oit.Identity) (*firstsend.Receiver, 
 
 	// Check the private claim and completion store without reading a single
 	// message or reserving a delivery. A pool Ping alone accepts an empty DB.
-	if _, err := r.Inbox.DB.Exec(ctx, `SELECT ledger,operator_id,message_id,agent,conversation,fingerprint,ab_number,ab_selection,payable_filters,turn,native_session,reply
- FROM freehand_messages LIMIT 0`); err != nil {
+	if _, err := r.Inbox.DB.Exec(ctx, `SELECT channel,subject_id,message_id,agent,conversation,fingerprint,turn,native_session,reply
+ FROM channel_messages LIMIT 0`); err != nil {
 		return nil, unavailable
 	}
 	var ready bool
 	err = r.Inbox.DB.QueryRow(ctx, `SELECT current_setting('transaction_read_only')='off'
- AND has_table_privilege('freehand_messages','INSERT')
- AND has_table_privilege('freehand_messages','UPDATE')
- AND EXISTS (SELECT FROM pg_index WHERE indrelid='freehand_messages'::regclass
+ AND has_table_privilege('channel_messages','INSERT')
+ AND has_table_privilege('channel_messages','UPDATE')
+ AND EXISTS (SELECT FROM pg_index WHERE indrelid='channel_messages'::regclass
    AND indisprimary AND indisvalid)
- AND EXISTS (SELECT FROM pg_index WHERE indrelid='freehand_messages'::regclass
-   AND indexrelid='freehand_pending'::regclass AND indisunique AND indisvalid)`).Scan(&ready)
+ AND EXISTS (SELECT FROM pg_index WHERE indrelid='channel_messages'::regclass
+   AND indexrelid='channel_pending'::regclass AND indisunique AND indisvalid)`).Scan(&ready)
 	if err != nil || !ready {
 		return nil, unavailable
 	}

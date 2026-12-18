@@ -1,15 +1,15 @@
-"""Resolve an authenticated personal target against a disposable OIT ledger."""
+"""Resolve an authenticated personal target against a disposable platform database."""
 
 import os
 import subprocess
 from contextlib import ExitStack
 
-from tests.freehand.linked import OIT, bind, sql
+from tests.freehand.linked import bind, sql
 from tests.freehand.quota import governance, management
 
 
 def verify(stack):
-    root, env = management(stack, OIT_URL=OIT)
+    root, env = management(stack)
     govern = governance(root, env)
     bind(stack, root, env, govern)
     for phase in ("disabled", "enabled"):
@@ -19,7 +19,7 @@ def verify(stack):
             env={**env, "HOME": os.environ["HOME"], "ZA40_SELF": phase},
             check=True,
         )
-    assert sql(env, "SELECT state FROM oit_bindings WHERE agent='alice'") == ["unbound"]
+    assert sql(env, "SELECT enabled FROM gov_agents WHERE id='alice'") == ["f"]
 
 
 if __name__ == "__main__":

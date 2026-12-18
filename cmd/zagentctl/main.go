@@ -78,7 +78,7 @@ func run(path string) result {
 	if !in.Scan() {
 		return result{}
 	}
-	creds, _ := json.Marshal(map[string]string{"operator": os.Getenv("ZAGENT_OPERATOR"), "ledger": os.Getenv("OIT_LEDGER"), "password": in.Text()})
+	creds, _ := json.Marshal(map[string]string{"operator": os.Getenv("ZAGENT_OPERATOR"), "password": in.Text()})
 	login := call("POST", "/sessions", bytes.NewReader(creds))
 	if login.Code != 200 {
 		return login

@@ -5,8 +5,7 @@
 ## 用户与独立 Agent
 
 - create 为用户建立唯一同编号 Agent。独立 Agent 填 dedicated、部门编号（公司直属用 company）和负责人用户编号。编号使用 1 至 63 位小写字母、数字、下划线或短横线，以字母或数字开头。
-- sync 需要主账套开启 organization，当前在线本人同时具备平台和 OIT 管理员资格。按账套与操作员匹配已有绑定，排除已登记的独立账号，只新增未启用用户。首次授权登录就会启动[组织刷新及停用处理](organization.md)。登录前先登记专属账号，已有手建用户先用 associate 关联主账套，避免生成额外候选。department 设置归属，组织单元不自动推断为部门。
-- 关联时通过 [OIT 身份模块](oit-identity.md)预留身份，预留独立提交。中断时用相同编号和身份重试。用户须完成首次本人绑定，独立 Agent 如需 OIT 只能绑定专属账号。activate 在启用时核验绑定，负责人身份不传递。业务调用仍须通过来源系统授权。
+- activate 启停平台 Agent。channel 仅对暂停的用户生效，channel 与 subject 唯一确定一个本人账号。同时提交两个空字符串解除关联，省略任何一项均拒绝。
 
 ## 权限
 
@@ -32,8 +31,6 @@ limits 完整替换范围配置，零表示不限。日月按上海时间和预�
 受信供应商适配器调用 `zagent-quota reserve`，从标准输入发送如 `{"agent":"alice","tokens":100}`，Token 数须覆盖最大用量。事务提交后标准输出返回预留编号及唯一模型等元数据，私有管道或套接字 FD 3 交付密钥。适配器须隔离密钥并限制真实用量。用 `zagent-quota settle` 输入 `{"id":"预留编号","tokens":80}` 结算，禁止重复或超额。中断保留最大预留，核实实际用量后再结算。管理端不转发推理。验收覆盖网关准入和结算，未接入真实付费供应商。
 
 ## #29 验收
-
-按[管理验收](management.md#29-自动化验收)运行 tests/management/run.sh。实际工具撤权另按[工具验收](tools.md#29-自动化验收)运行 tests/tools/acceptance.py。管理脚本用真实 oit-go、隔离账套和合成身份验证目录及首次绑定，对照 Web、CLI、审计 API 和数据库，启动独立网关进程争用最后一个额度。2026-12-17 在 macOS arm64、Go 1.26.6、Node 26.5.0、PostgreSQL 17.12、Docker 29.5.2、oit-go fe74577b 实测。文档拒绝的 Web 与 CLI 操作编号前缀为 6ad279d6 和 b9cdf62f。四个并发请求仅一个获准，最终独立 SQL 回读 3 次、15 Token、55 微元。
 
 ## Freehand 管理配置（#40）
 
@@ -66,11 +63,7 @@ export ZAGENT_IMAGE="$(docker image inspect -f '{{.Id}}' za40:install)"
 ZA40_LOAD=1 ZAGENT_FREEHAND_GATEWAY=https://gateway.test/v1 tests/management/run.sh
 ```
 
-2026-12-17 在 macOS arm64、Docker 29.5.2、PostgreSQL 18.4、Go 1.26.6、Node 26.5.0、oit-go d323679、Freehand 0.1.5 实测。Web 与 CLI 查询操作前缀 9e90b152 和 252400c1。用户 Agent 版本 4、独立 Agent 版本 2 分别加载，独立 SQL 和容器文件核对一致。未发起模型请求，未验证在线排空或自动恢复。
-
 ### #82 发布故障对照
-
-[定向测试](../tests/management/publication_faults_test.go)只调用受信宿主入口。按[安装验收](freehand-install.md#定向验收)准备独占引擎、镜像、专用 PostgreSQL 端口和预建空数据库 `za40fault`，配额卷换为 `d40fault`，256 MiB，属主 10001:10001。使用无账套的合成独立 Agent，不启动渠道、任务客户端或模型推理。在仓库根目录运行，完成后销毁专用数据库和测试卷。
 
 ```sh
 export DOCKER_HOST="unix://$ZAGENT_SOCKET"

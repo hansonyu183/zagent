@@ -13,13 +13,13 @@ import (
 
 // Frozen text-only Schema from main e620714.
 const textSchema = `
-CREATE TABLE freehand_messages (
- ledger text NOT NULL, operator_id text NOT NULL, message_id text NOT NULL,
+CREATE TABLE channel_messages (
+ channel text NOT NULL, subject_id text NOT NULL, message_id text NOT NULL,
  agent text NOT NULL, conversation text NOT NULL, fingerprint bytea NOT NULL,
  native_session text, reply text,
- PRIMARY KEY (ledger,operator_id,message_id)
+ PRIMARY KEY (channel,subject_id,message_id)
 );
-CREATE UNIQUE INDEX freehand_pending ON freehand_messages(ledger,operator_id,agent,conversation)
+CREATE UNIQUE INDEX channel_pending ON channel_messages(channel,subject_id,agent,conversation)
  WHERE reply IS NULL;`
 
 func TestInboxUpgrade(t *testing.T) {
@@ -39,17 +39,17 @@ func TestInboxUpgrade(t *testing.T) {
 		}
 	}
 	apply(textSchema)
-	apply(`INSERT INTO freehand_messages
+	apply(`INSERT INTO channel_messages
  SELECT 'trial','worker',id,'alice',conv,sha256(convert_to('chat','UTF8')||decode('00','hex')||convert_to(id,'UTF8')),sid,reply
  FROM (VALUES ('z','c','session','first'),('a','c','session','second'),
  ('lost','pending',NULL,NULL),('stop','cancel','other',NULL)) v(id,conv,sid,reply)`)
 	apply(freehand.Schema)
 	b := freehand.Inbox{DB: db, Current: func(context.Context, string, string, string) (freehand.Scope, error) {
-		return freehand.Scope{Ledger: "trial", Operator: "worker", Agent: "alice"}, nil
+		return freehand.Scope{Channel: "trial", Subject: "worker", Agent: "alice"}, nil
 	}, Command: func(context.Context, string) *exec.Cmd { t.Fatal("unexpected execution"); return nil }}
 	// A new claim must not change the source scope of earlier text replies.
-	apply(`INSERT INTO freehand_messages (ledger,operator_id,message_id,agent,conversation,fingerprint,ab_number)
- VALUES ('trial','worker','new','alice','c','x','AB1')`)
+	apply(`INSERT INTO channel_messages (channel,subject_id,message_id,agent,conversation,fingerprint)
+ VALUES ('trial','worker','new','alice','c','x')`)
 	apply(freehand.Schema)
 	for _, tc := range []struct {
 		id, conv, reply string

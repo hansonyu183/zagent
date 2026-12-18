@@ -19,23 +19,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Agent'}
         default: {$ref: '#/components/responses/Error'}
-  /governance/associate:
-    post:
-      summary: 关联尚未启用且未分配主账套的 Agent
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/Association'}
-      responses:
-        '200':
-          description: Recorded
-          headers:
-            X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Association'}
-        default: {$ref: '#/components/responses/Error'}
+
   /governance/agents:
     post:
       summary: 列出平台用户与独立 Agent
@@ -53,14 +37,15 @@ paths:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/Agent'}}
         default: {$ref: '#/components/responses/Error'}
-  /governance/sync:
+
+  /governance/channel:
     post:
-      summary: 从当前已获管理权的 OIT 会话刷新操作员与可见员工资料，处理单账套停用和主账套离职
+      summary: 为已暂停的用户绑定本人渠道账号，两项同时为空则解绑
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/Empty'}
+            schema: {$ref: '#/components/schemas/ChannelBinding'}
       responses:
         '200':
           description: Recorded
@@ -68,7 +53,7 @@ paths:
             X-Operation-ID: {$ref: './openapi.yaml#/components/headers/Operation'}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Sync'}
+              schema: {$ref: '#/components/schemas/ChannelBinding'}
         default: {$ref: '#/components/responses/Error'}
   /governance/department:
     post:
@@ -383,17 +368,17 @@ components:
         kind: {type: string, enum: [user, dedicated]}
         department: {type: string}
         owner: {type: string}
-        ledger: {type: string}
-        operator: {type: string}
+        channel: {type: string}
+        subject: {type: string}
         enabled: {type: boolean}
-    Association:
+    ChannelBinding:
       type: object
       additionalProperties: false
-      required: [agent, ledger, operator]
+      required: [agent, channel, subject]
       properties:
         agent: {type: string}
-        ledger: {type: string}
-        operator: {type: string}
+        channel: {type: string}
+        subject: {type: string}
     Department:
       type: object
       additionalProperties: false
@@ -408,12 +393,6 @@ components:
       properties:
         agent: {type: string}
         enabled: {type: boolean}
-    Sync:
-      type: object
-      additionalProperties: false
-      required: [created]
-      properties:
-        created: {type: integer, format: int64, minimum: 0}
     Template:
       type: object
       additionalProperties: false

@@ -1,46 +1,46 @@
 package management
 
 import (
-	"encoding/json"
-	"os"
+	"crypto/ed25519"
+	"encoding/base64"
 	"testing"
 
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/principal"
 	"github.com/hansonyu183/zagent/internal/sandbox"
+	"github.com/hansonyu183/zagent/internal/signedproof"
 )
 
 func TestPresenceVector(t *testing.T) {
-	path := os.Getenv("OIT_PRESENCE_VECTOR")
-	if path == "" {
-		t.Skip("see docs/management.md")
-	}
-	raw, err := os.ReadFile(path)
+	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var v struct {
-		PublicKey, Ledger, Operator, Status, Wake, WrongAudience, ExtraTarget string
-		Now                                                                   int64
-	}
-	if err := json.Unmarshal(raw, &v); err != nil {
-		t.Fatal(err)
-	}
-	want := oit.Identity{Ledger: v.Ledger, Operator: v.Operator}
-	for action, proof := range map[string]string{"status": v.Status, "wake": v.Wake} {
-		if id, err := verifyPresence(v.PublicKey, action, proof, v.Now); err != nil || id != want {
-			t.Fatalf("%s: %v", action, err)
+	key := base64.RawURLEncoding.EncodeToString(pub)
+	claims := map[string]any{"aud": "zagent.management.channel-presence.v1", "purpose": "status", "channel": "chat", "subject": "alice", "iat": 100, "exp": 160}
+	for _, extra := range []bool{false, true} {
+		if extra {
+			claims["agent"] = "bob"
 		}
-	}
-	for _, bad := range []struct {
-		action, proof string
-		now           int64
-	}{
-		{"status", v.Wake, v.Now}, {"wake", v.Status, v.Now}, {"wake", v.WrongAudience, v.Now}, {"wake", v.ExtraTarget, v.Now},
-		{"status", v.Status, v.Now + 60}, {"wake", v.Wake + "x", v.Now},
-	} {
-		if id, err := verifyPresence(v.PublicKey, bad.action, bad.proof, bad.now); err == nil || id != (oit.Identity{}) {
-			t.Fatal("invalid presence accepted")
+		proof, err := signedproof.Sign(priv, claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := verifyPresence(key, "status", proof, 115)
+		if extra {
+			if err == nil {
+				t.Fatal("accepted extra target")
+			}
+			continue
+		}
+		if err != nil || id != (principal.Identity{Channel: "chat", Subject: "alice"}) {
+			t.Fatal(err)
+		}
+		if _, err = verifyPresence(key, "wake", proof, 115); err == nil {
+			t.Fatal("wrong purpose")
+		}
+		if _, err = verifyPresence(key, "status", proof, 160); err == nil {
+			t.Fatal("expired")
 		}
 	}
 }

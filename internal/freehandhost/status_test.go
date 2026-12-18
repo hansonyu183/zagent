@@ -8,7 +8,7 @@ import (
 
 	"github.com/hansonyu183/zagent/internal/freehandhost"
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/hansonyu183/zagent/internal/principal"
 	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,7 +25,7 @@ func TestPersonalWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	user := oit.Identity{Ledger: "trial", Operator: "worker"}
+	user := principal.Identity{Channel: "trial", Subject: "worker"}
 	check := func(got sandbox.FreehandState, err error, want sandbox.FreehandState) {
 		t.Helper()
 		if err != nil || got != want {
@@ -47,7 +47,7 @@ func TestPersonalWake(t *testing.T) {
 			t.Fatal(err)
 		}
 	case "cold":
-		if _, err := freehandhost.Wake(ctx, db, oit.Identity{Ledger: "trial", Operator: "manager"}); !errors.Is(err, governance.Forbidden) {
+		if _, err := freehandhost.Wake(ctx, db, principal.Identity{Channel: "trial", Subject: "manager"}); !errors.Is(err, governance.Forbidden) {
 			t.Fatal("dedicated binding not denied", err)
 		}
 		state, err := freehandhost.Status(ctx, db, user)

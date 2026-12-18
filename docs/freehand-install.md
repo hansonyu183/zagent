@@ -4,11 +4,9 @@
 
 ## 新建 Agent 的首次安装
 
-仅用于已启用、尚未接入业务、无调度记录和容器的用户 Agent 或独立 Agent。用户 Agent 必须有与治理登记一致的本人有效主绑定。独立 Agent 仍需启用中的负责人，已关联 OIT 时须核实专属绑定。首次绑定和启用不会预建调度行，停用归档留下的调度行不可用于首次安装。先按下方准备空白配额卷与派生镜像，设定管理库 PG 环境、ZAGENT_SOCKET、ZAGENT_IMAGE（镜像 ID）及 ZAGENT_FREEHAND_GATEWAY。在仓库根目录运行 `go run ./cmd/zagent-first-install -agent bot -disk 256 -version 1`，按实际卷大小（MiB）和治理 configuration 的 desiredVersion 填写。默认 1 CPU、512 MiB，可用 -cpus 和 -memory 指定。
+用户 Agent 只需平台启用，独立 Agent 还要求负责人启用。安装前核对沙箱归属、配置及版本。渠道探测按 principal.Identity 对应的渠道和账号实时解析本人，检查授权后才能唤醒或读取。
 
 所有沙箱创建共用暂存名 `za-stage-<Agent>`，普通创建即刻改为正式名。首次安装命令独占新调度行，拒绝已有目标和非空工作区。仅安装事务按新容器 ID 访问，InstallPaused 提交后才改名为 `zagent-<Agent>`。收到含 appliedVersion 的回读回执后再接入业务。失败须核查暂存名、正式名、工作区与登记，禁止直接改名放行。在线更新仍需下述排空条件。
-
-隔离回放使用独占空引擎、256 MiB 的 za-data-bot 新卷、上述镜像设置及 OIT_SRC 指向本地 oit-go，预留 127.0.0.1:18737 后运行 `python3 -B -m tests.runtime.first_install`。用户路径改用空白 256 MiB 的 za-data-alice 卷，执行 `python3 -B -m tests.runtime.user_install`。先核实解绑后的用户无法安装，再在新隔离库用同一命令安装用户 Agent（`-agent alice`），回读生效版本。
 
 ## 已停机的专用沙箱更新
 
@@ -32,15 +30,11 @@
 
 ## 本人沙箱状态与唤醒
 
-D 每次核实在线员工证明、受众及对应动作后，以已认证的 `oit.Identity` 调用 `freehandhost.Status(ctx, platform, id)` 或 `freehandhost.Wake(ctx, platform, id)`。两者复用本人解析和已生效安装核验，不接收目标、正文或消息 ID。Status 不启动或续期，Wake 按调度策略启动或续期。错误时不使用返回状态。
-
 `Running` 只表示当前容器运行。另有 `AdapterReady` 表示本次在容器内找到 Freehand 命令，适配器只读校验挂载快照的模型、网关、摘要成功且运行锁可用。未获得就绪时等待。探测不预留轮次，不证明渠道可达、来源有权或推理成功。渠道仍须单独核验入口并直接交付。
 
 在首次安装的隔离条件下改用空白 256 MiB 的 za-data-alice 卷，执行 `python3 -B -m tests.runtime.wake`。唤醒验收夹具独占新建用户沙箱并调用 InstallPaused。
 
 ## 受信宿主的本地入口探测
-
-[local.Host](../internal/freehandhost/local/probe.go) 由宿主配置 C 的 firstsend.Receiver 和入口现权检查 CheckEntry。Receiver 使用独立的 Inbox 库、同一平台池的 freehandhost.Command、消息公钥及 CheckSource。对每次已认证身份调用 `entry, err := host.Probe(ctx, id)`。与 [oit-go Channel.Probe](https://github.com/hansonyu183/oit-go/blob/a3693f011fc3feaf6fbbdce72f756dbafdf294d8/docs/channel-dispatch.md) 对接时保留以下区别。
 
 - 错误时不可用或拒绝，不能推断冷态。仅核实本人、入口策略和安装后，已停止容器返回两个 nil。由渠道按原规则处理唤醒，之后重新探测。
 - 返回接收器时仅证明本地检查通过。探测复用 Status 的安装与运行检查，并在私有库核对收件表访问、写权限及去重索引。宿主可立即使用返回副本上的 DeliverPrepared 或 Read，各自仍须相应证明、同一身份与目标、入口现权和来源复核。不得缓存或将接收器及连接池交给渠道。

@@ -102,7 +102,11 @@ type Policy struct {
 }
 
 func (p Policy) AllowsCall(tool string) bool {
-	return p.enabled && decision(p.rules, Check{Resource: "operation:" + tool + ":call"}) == "allow"
+	return p.AllowsOperation(tool, "call")
+}
+func (p Policy) AllowsOperation(tool, operation string) bool {
+	q := Check{Resource: "operation:" + tool + ":" + operation}
+	return p.enabled && resource(q.Resource) && decision(p.rules, q) == "allow"
 }
 
 // AllowsDocument evaluates the same policy snapshot as AllowsCall.

@@ -21,10 +21,10 @@ export async function verifyConfiguration({
     expectedVersion: 0,
   };
   const instruction = { scope, content: "sales-internal", expectedVersion: 0 };
-  await call("instructions", instruction, 403, user);
-  await call("framework", edit, 403, user);
-  await call("configuration", { agent }, 403, user);
-  await call("instruction", { scope }, 403, user);
+  await call("instructions", instruction, 401, user);
+  await call("framework", edit, 401, user);
+  await call("configuration", { agent }, 401, user);
+  await call("instruction", { scope }, 401, user);
   for (const [key, content] of [
     ["enterprise", "enterprise-internal"],
     [scope, instruction.content],

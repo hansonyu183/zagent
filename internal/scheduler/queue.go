@@ -8,9 +8,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/hansonyu183/zagent/internal/abgate"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/sandbox"
+	"github.com/hansonyu183/zagent/internal/toolgate"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -201,13 +201,13 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 	if claim && !free {
 		return nil, nil
 	}
-	// A shared permission can cover distinct AB targets.
+	// A shared permission can cover distinct tool targets.
 	rows, err := tx.Query(ctx, `SELECT id,resource,plan,occurrence,attempt,instance,snapshot,active FROM (
  SELECT DISTINCT ON (p.resource,CASE WHEN g.instance IS NOT NULL THEN b.id END,b.state IN ('running','checking'))
  b.id,p.resource,b.plan,b.occurrence,b.attempt+1 AS attempt,coalesce(g.instance::text,'') AS instance,
  coalesce(g.snapshot,'') AS snapshot,b.state IN ('running','checking') AS active,b.state='verify' AS recovery,p.priority,b.available
  FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
- LEFT JOIN scheduler_ab_scope g USING(agent,plan)
+ LEFT JOIN scheduler_tool_scope g USING(agent,plan)
  WHERE b.agent=$1 AND (($2 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp())
  OR ($3 AND b.state IN ('running','checking')))
  ORDER BY p.resource,CASE WHEN g.instance IS NOT NULL THEN b.id END,active,recovery DESC,p.priority,b.available,b.id
@@ -241,7 +241,7 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 			if !claim {
 				phase = "wake"
 			}
-			if !abgate.Allow(ctx, job.Instance, job.Snapshot, phase, abgate.Batch{Agent: agent, Plan: job.Plan, ID: job.ID, Occurrence: job.Occurrence, Attempt: job.Attempt}) {
+			if !toolgate.Allow(ctx, job.Instance, job.Snapshot, phase, toolgate.Batch{Agent: agent, Plan: job.Plan, ID: job.ID, Occurrence: job.Occurrence, Attempt: job.Attempt}) {
 				continue
 			}
 		}
