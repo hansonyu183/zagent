@@ -5,7 +5,6 @@ cd "$(dirname "$0")/../.."
 case "${1:-identity}" in
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
   payables) export ZA39_PORT=39497 ZA43_PAYABLES=1; suite=(-run '^TestOnlinePayables$' ./internal/oit) ;;
-  dispatch) export ZA39_PORT="${ZA52_PORT:?run tests/oit/dispatch.sh}"; suite=(-tags collaboration -run '^TestPersonnelDispatch$' ./internal/organization) ;;
   monitor)
     export ZA39_PORT=39548 ZA48_MONITOR=1
     suite=(-run '^TestMonitorBatches$' ./tests/oit)

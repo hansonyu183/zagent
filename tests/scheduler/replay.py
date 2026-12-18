@@ -34,19 +34,17 @@ def start(stack, args, env=None):
     return proc
 
 
-def provision(api, size, stack=None, *, receipts=False, owner=None):
+def provision(api, size, stack=None, *, receipts=False):
     def govern(action, **body):
         api("/governance/" + action, body)
 
-    # A supplied collaboration owner already has the fixture's schedule template.
-    if owner is None:
-        rules = {"tool:scheduler": "allow"}
-        if receipts:
-            rules["tool:oit"] = "allow"
-        else:
-            owner = "owner"
-            govern("create", kind="user", id=owner)
-        govern("template", name="schedule", rules=rules)
+    rules = {"tool:scheduler": "allow"}
+    if receipts:
+        rules["tool:oit"] = "allow"
+    else:
+        owner = "owner"
+        govern("create", kind="user", id=owner)
+    govern("template", name="schedule", rules=rules)
     boxes = {}
     for i in range(size):
         agent = f"load{i}"
@@ -102,10 +100,10 @@ def isolate(env):
     os.environ["LC_ALL"] = "C"
 
 
-def attach(stack, size, script, binary, env, *, receipts=False, owner=None):
+def attach(stack, size, script, binary, env, *, receipts=False):
     isolate(env)
     api = login(env)
-    boxes = provision(api, size, stack, receipts=receipts, owner=owner)
+    boxes = provision(api, size, stack, receipts=receipts)
     proc = start(stack, [binary, *client(script)])
     wait(lambda: sql("SELECT to_regclass('scheduler_agents')") == "scheduler_agents")
     observe()

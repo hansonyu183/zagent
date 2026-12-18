@@ -111,7 +111,7 @@ docker image rm za40:linked
 - 首轮通过 /skill-test 选取 Skill，网关核对工具读取的 SKILL.md 正文后指示执行其配套脚本。原生会话首轮调用 receipt，宿主验签成功。撤销工具授权后主命令、pre_bash Hook、Skill 配套脚本、普通脚本、stdio MCP 和启动嵌套 CLI 的父脚本共六次 403，工具历史回读一次成功和六次拒绝。扩展尝试改模型、冒用身份均被拒，子进程环境未见合成模型密钥。嵌套 CLI 本身仅实测指定其他模型失败，退出后由父脚本发起工具请求。
 - 逐请求核对 zagent-quota 的唯一模型和私有 FD 3。变更治理模型后旧快照请求被拒，调低请求上限后返回 quota exhausted，撤销密钥后返回 denied，两次均未交付密钥。沙箱直连与跨 Agent 网关 CONNECT 均失败。回读本 Agent 目标地址摘要对应 32 次建连成功（含应用层拒绝），改 offline 后新增一次 403，网关未收到请求。
 - **模拟推理**。每个测试网关固定服务一个 Agent，通过端口白名单隔离。两轮合计 5 个脚本回答、55 输入和 15 输出。此时治理回读 18 次预留，含 13 次选错模型且结算零 Token，合计 70 Token、测试费率下 140 微元，美元费用未知。无真实供应商推理或账单。
-- **本组范围**。未覆盖生产网关身份认证和供应商对账、[原生插件与真正子代理](#原生插件和子代理入口核查)、管理配置发布或 #46 渠道。嵌套 CLI 只证明同一沙箱的进程路径。此次 OIT 只验会话绑定，不涉及业务读写或长期授权。
+- **本组范围**。未覆盖生产网关身份认证和供应商对账、[原生插件](#原生插件和子代理入口核查)、管理配置发布或 #46 渠道。嵌套 CLI 只证明同一沙箱的进程路径。此次 OIT 只验会话绑定，不涉及业务读写或长期授权。
 
 ### 管理配置到运行时的边界（#40）
 
@@ -140,7 +140,7 @@ docker image rm za40:load
 
 ### 原生插件和子代理入口核查
 
-**验收结论（2026-12-17）**：Freehand 0.1.5 未找到原生插件加载或子代理委派入口。两项均为受限场景，工具撤权、审计、模型限制和身份继承仍未验证。[#40](https://github.com/hansonyu183/zagent/issues/40) 保持开放，受限标注不豁免 [#29](https://github.com/hansonyu183/zagent/issues/29) 的验收要求。上游提供入口后，需在目标镜像中复验。
+**验收结论（2026-12-17）**：Freehand 0.1.5 未找到原生插件加载或子代理委派入口。子代理不开放。原生插件受限，工具撤权、审计、模型限制和身份继承仍未验证。[#40](https://github.com/hansonyu183/zagent/issues/40) 保持开放，受限标注不豁免 [#29](https://github.com/hansonyu183/zagent/issues/29) 的验收要求。上游提供插件入口后，需在目标镜像中复验。
 
 **上游源码复核**（[#117](https://github.com/hansonyu183/zagent/pull/117)）：截至复核时，[PyPI 最新发行版](https://pypi.org/project/freehand-ai/0.1.5/) 为 0.1.5。上游 main 在 `f0e2395` 的 [工具注册](https://github.com/microsoft/FreeHand/blob/f0e2395f46d07c3b55b51c285fd200db9df9979c/src/freehand/runtime/agent.py#L307-L330) 仅包含 `bash`，[ACP 分派](https://github.com/microsoft/FreeHand/blob/f0e2395f46d07c3b55b51c285fd200db9df9979c/src/freehand/acp.py#L285-L313) 仅支持初始化、会话创建、加载、提示和取消。此次只核对源码，未运行上游 main。
 
