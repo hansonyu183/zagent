@@ -1,4 +1,4 @@
-# ZAgent
+# QwenPaw 扩展
 
 项目定位及阅读入口见 README.md。
 
