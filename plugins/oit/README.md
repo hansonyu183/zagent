@@ -26,7 +26,7 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 
 ### 绑定与批量操作
 
-选择账套，使用该账套管理员直接登录 OIT（`POST /api/v1/_session/token`，请求头 `X-OIT-Ledger` 指定账套），将返回的 `token` 和 `csrfToken` 填入 Bearer 和 CSRF 栏。可选读取已启用的组织目录。每行填写 `<Hub 用户完整 ID> <操作员编号>`，点击“更新绑定”。同一账套内用户与操作员一一对应。换人会先撤销旧授权。
+选择账套，使用该账套管理员直接登录 OIT（`POST /api/v1/_session/token`，请求头 `X-OIT-Ledger` 指定账套）。仅向 OIT 发送登录 JSON，`operator` 和 `password` 均为非空字符串。将返回的 `token` 和 `csrfToken` 填入 Bearer 和 CSRF 栏。可选读取已启用的组织目录。每行填写 `<Hub 用户完整 ID> <操作员编号>`，点击“更新绑定”。同一账套内用户与操作员一一对应。换人会先撤销旧授权。
 
 **未勾选用户时，当前账套的批量操作面向全部绑定，包括撤销和解绑。** 只处理部分用户时先勾选。“全部账套批量签发”独立于勾选范围，按已绑定账套分别输入管理员临时凭据，逐账套签发并显示结果。单个账套失败不影响其他账套。
 
