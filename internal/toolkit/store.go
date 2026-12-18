@@ -79,7 +79,7 @@ func release(tool, version string) (string, string, error) {
 
 func next(c Command, i Install) (Install, error) {
 	if c.Action == "deploy" {
-		if c.Tool == DXExcel && c.Mode != "sandbox" {
+		if c.Tool == DXExcel && c.Mode != "sandbox" || c.Tool == Nextcloud && c.Mode != "private" {
 			return i, invalid
 		}
 		if c.Version == "" {
@@ -241,9 +241,12 @@ func (l Library) stage(ctx context.Context, c Command, s State, d Directory, ids
 			delete(updated, agent)
 			continue
 		}
-		if (c.Action == "grant" || old.Version != i.Version) && !d[agent].allows(c.Tool) {
-			err = denied
-			break
+		if c.Action == "grant" || old.Version != i.Version {
+			p := d[agent]
+			if !p.allows(c.Tool) || c.Tool == Nextcloud && !p.NextcloudWriter.configured(agent) {
+				err = denied
+				break
+			}
 		}
 		if old.Version != i.Version {
 			program, ok := programs[i.Version]

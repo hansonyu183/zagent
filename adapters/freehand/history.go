@@ -54,10 +54,13 @@ func (b Inbox) SummarizeAB(ctx context.Context, copies ...HistoryCopy) (HistoryC
 		texts = append(texts, c.text)
 	}
 	data, _ := json.Marshal(texts)
-	reply, err := RunTask(ctx, b.Command(ctx, result.owner.Agent), "仅归纳以下历史回复："+string(data))
+	turn, err := run(ctx, b.Command(ctx, result.owner.Agent), "仅归纳以下历史回复："+string(data), "", func(Progress) {})
 	if err != nil {
 		return HistoryCopy{}, err
 	}
-	result.text = reply
+	if turn.Type == "cancelled" {
+		return HistoryCopy{}, ErrCancelled
+	}
+	result.text = *turn.Reply
 	return result, nil
 }

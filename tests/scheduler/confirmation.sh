@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 scenario=confirmation
 tree=$(git merge-tree --write-tree HEAD a930410f9c5bbf574eda5ea94466537cbf270d4a)
-revision=29df54019e8692fb668f0454d8875a0deccf6f7d
+revision=505ba02552592f23a21960ee8c9caae500086947
 . tests/scheduler/oit.sh
 # As in employee_recovery.sh, preserve the employee decision and one-shot delivery checks.
 cp tests/oit/testdata/employee_test.go internal/management/ab_delivery_test.go

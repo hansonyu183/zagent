@@ -1,6 +1,6 @@
 # Codex 与 Pi 单轮运行时
 
-[#49](https://github.com/hansonyu183/zagent/issues/49) 的[适配器](../adapters/rpc/runtime.py)按镜像选择框架。用户 Agent 和独立 Agent 沿用相同的[单轮消息、事件、取消和退出约定](freehand.md#部署与调用)，启动命令为 `python -I /opt/agent-runtime.py`。调用前必须核实身份、启用状态、沙箱归属和当前权限。渠道不能指定框架、模型或原生会话文件。
+[#49](https://github.com/hansonyu183/zagent/issues/49) 的[适配器](../adapters/rpc/runtime.py)按镜像选择框架。用户 Agent 和独立 Agent 沿用相同的[单轮消息、事件、取消和退出约定](freehand.md#部署与调用)，启动命令为 `python -I /opt/agent-runtime.py`。调用前必须核实身份、启用状态、沙箱归属和当前权限。渠道不能指定框架、模型或原生会话文件。Codex 关闭两版多 Agent 工具，Pi 只开放 bash。禁止通过渠道或工具调用其他 Agent。
 
 部署端将无密钥快照写入 /etc/zagent-runtime.json（root 所有、0444）。以下仅为测试示例。shell 取自[治理](governance.md)对 operation:shell:call 的 check，只有 allow 可启动这一带命令执行能力的配置。配置变化隔离原生 HOME，旧会话不能直接续接。快照与沙箱中的文件均不能代替外部授权。
 
@@ -108,7 +108,7 @@ docker image rm za49:cfg-pi za49:cfg-codex
 
 沿用 [#109 的私有 Inbox 和签名 Receiver](freehand.md#本地单轮接收40供-46-准备) 及同一持久库。宿主在核实镜像、配置、shell 准入和目标后，把 `rpc.Command(socket, containerID)` 赋给 `Inbox.Command`。由[执行入口](../adapters/rpc/command.go)按认证 Agent 复核当前沙箱归属、运行状态及固定容器 ID，直接经标准输入交付。仅支持已运行目标，不安装或唤醒。身份、来源和模型授权仍由受信宿主及网关逐次核实。换框架不得清库重投或把另一框架的会话当成可续接会话。
 
-在独占引擎设置 ZAGENT_SOCKET 及 `DOCKER_HOST=unix://$ZAGENT_SOCKET`，OIT_SRC 指向干净的 oit-go afb98ec，TMPDIR 指向可执行的私有短路径，预留回环端口 18737。运行[签名收件验收](../tests/rpc/inbox.py)。
+在独占引擎设置 ZAGENT_SOCKET 及 `DOCKER_HOST=unix://$ZAGENT_SOCKET`，OIT_SRC 指向干净的 oit-go 505ba02，TMPDIR 指向可执行的私有短路径，预留回环端口 18737。运行[签名收件验收](../tests/rpc/inbox.py)。
 
 ```sh
 for framework in pi codex; do
@@ -210,7 +210,6 @@ ZA49_TEST_FRAMEWORK="$f" ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' "za49:
 
 - 生产网关、真实供应商、已有工作区的跨框架迁移仍待验证。
 - #46 仍需正式 OIT 客户端和渠道传输验收。个人微信、企业微信的身份、直达、唤醒与去重尚未联验。结果未知时只按原 ID 对账，原生线程续接不能证明业务完成。
-- #51 四种组合及撤回见[固定组合联验](../tests/rpc/collaboration.md)。受信宿主在提交登记后用 TaskRuns 运行任务，按任务 UUID、执行方、批次和轮次中断。调用方负责准入和回送前复核。真实员工意图、渠道和 OIT 业务读写未验。
 
 ## 同一 Agent 的 AB 上下文交接
 
@@ -223,4 +222,4 @@ progress, err := freehandhost.HandoffAB(ctx, platform, inbox, appliedTarget, rec
 - `appliedTarget` 取自目标的 governance.ReadConfiguration。宿主替换传入 Inbox 的 Command，在已安装命令的准入事务内比对 Agent、框架、生效版本、摘要，沿用已登记容器、调度及启动代次校验。模型调用在事务外进行。
 - 使用独立私有 Inbox 数据库。受信 Current 每次按原消息及会话认证本人并解析现有绑定，CheckAB 逐单复核来源现权。recent 为上层从最新同步进度选定的原始交付消息，按顺序提供。宿主用原收件指纹、身份、会话和完成回复核对原问，不从模型重建历史。仅处理有 AB 来源的上下文，无法确认来源的内容不得交付。
 - summaries 只能来自受信 Inbox 的 CopyAB、SummarizeAB 或先前交接结果。任一依赖失权则整条剔除，保留项进入新会话前再次核权。progress 是带来源的进程内副本，可供下一次交接使用，不暴露原文读取口。结果未知时先对账，调用本身不负责持久去重。
-- 上层仍需确认最新同步与未决工作、交接目标安装及持久进度、恢复或回退。SaveFramework 仅推进期望配置，UpdateStopped 要求原容器匹配目标镜像，均不能独自完成跨镜像迁移。尚无管理员切换流程调用本入口。[定向验收](../tests/rpc/collaboration.md#56-同一-agent-的上下文交接独立准备)区分已安装目标和隔离回程。
+- 上层仍需确认最新同步与未决工作、交接目标安装及持久进度、恢复或回退。SaveFramework 仅推进期望配置，UpdateStopped 要求原容器匹配目标镜像，均不能独自完成跨镜像迁移。尚无管理员切换流程调用本入口。[定向验收](../tests/rpc/context.md#56-同一-agent-的上下文交接独立准备)区分已安装目标和隔离回程。

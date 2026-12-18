@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func applied(ctx context.Context, tx pgx.Tx, agent string) (governance.Configuration, error) {
+// Applied locks the current governance revision and requires a matching
+// load receipt on the owned container. Also check installation under the schedule lock.
+func Applied(ctx context.Context, tx pgx.Tx, agent string) (governance.Configuration, error) {
 	value, err := governance.ReadConfiguration(ctx, tx, governance.Target{Agent: agent})
 	if err != nil {
 		return governance.Configuration{}, err
@@ -46,7 +48,7 @@ func command(platform *pgxpool.Pool, target *governance.Configuration) func(cont
 	return func(ctx context.Context, agent string) *exec.Cmd {
 		var cmd *exec.Cmd
 		err := pgx.BeginFunc(ctx, platform, func(tx pgx.Tx) error {
-			c, err := applied(ctx, tx, agent)
+			c, err := Applied(ctx, tx, agent)
 			if err != nil {
 				return err
 			}

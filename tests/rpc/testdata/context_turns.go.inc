@@ -13,7 +13,36 @@
 		_, err = dir.Activate(ctx, tx, q)
 		return err
 	}))
-	// INSTALL
+	t.Chdir(os.Getenv("ZA44_ROOT"))
+	check(commit(func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, sandbox.Schema)
+		check(err)
+		_, err = governance.SaveTemplate(ctx, tx, governance.Template{Name: "runtime", Rules: map[string]string{"tool:shell": "allow"}})
+		check(err)
+		_, err = governance.Assign(ctx, tx, governance.Assignment{Scope: "department:test", Template: "runtime"})
+		check(err)
+		_, err = governance.SaveKey(ctx, tx, governance.Key{ID: "local", Provider: "script", Account: "test", Secret: "synthetic"})
+		check(err)
+		_, err = governance.Configure(ctx, tx, governance.Model{Agent: s.Agent, Key: "local", Model: "probe", Rate: 2})
+		check(err)
+		_, err = governance.SaveFramework(ctx, tx, governance.FrameworkEdit{Agent: s.Agent, Framework: "pi", Native: json.RawMessage("{}"), Expected: new(int64)})
+		return err
+	}))
+	first := exec.CommandContext(ctx, os.Getenv("ZA49_FIRST"), "-agent", s.Agent, "-version", "1", "-disk", "256")
+	first.Env = append(os.Environ(), "PGDATABASE="+os.Getenv("ZA39_DATABASE"))
+	first.Stderr = os.Stderr
+	raw, err := first.Output()
+	check(err)
+	var installed sandbox.Installation
+	check(json.Unmarshal(raw, &installed))
+	box := installed.ContainerID
+	defer func() { check(exec.Command("docker", "rm", "-fv", box).Run()) }()
+	network, err := exec.CommandContext(ctx, "docker", "inspect", "-f", "{{.HostConfig.NetworkMode}}", box).Output()
+	check(err)
+	if box == os.Getenv("ZA40_INBOX_BOX") || strings.TrimSpace(string(network)) != "none" {
+		t.Fatal("requester not isolated")
+	}
+	check(exec.CommandContext(ctx, "docker", "exec", box, "touch", "/workspace/check-context").Run())
 
 	// Two recent conversations, a mixed summary and a separable one.
 	clean, err := r.Inbox.SummarizeAB(ctx, b)

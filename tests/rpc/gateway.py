@@ -12,6 +12,9 @@ class Endpoint(Chat, Responses):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         is_codex = self.path == "/v1/responses"
+        if is_codex:
+            names = {tool.get("name", "") for tool in request["tools"]}
+            assert not any("agent" in name or name in {"send_input", "wait"} for name in names)
         history = request["input" if is_codex else "messages"]
         body = json.dumps(request)
         assert body.index("enterprise-test") < body.index("department-test") < body.index("agent-test")

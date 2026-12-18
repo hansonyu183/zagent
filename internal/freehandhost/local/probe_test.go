@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -62,6 +64,10 @@ func TestProbe(t *testing.T) {
 			},
 		},
 	}
+	if phase == "boot" {
+		checkDeliveryBoot(t, ctx, host, id, key)
+		return
+	}
 	if phase == "cold" {
 		if _, err = private.Exec(ctx, freehand.Schema); err != nil {
 			t.Fatal(err)
@@ -86,14 +92,7 @@ func TestProbe(t *testing.T) {
 		}
 		// Exercise the returned C receiver separately with a signed read of an
 		// absent ID. No message is prepared or delivered.
-		now := time.Now().Unix()
-		data, err := json.Marshal(map[string]any{"aud": "zagent.freehand", "purpose": "read", "ledger": id.Ledger, "operator": id.Operator, "messageId": "absent", "conversationId": "test", "iat": now, "exp": now + 30})
-		if err != nil {
-			t.Fatal(err)
-		}
-		encode := base64.RawURLEncoding.EncodeToString
-		payload := encode(data)
-		proof := payload + "." + encode(ed25519.Sign(key, []byte(payload)))
+		proof := sign(t, key, id, "read", "absent", "test", "")
 		if _, err = entry.Read(ctx, "absent", "test", proof); !errors.Is(err, freehand.ErrUnknown) || reads != 1 {
 			t.Fatal("private read not reached", err)
 		}
@@ -107,5 +106,80 @@ func TestProbe(t *testing.T) {
 		}
 	default:
 		t.Fatal(phase)
+	}
+}
+
+func sign(t *testing.T, key ed25519.PrivateKey, id oit.Identity, purpose, mid, cid, digest string) string {
+	t.Helper()
+	now := time.Now().Unix()
+	fields := map[string]any{"aud": "zagent.freehand", "purpose": purpose, "ledger": id.Ledger, "operator": id.Operator, "messageId": mid, "conversationId": cid, "iat": now, "exp": now + 30}
+	if digest != "" {
+		fields["fingerprint"] = digest
+	}
+	data, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	payload := encode(data)
+	return payload + "." + encode(ed25519.Sign(key, []byte(payload)))
+}
+
+func checkDeliveryBoot(t *testing.T, ctx context.Context, host local.Host, id oit.Identity, key ed25519.PrivateKey) {
+	if _, err := host.Receiver.Inbox.DB.Exec(ctx, freehand.Schema); err != nil {
+		t.Fatal(err)
+	}
+	host.Receiver.CheckSource = func(context.Context, freehand.Scope, string, string, string) error { return nil }
+	barrier := func(phase string) {
+		fmt.Println(phase)
+		var ack string
+		if _, err := fmt.Scanln(&ack); err != nil || ack != "ok" {
+			t.Fatal("barrier", phase, err)
+		}
+	}
+	command := host.Receiver.Inbox.Command
+	pause := false
+	host.Receiver.Inbox.Command = func(ctx context.Context, agent string) *exec.Cmd {
+		if pause {
+			barrier("claimed")
+		}
+		return command(ctx, agent)
+	}
+	probe := func() *firstsend.Receiver {
+		r, err := host.Probe(ctx, id)
+		if err != nil || r == nil {
+			t.Fatal("probe", err)
+		}
+		return r
+	}
+	deliver := func(r *firstsend.Receiver, mid string) error {
+		m := freehand.Message{MessageID: mid, ConversationID: mid, Entry: "chat", Text: "cold-marker"}
+		raw, err := json.Marshal(map[string]any{"messageId": mid, "conversationId": mid, "entry": m.Entry, "text": m.Text, "context": map[string]any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.DeliverPrepared(ctx, raw, sign(t, key, id, "deliver", mid, mid, fmt.Sprintf("%x", m.Fingerprint())))
+	}
+	if err := deliver(probe(), "done"); err != nil {
+		t.Fatal(err)
+	}
+	entry := probe()
+	pause = true
+	if err := deliver(entry, "pending"); !errors.Is(err, freehand.ErrUnknown) {
+		t.Fatal("expected unresolved claim", err)
+	}
+	pause = false
+	for _, mid := range []string{"done", "pending"} {
+		text, err := entry.Read(ctx, mid, mid, sign(t, key, id, "read", mid, mid, ""))
+		if mid == "done" && (err != nil || text != "recorded") || mid == "pending" && !errors.Is(err, freehand.ErrUnknown) {
+			t.Fatal("unexpected signed receipt", mid, err)
+		}
+	}
+	barrier("read")
+	if err := deliver(entry, "stale"); err == nil {
+		t.Fatal("stale entry admitted")
+	}
+	if err := deliver(probe(), "fresh"); err != nil {
+		t.Fatal("fresh delivery", err)
 	}
 }
