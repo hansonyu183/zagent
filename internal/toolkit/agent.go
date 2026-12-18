@@ -156,6 +156,8 @@ func (l Library) use(ctx context.Context, c client, action, tool string, input [
 	var result any
 	var digest string
 	switch {
+	case action == "request" && !state.requestable(tool):
+		err = denied
 	case action == "request":
 		result = map[string]string{"requested": tool}
 	case !i.Enabled || !i.Granted || !p.allows(tool):

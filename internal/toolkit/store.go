@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"time"
@@ -69,8 +70,17 @@ func (l Library) Status(ctx context.Context, tool string) (State, error) {
 }
 
 func packaged(tool, version string) bool {
-	_, _, err := release(tool, version)
-	return err == nil
+	info, err := fs.Stat(packages, "packages/"+tool+"/"+version)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func (s State) requestable(tool string) bool {
+	for version := range s.Releases {
+		if packaged(tool, version) {
+			return true
+		}
+	}
+	return false
 }
 
 func release(tool, version string) (string, string, error) {

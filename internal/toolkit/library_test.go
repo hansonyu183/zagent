@@ -34,7 +34,8 @@ func TestDeploymentRequiresVersion(t *testing.T) {
 }
 
 func TestRetiredPackage(t *testing.T) {
-	if packaged("dx-excel", "1") || !packaged("receipt", "1") || !packaged(Nextcloud, "1") {
+	s := State{Releases: map[string]string{"1": "saved"}}
+	if s.requestable("dx-excel") || !s.requestable("receipt") || !packaged(Nextcloud, "1") || packaged("receipt", "3") {
 		t.Fatal("unexpected tool registrations")
 	}
 }
