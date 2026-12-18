@@ -112,7 +112,7 @@ GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/r
 
 仅覆盖恢复的 `tool:oit` 计划，操作固定为 [#80 的 identity-ab-v1 离线 AB 按号只读](oit-offline-ab.md)。授权单位是本次恢复、计划、批次、发生标识和下一领取轮次。OIT 身份下未声明资源或仅声明调度权限的历史计划、未支持的 `operation:oit:*` 均不放行。不可改写资源名来绕过核验。其他资源仍走原平台策略。工具、数据库及宿主账号仅供受信运维使用，不能授予渠道、沙箱或任务作者。
 
-1. 隔离恢复并核实身份，在恢复库重新绑定和显式授权。为每个恢复库使用一个独立的宿主私有目录（同一受信系统账号所有、0700，受信父目录）。恢复、调度和工具进程分别配置同一个绝对 Unix 套接字路径 `ZAGENT_AB_SOCKET`。三个进程不要共享密钥环境。只在独立工具进程中按原绑定服务配置 `OIT_URL`（受信本机 oit-go）、`OIT_AGENT_KEY` 和 `ZAGENT_OIT_SEAL_KEY`（恢复库当前 32 字节密封密钥的十六进制表示）。工具进程的 PGDATABASE 指向恢复库，启动 `go run ./cmd/zagent-ab-check`。不向恢复或调度进程传入工具密钥、会话或单据内容。
+1. 隔离恢复并核实身份，在恢复库重新绑定和显式授权。为每个恢复库使用一个独立的宿主私有目录（同一受信系统账号所有、0700，受信父目录）。恢复、调度和工具进程分别配置同一个绝对 Unix 套接字路径 `ZAGENT_AB_SOCKET`。三个进程不要共享密钥环境。只在独立工具进程中按原绑定服务配置 `OIT_URL`（受信本机 oit-go）、`OIT_DELEGATION_KEY` 和 `ZAGENT_OIT_SEAL_KEY`（恢复库当前 32 字节密封密钥的十六进制表示）。工具进程的 PGDATABASE 指向恢复库，启动 `go run ./cmd/zagent-ab-check`。不向恢复或调度进程传入工具密钥、会话或单据内容。
 2. 仅受信管理员根据当前权威业务记录逐项核实操作、账套、操作员及单号。在恢复库登记下面的目标。禁止从任务正文、主账套、旧快照或在线会话推断。每次导入会生成独立的 recovery_source.instance，旧登记不随备份导入。核对快照、计划、批次 ID 与 occurrence，确认未取消、转出或完成。第一次可领取轮次为历史和当前 attempt 较大值加 2（恢复隔离加 1，领取再加 1）。后续重试按当时的 attempt 加 1 独立核实登记。不能复用旧轮次或更换原业务目标。冻结登记和管理变更，撤销及状态变化仍以工具实时校验为准。
 
 ```sql
@@ -185,4 +185,16 @@ GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" python3 -B tests/r
 
 2026-12-17 在同一物理 Mac 上的两个独立 Linux 虚拟机引擎实测。源平台 PostgreSQL 18.4，目标 Ubuntu 24.04、PostgreSQL 18.7，Docker 29.5.2、Freehand 0.1.5、VersityGW 1.12.0、restic 0.20.0、oit-go ea08acb。快照 c5569a1e6d64。新库来源一致，用户停用、未核权、调度非活动且非常驻，绑定和旧策略分配均为空。工具版本摘要、工具包文件、可移植配置及原镜像 ID 一致，断网独立运行 Freehand 版本检查通过。原策略检查由成功变为 403。核对后仍未启用，新容器保持 created，唤醒返回 409。独立复制 64 KiB 文件，SHA-256 为 ab3e339592009a231470c6986f1f619fd5daedebe934104c640b88201ad466e0，与源容器一致。
 
-此项覆盖新虚拟服务器，未验证异地物理机、NAS、真实云或生产恢复时间。现有调度验收核对旧轮次拒绝、已取消及已完成任务不再执行，归属验收核对负责人变更后拒绝放行。真实协作审批及人员转交仍需 [#51](https://github.com/hansonyu183/zagent/issues/51) 和 [#57](https://github.com/hansonyu183/zagent/issues/57) 提供当前记录与业务入口后联验。
+此项覆盖新虚拟服务器，未验证异地物理机、NAS、真实云或生产恢复时间。现有调度验收核对旧轮次拒绝、已取消及已完成任务不再执行，归属验收核对负责人变更后拒绝放行。
+
+## AB 操作确认消费后的历史恢复（#52，依赖 #67 草稿）
+
+2026-12-17，主线 7227bb3，macOS arm64、Go 1.26.6、PostgreSQL 18.4。查重范围包括 [#90 的平台重启](https://github.com/hansonyu183/zagent/pull/90)、[#67 的等待对账](https://github.com/hansonyu183/zagent/blob/a256123/docs/oit-entry.md)和本页离线 AB 门禁。本次只验消费完成后导入旧平台库。沿用 #90 的合成账套、真实 TestABEmployeeDelivery 和员工签发入口。临时合并树使用 [#67 a256123](https://github.com/hansonyu183/zagent/commit/a25612394440bf631de9cebcdcdf8471ac41049c)，oit-go 29df54019e8692fb668f0454d8875a0deccf6f7d 构建回读 vcs.modified=false。
+
+在空白专用 PostgreSQL 集群设置 PGHOST=127.0.0.1、PGPORT、PGUSER、PGPASSWORD，ZA52_PORT 设为另一个空闲回环端口。TMPDIR 指向本轮短路径私有目录，OIT_SRC 指向本地已有的 oit-go 仓库。运行 `GOPROXY=off tests/recovery/operation.sh`，结束后销毁专用集群和临时目录。脚本从已提交的 HEAD 及上述 D 提交构建一次性副本，原检出不变。
+
+- 同一 west/worker 的 AB-1 只读请求，按原执行键、确认 ID 先核对 waiting，再经员工测试入口签发同意并核对 approved。两处各调用一次 Service.dump。随后原库发放一笔结果，金额 22.50 与独立本人 API、账套 SQL 相符。确认状态 consumed，重放无数据。
+- 原管理实例退出后，两份历史库分别以平台库导出文件的 SHA-256 标记快照，调用 restoreDatabase 导入不同的新库。恢复子进程没有工具密钥。两库 buyer 均停用并隔离，未保留身份、策略分配、执行记录或确认行。备份白名单只保留这两张操作表的结构。
+- 分别对照当前库执行 Reconcile，使用新密封密钥、同一操作员重新登录、授权、关联、启用并重新配置确认策略。管理实例可用时，原确认 ID 和执行键调用 Consume 均返回 Conflict。按原键执行 -resume 和 -deliver 均返回 unavailable，未披露数据，也未补建记录。同参数重新发起请求，得到新执行键、新确认 ID 和未消费的 waiting。当前库仍为 consumed。waiting、approved 两个子测试均通过。
+
+本项只核实数据库快照恢复后的只读操作确认隔离。未重复 restic、整机、性能或故障矩阵。未验证 [#57](https://github.com/hansonyu183/zagent/issues/57) 实际转交。

@@ -105,6 +105,12 @@ func (p Policy) AllowsCall(tool string) bool {
 	return p.enabled && decision(p.rules, Check{Resource: "operation:" + tool + ":call"}) == "allow"
 }
 
+// AllowsDocument evaluates the same policy snapshot as AllowsCall.
+func (p Policy) AllowsDocument(target, action string) bool {
+	q := Check{Resource: "document:" + target + ":" + action}
+	return p.enabled && resource(q.Resource) && decision(p.rules, q) == "allow"
+}
+
 // Policies reads membership and ordered assignments in a single statement.
 func Policies(ctx context.Context, tx pgx.Tx, agents []string) (map[string]Policy, error) {
 	rows, err := tx.Query(ctx, `SELECT a.id,a.department,a.enabled,t.name,t.rules

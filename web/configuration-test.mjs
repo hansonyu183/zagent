@@ -136,7 +136,7 @@ export async function verifyConfiguration({
         .fill("bot");
       await page.getByRole("textbox", { name: /预期版本/ }).fill("1");
       await page
-        .getByRole("textbox", { name: "框架（freehand）" })
+        .getByRole("textbox", { name: "框架（freehand、codex、pi）" })
         .fill("freehand");
       await page.getByRole("textbox", { name: /专属配置 JSON/ }).fill(native);
       const saved = page.waitForResponse(base + "/governance/framework");

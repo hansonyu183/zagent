@@ -30,6 +30,7 @@ var conflict = errors.New("stale or duplicate")
 type execution struct {
 	container string
 	started   time.Time
+	freehand  bool
 }
 
 type Request struct {
@@ -76,7 +77,9 @@ func Allowed(ctx context.Context, tx pgx.Tx, agent, resource string) error {
 	return err
 }
 
-type Queue struct{ DB *pgxpool.Pool }
+type Queue struct {
+	DB *pgxpool.Pool
+}
 
 // Every writer takes the same Agent row lock before checking capacity,
 // authorizations or attempt numbers. The host slot lock serializes final admission across Agents.
@@ -157,6 +160,15 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 			result = b
 			return nil
 		case "tick", "claim":
+			if q.source.freehand {
+				f, c, err := taskDeployment(ctx, tx, agent)
+				if err != nil {
+					return err
+				}
+				if err = f.CheckClient(ctx, tx, agent, c.AppliedVersion, c.Digest, q.source.container, q.source.started); err != nil {
+					return err
+				}
+			}
 			var err error
 			result, err = next(ctx, tx, agent, l, q)
 			return err
@@ -189,7 +201,7 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 	if claim && !free {
 		return nil, nil
 	}
-	// Two plans with the same platform permission can have different AB targets.
+	// A shared permission can cover distinct AB targets.
 	rows, err := tx.Query(ctx, `SELECT id,resource,plan,occurrence,attempt,instance,snapshot,active FROM (
  SELECT DISTINCT ON (p.resource,CASE WHEN g.instance IS NOT NULL THEN b.id END,b.state IN ('running','checking'))
  b.id,p.resource,b.plan,b.occurrence,b.attempt+1 AS attempt,coalesce(g.instance::text,'') AS instance,
@@ -252,8 +264,8 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 		var b Batch
 		err = tx.QueryRow(ctx, `UPDATE scheduler_batches b SET state=CASE WHEN state='verify' THEN 'checking' ELSE 'running' END,attempt=attempt+1,
  expires=clock_timestamp()+$2*interval '1 second',container_id=$3,container_started=$4 FROM scheduler_plans p
- WHERE b.id=$1 AND b.agent=p.agent AND b.plan=p.plan
- RETURNING b.id,b.plan,p.task,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence`, job.ID, l.lease, q.source.container, started).Scan(&b.ID, &b.Plan, &b.Task, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
+ WHERE b.id=$1 AND b.agent=p.agent AND b.plan=p.plan AND b.attempt+1=$5
+ RETURNING b.id,b.plan,p.task,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence`, job.ID, l.lease, q.source.container, started, job.Attempt).Scan(&b.ID, &b.Plan, &b.Task, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
 		return b, err
 	}
 	return nil, nil

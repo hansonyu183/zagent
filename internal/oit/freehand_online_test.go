@@ -29,7 +29,7 @@ func TestFreehandOnline(t *testing.T) {
 	b := Binding{"buyer", Identity{"east", "manager"}}
 	must(t, s.Reserve(ctx, b, User, true))
 	model := browserModel(t)
-	first := browserLogin(t, model, b.Ledger, b.Operator)
+	first := oittest.BrowserLogin(t, model, b.Ledger, b.Operator)
 	token := first["data"].(map[string]any)["token"].(string)
 	must(t, s.Connect(ctx, b, token))
 	cmd, _ := toolCommand(t, db, nil)
@@ -75,7 +75,7 @@ func TestFreehandOnline(t *testing.T) {
 	}
 	sql("DELETE FROM mup_role_priv WHERE role_id='orders' AND priv_obj_id='order_read'")
 	turn("sup", source, args, 403)
-	if signIn(browserLogin(t, model, b.Ledger, b.Operator)).State != "ok" {
+	if signIn(oittest.BrowserLogin(t, model, b.Ledger, b.Operator)).State != "ok" {
 		t.Fatal("re-login")
 	}
 	after := turn("sup", "", nil, 200)
@@ -86,14 +86,16 @@ func TestFreehandOnline(t *testing.T) {
 	if !bytes.Contains(preview.Result, []byte("AB-20260102-001")) {
 		t.Fatal("preview")
 	}
-	if signIn(browserLogin(t, model, b.Ledger, "worker")).State != "denied" {
+	if signIn(oittest.BrowserLogin(t, model, b.Ledger, "worker")).State != "denied" {
 		t.Fatal("foreign operator accepted")
 	}
 	turn("sup", "", nil, 503)
 	t.Log("real Freehand: module catalog, source API/SQL, revocation, re-login and AB preview")
 }
 
-func agentLogin(t *testing.T, path string, b Binding, first map[string]any, env ...string) (func(any) onlineOutput, func(string, string, map[string]string, int) onlineOutput) {
+type agentTurn func(module, tool string, args map[string]string, want int, supplier ...string) onlineOutput
+
+func agentLogin(t *testing.T, path string, b Binding, first map[string]any, env ...string) (func(any) onlineOutput, agentTurn) {
 	t.Helper()
 	cmd := exec.Command(path, "-freehand-online", b.Agent, b.Ledger, b.Operator)
 	cmd.Env = append(toolEnv(), "ZAGENT_SOCKET="+os.Getenv("ZA43_SOCKET"))
@@ -103,13 +105,16 @@ func agentLogin(t *testing.T, path string, b Binding, first map[string]any, env 
 		t.Fatal("initial sign-in")
 	}
 	mode := "first"
-	turn := func(module, tool string, args map[string]string, want int) onlineOutput {
+	turn := func(module, tool string, args map[string]string, want int, supplier ...string) onlineOutput {
 		t.Helper()
 		q := map[string]any{"ledger": b.Ledger, "module": module, "action": "catalog"}
 		if tool != "" {
 			q["action"] = "call"
 			q["tool"] = tool
 			q["arguments"] = args
+		}
+		if len(supplier) > 0 {
+			q["supplier"] = supplier[0]
 		}
 		raw, err := json.Marshal(q)
 		must(t, err)

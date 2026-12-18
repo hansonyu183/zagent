@@ -99,9 +99,8 @@ func resolve(ctx context.Context, tx pgx.Tx, agent string, q Request) error {
 	case "recheck":
 		from, state = "held", "verify"
 	}
-	return changed(tx.Exec(ctx, `UPDATE scheduler_batches SET state=$5,available=clock_timestamp(),
- progress=coalesce(nullif($6,''),progress)
- WHERE agent=$1 AND id=$2 AND attempt=$3 AND state=$4`, agent, q.ID, q.Attempt, from, state, q.Progress))
+	return changed(tx.Exec(ctx, `UPDATE scheduler_batches SET state=$2,available=clock_timestamp(),
+ progress=coalesce(nullif($3,''),progress) WHERE id=$1 AND agent=$4 AND attempt=$5 AND state=$6`, q.ID, state, q.Progress, agent, q.Attempt, from))
 }
 
 func cancel(ctx context.Context, tx pgx.Tx, agent string, q Request) error {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,28 +14,6 @@ import (
 
 	"github.com/hansonyu183/zagent/tests/oit"
 )
-
-// The trusted sign-in adapter alone sees the browser envelope and response header.
-func browserLogin(t *testing.T, model, ledger, operator string) map[string]any {
-	t.Helper()
-	body, err := json.Marshal(map[string]string{"ledgerId": ledger, "identifier": operator, "password": "abc123"})
-	must(t, err)
-	req, err := http.NewRequest("POST", oittest.Server+"/api/v1/_session/signin", bytes.NewReader(body))
-	must(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-OIT-Ledger", ledger)
-	req.Header.Set("X-OIT-Model-Version", model)
-	res, err := http.DefaultClient.Do(req)
-	must(t, err)
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		t.Fatalf("browser login HTTP %d", res.StatusCode)
-	}
-	var envelope map[string]any
-	must(t, json.NewDecoder(res.Body).Decode(&envelope))
-	envelope["model"] = res.Header.Get("X-OIT-Model-Version")
-	return envelope
-}
 
 func TestLoginCatalog(t *testing.T) {
 	if os.Getenv("ZA43_LOGIN") == "" {
@@ -49,7 +26,7 @@ func TestLoginCatalog(t *testing.T) {
 	b := Binding{"buyer", Identity{"za35", "reader"}}
 	must(t, s.Reserve(ctx, b, User, true))
 	model := browserModel(t)
-	first := browserLogin(t, model, "za35", "reader")
+	first := oittest.BrowserLogin(t, model, "za35", "reader")
 	data := first["data"].(map[string]any)
 	token := data["token"].(string)
 	must(t, s.Connect(ctx, b, token))
@@ -129,10 +106,17 @@ func TestLoginCatalog(t *testing.T) {
 		if !reflect.DeepEqual(detailRow, one) {
 			t.Fatal("Freehand detail")
 		}
+		result := turn("sup", list, dates, 200, "S1")
+		oracle := exec.Command("python3", "-B", "-m", "unittest", "-v", "test_receipt.Receipt.test_browser_receipts")
+		oracle.Dir = "../../tests/oit"
+		oracle.Env = append(os.Environ(), "ZA45_BROWSER_PORT="+os.Getenv("ZA39_PORT"), "ZA35_PASSWORD=abc123")
+		oracle.Stdin = bytes.NewReader(result.Result)
+		oracle.Stdout, oracle.Stderr = os.Stdout, os.Stderr
+		must(t, oracle.Run())
 	}
 	must(t, s.Authorize(ctx, b, token, data["csrfToken"].(string)))
 	check(first, "ok", "", list, detail, "sup.v_ab.definition", "sup.v_ab.numbering", "sup.v_ab.by-number")
-	other := browserLogin(t, model, "za35", "denied")
+	other := oittest.BrowserLogin(t, model, "za35", "denied")
 	check(other, "denied", "identity")
 	data["token"] = other["data"].(map[string]any)["token"]
 	check(first, "denied", "identity")
@@ -142,10 +126,10 @@ func TestLoginCatalog(t *testing.T) {
 	first["model"] = model
 	data["routes"] = map[string]string{"voucher:AB": "sup/other"}
 	check(first, "denied", "route")
-	changed := browserLogin(t, model, "za35", "reader")
+	changed := oittest.BrowserLogin(t, model, "za35", "reader")
 	changed["data"].(map[string]any)["permissions"] = map[string]any{"administrator": true}
 	check(changed, "denied", "permissions")
-	again := browserLogin(t, model, "za35", "reader")
+	again := oittest.BrowserLogin(t, model, "za35", "reader")
 	check(again, "ok", "", list, detail, "sup.v_ab.definition", "sup.v_ab.numbering", "sup.v_ab.by-number")
 	// Only narrow the private sample provisioned by login_catalog.sh.
 	socket := os.Getenv("ZA43_LOGIN")
@@ -157,7 +141,7 @@ func TestLoginCatalog(t *testing.T) {
 	if r := read(byID); r.State == "ok" || r.Result != nil {
 		t.Fatal("revoked AB disclosed")
 	}
-	fresh := browserLogin(t, model, "za35", "reader")
+	fresh := oittest.BrowserLogin(t, model, "za35", "reader")
 	resources := fresh["data"].(map[string]any)["permissions"].(map[string]any)["resources"].(map[string]any)
 	if _, ok := resources["voucher-type-AB"]; ok {
 		t.Fatal("reader retained AB after re-login")

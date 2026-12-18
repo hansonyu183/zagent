@@ -52,7 +52,7 @@ func TestQueue(t *testing.T) {
  INSERT INTO gov_agents(id,department,enabled) VALUES('a','sales',true);
  INSERT INTO gov_templates VALUES ('work','{"tool:scheduler":"allow","tool:files":"allow"}');
  INSERT INTO gov_assignments VALUES ('agent:a','work');`)
-	s := Queue{db}
+	s := Queue{DB: db}
 	run := func(q Request) any {
 		t.Helper()
 		v, e := s.run(ctx, "a", true, q)
@@ -116,8 +116,8 @@ func TestQueue(t *testing.T) {
 	run(Request{Action: "plan", Plan: "stop", Task: "stop"})
 	tick()
 	boot := time.Now()
-	old := execution{"box", boot}
-	fresh := execution{"box", boot.Add(time.Second)}
+	old := execution{container: "box", started: boot}
+	fresh := execution{container: "box", started: boot.Add(time.Second)}
 	attach := func(source execution) any {
 		t.Helper()
 		reply := s.handle(ctx, "a", false, []byte(`{"action":"claim"}`), source)
@@ -132,7 +132,7 @@ func TestQueue(t *testing.T) {
 		t.Fatal("client supplied execution identity")
 	}
 	tick()
-	for _, source := range []execution{old, {"box", time.Time{}}, {"other", fresh.started}} {
+	for _, source := range []execution{old, {container: "box"}, {container: "other", started: fresh.started}} {
 		if attach(source) != nil {
 			t.Fatal("unproven restart", source)
 		}
@@ -145,7 +145,7 @@ func TestQueue(t *testing.T) {
 		t.Fatal("stale or repeated claim interrupted checking")
 	}
 	report(recovered, "unresolved")
-	if attach(execution{"box", boot.Add(2 * time.Second)}) != nil {
+	if attach(execution{container: "box", started: boot.Add(2 * time.Second)}) != nil {
 		t.Fatal("replayed unresolved operation")
 	}
 	when := time.Now().Add(time.Hour)

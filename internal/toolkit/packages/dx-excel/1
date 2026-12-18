@@ -1,0 +1,65 @@
+#!/bin/sh
+exec python -I -B -c "$(cat <<'PYTHON'
+import gzip
+import hashlib
+import io
+import json
+import os
+from decimal import Decimal
+
+import xlsxwriter
+
+
+def write(dest, ledger, views):
+    # No alternate location, overwrite or on-disk worksheet staging.
+    with xlsxwriter.Workbook(dest, {"in_memory": True}) as book:
+        header = book.add_format({"bold": True, "font_color": "white", "bg_color": "#164C5B"})
+        money = book.add_format({"num_format": "#,##0.00;[Red](#,##0.00);0.00"})
+        for cutoff, parties, bills in views:
+            sheet = book.add_worksheet("截至" + cutoff if cutoff else "当前未结")
+            sheet.set_column("A:E", 20)
+            sheet.freeze_panes(6, 1)
+            sheet.write_row(0, 0, ["账套", "类别", "截止日", "范围", "币种"], header)
+            sheet.write_string(1, 0, ledger)
+            sheet.write_row(1, 1, ["C / DX", cutoff or "当前", "可见供应商未结", "未提供，不折算"])
+            for i, path in enumerate(["books/parties/read", "books/bills/read"], 2):
+                sheet.write(i, 0, "/api/v1/ebm/ebm_rep.pay/" + path)
+
+            sheet.write_string(4, 0, "未结余额，按供应商显示值合计")
+
+            def table(row, label, records):
+                sheet.write_row(row, 0, ["供应商", label, "金额", "已核销", "未结余额"], header)
+                for record in records:
+                    row += 1
+                    sheet.write_string(row, 0, record[0])
+                    sheet.write_number(row, 1, record[1])
+                    sheet.write_row(row, 2, record[2:], money)
+                return row + 1
+
+            total = table(5, "笔数", parties)
+            sheet.write(total, 0, "分组显示值合计", header)
+            sheet.write(total, 1, sum(p[1] for p in parties))
+            sheet.write_row(total, 2, [sum(p[i] for p in parties) for i in range(2, 5)], money)
+            table(total + 1, "账单 ID", bills)
+
+
+def api_rows(records, key):
+    return [(r["PartyID"], r[key], Decimal(r["Amount"]), Decimal(r["Settled"]), Decimal(r["Balance"]))
+            for r in records]
+
+
+line = input()
+if line == "health":
+    print("1 ready")
+else:
+    report = json.loads(gzip.decompress(bytes.fromhex(line)))
+    views = [(v["Through"], api_rows(v["Parties"], "Count"), api_rows(v["Bills"], "BillID"))
+             for v in report["Sheets"]]
+    buf = io.BytesIO()
+    write(buf, report["Ledger"], views)
+    os.umask(0o077)
+    with open("/workspace/finance.xlsx", "xb") as dest:
+        dest.write(buf.getbuffer())
+    print("1", hashlib.sha256(buf.getbuffer()).hexdigest())
+PYTHON
+)"

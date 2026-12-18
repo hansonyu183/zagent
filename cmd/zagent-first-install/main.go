@@ -1,4 +1,4 @@
-// Trusted host only. Publish Freehand on a new or explicitly stopped sandbox.
+// Trusted host only. Publish a governed runtime on a new or explicitly stopped sandbox.
 package main
 
 import (
@@ -28,19 +28,18 @@ func run() error {
 	memory := flag.Int64("memory", 512, "memory limit in MiB")
 	disk := flag.Int64("disk", 0, "fresh quota volume size in MiB")
 	update := flag.Bool("update-stopped", false, "update an installed, stopped sandbox in place")
+	resume := flag.Bool("resume-staged", false, "reload an interrupted, stopped Freehand stage")
 	flag.Parse()
-	if *update {
+	if *update && *resume {
+		return errors.New("choose one update mode")
+	}
+	if *update || *resume {
 		flag.Visit(func(v *flag.Flag) {
 			switch v.Name {
 			case "cpus", "memory", "disk":
 				log.Fatal("resource flags require first installation")
 			}
 		})
-	}
-	f := sandbox.FreehandInstaller{Socket: os.Getenv("ZAGENT_SOCKET"), Image: os.Getenv("ZAGENT_IMAGE"),
-		Gateway: os.Getenv("ZAGENT_FREEHAND_GATEWAY"), Adapter: governance.FreehandAdapter, FrameworkVersion: "0.1.5"}
-	if *version < 1 || f.Socket == "" || f.Image == "" || f.Gateway == "" {
-		return errors.New("missing target, version or trusted deployment settings")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -56,15 +55,12 @@ func run() error {
 	}
 	defer tx.Rollback(ctx)
 	// Lock governance before scheduling, in the same order as message admission.
-	tag, err := tx.Exec(ctx, `SELECT a.id FROM gov_agents a WHERE a.id=$1 AND a.enabled
- AND (a.owner_id IS NOT NULL OR EXISTS (
-   SELECT FROM oit_bindings b JOIN oit_agents o USING(agent)
-   WHERE b.agent=a.id AND b.ledger=a.ledger AND b.operator=a.operator
-     AND b.is_primary AND b.state='active' AND o.kind='user'
- ))
- FOR NO KEY UPDATE OF a`, *agent)
-	if err != nil || tag.RowsAffected() != 1 {
+	if governance.LockInstallTarget(ctx, tx, *agent) != nil {
 		return errors.New("requires an enabled target with applicable bindings")
+	}
+	f, err := governance.DesiredDeployment(ctx, tx, *agent, *version)
+	if err != nil || *version < 1 || f.Socket == "" || f.Image == "" || f.Gateway == "" {
+		return errors.New("missing target, version or trusted deployment settings")
 	}
 	install := func(private context.Context, id string) error {
 		receipt, err = governance.InstallPaused(private, tx, f, *agent, id, *version)
@@ -73,30 +69,25 @@ func run() error {
 		}
 		return nil
 	}
-	var applied int64
-	confirm := func(ctx context.Context) error {
-		err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-			v, err := governance.ReadConfiguration(ctx, tx, governance.Target{Agent: *agent})
-			if err != nil {
-				return err
-			}
-			applied = v.(governance.Configuration).AppliedVersion
-			return nil
-		})
-		if err != nil || applied != receipt.InstalledVersion {
+	confirm := func(ctx context.Context, tx pgx.Tx) error {
+		v, err := governance.ReadConfiguration(ctx, tx, governance.Target{Agent: *agent})
+		if err != nil || v.(governance.Configuration).AppliedVersion != receipt.InstalledVersion {
 			return errors.New("applied version unconfirmed; inspect target")
 		}
-		return nil
+		return governance.LockInstallTarget(ctx, tx, *agent)
 	}
-	if *update {
+	if *update || *resume {
+		if *resume && f.RPC != "" {
+			return errors.New("staged recovery requires Freehand")
+		}
 		var id string
 		err = tx.QueryRow(ctx, `SELECT g.container_id FROM gov_loads g
  JOIN sandbox_installations i USING(agent,container_id,version,digest)
- WHERE g.agent=$1 AND g.version<$2`, *agent, *version).Scan(&id)
+ WHERE g.agent=$1 AND (g.version<$2 OR ($3 AND g.version=$2))`, *agent, *version, *resume).Scan(&id)
 		if err != nil {
-			return errors.New("requires matching prior installation and newer version")
+			return errors.New("requires matching prior installation and applicable version")
 		}
-		err = f.UpdateStopped(ctx, tx, *agent, id, install, confirm)
+		err = f.UpdateStopped(ctx, tx, *agent, id, *resume, install, confirm)
 	} else {
 		if _, err = tx.Exec(ctx, "INSERT INTO sandbox_schedule(agent,active) VALUES($1,true)", *agent); err != nil {
 			return errors.New("requires a new target")
@@ -111,7 +102,7 @@ func run() error {
 			return nil
 		})
 		if err == nil {
-			err = confirm(ctx)
+			err = pgx.BeginFunc(ctx, db, func(read pgx.Tx) error { return confirm(ctx, read) })
 		}
 	}
 	if err != nil {
@@ -120,7 +111,7 @@ func run() error {
 	if err := json.NewEncoder(os.Stdout).Encode(struct {
 		sandbox.Installation
 		Applied int64 `json:"appliedVersion"`
-	}{receipt, applied}); err != nil {
+	}{receipt, receipt.InstalledVersion}); err != nil {
 		return errors.New("receipt unavailable")
 	}
 	return nil

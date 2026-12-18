@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -72,6 +73,12 @@ def codex(peer, config, instructions, sid, load):
     return data["thread"]["id"]
 
 
+def watch_control():
+    # The trusted host keeps stdin open. EOF alone is not a cancellation.
+    if os.read(sys.stdin.fileno(), 1) == b"\x03":
+        os.kill(os.getpid(), signal.SIGINT)
+
+
 def codex_turn(peer, sid, message):
     turn = peer.rpc(
         "turn/start",
@@ -85,6 +92,7 @@ def codex_turn(peer, sid, message):
 
     signal.signal(signal.SIGINT, cancel)
     signal.signal(signal.SIGTERM, cancel)
+    threading.Thread(target=watch_control, daemon=True).start()
     emit("model_call")
     reply = []
     usage = None
@@ -128,6 +136,7 @@ def pi_turn(peer, sid, message):
     signal.signal(signal.SIGINT, cancel)
     signal.signal(signal.SIGTERM, cancel)
     peer.send(type="prompt", message=message)
+    threading.Thread(target=watch_control, daemon=True).start()
     reply = []
     while True:
         event = peer.read()
@@ -193,6 +202,8 @@ request_max_retries = 0
 stream_max_retries = 0
 [features]
 plugins = false
+multi_agent = false
+multi_agent_v2 = false
 shell_snapshot = false
 """)
         args = ["codex", "app-server"]

@@ -55,7 +55,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /governance/sync:
     post:
-      summary: 从当前已获管理权的 OIT 会话同步全部操作员
+      summary: 从当前已获管理权的 OIT 会话刷新操作员与可见员工资料，处理单账套停用和主账套离职
       requestBody:
         required: true
         content:
@@ -558,8 +558,8 @@ components:
       required: [agent, framework, native, expectedVersion]
       properties:
         agent: {type: string}
-        framework: {type: string, enum: [freehand]}
-        native: {type: object, description: 完整无密钥专属配置，字段由 Freehand 适配器校验}
+        framework: {type: string, enum: [freehand, codex, pi]}
+        native: {type: object, description: 完整无密钥专属配置，Freehand 由适配器校验，Codex 和 Pi 仅接受空对象}
         expectedVersion: {type: integer, format: int64, minimum: 0, description: 首次填零，后续使用 desiredVersion}
     Configuration:
       type: object
@@ -567,7 +567,7 @@ components:
       required: [agent, framework, native, model, instructions, desiredVersion, digest]
       properties:
         agent: {type: string}
-        framework: {type: string, enum: [freehand]}
+        framework: {type: string, enum: [freehand, codex, pi]}
         native: {type: object}
         model: {type: string}
         instructions: {type: array, items: {$ref: '#/components/schemas/Instruction'}}

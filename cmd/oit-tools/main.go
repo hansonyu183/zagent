@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
@@ -21,6 +22,7 @@ import (
 )
 
 type host struct {
+	container string
 	release
 	agent    string
 	db       *pgxpool.Pool
@@ -125,6 +127,7 @@ func (h *host) freehand(ctx context.Context) error {
 func (h *host) sandboxClient(ctx context.Context, handle func([]byte) reply) error {
 	socket := os.Getenv("ZAGENT_SOCKET")
 	id, code := sandbox.OwnedID(ctx, socket, h.agent)
+	h.container = id
 	if code != 200 || id == "" {
 		return errors.New("sandbox unavailable")
 	}
@@ -143,13 +146,18 @@ func (h *host) sandboxClient(ctx context.Context, handle func([]byte) reply) err
 	})
 }
 
+var managementCurrent func(*host, context.Context) error
 var managementDeliver func(*host, context.Context, string, *json.Encoder) error
 
 func main() {
+	aaCheck := flag.Bool("aa-check", false, "private online AA permission/result verification only: agent ledger operator")
+	monitor := flag.Bool("monitor-online", false, "private online check only: agent ledger operator plan recipient recipient-operator")
+	planCheck := flag.Bool("payable-monitor", false, "private plan check: agent ledger operator plan recipient recipient-operator")
 	agentOnline := flag.Bool("freehand-online", false, "private browser logins for a running sandbox: agent ledger operator")
 	online := flag.Bool("online", false, "private browser sign-in then scoped reads: agent ledger operator module")
 	payables := flag.Bool("payables", false, "online payable sign-in and verified filters on private stdin: agent ledger operator")
 	login := flag.Bool("login-catalog", false, "read trusted browser sign-ins on private stdin: agent ledger module")
+	current := flag.Bool("confirm-current", false, "private confirmation evidence socket and trusted AA input")
 	reference := flag.Bool("ab-reference", false, "serve private AB source checks for trusted hosts")
 	deliver := flag.Bool("deliver", false, "consume one approved AB read on private host stdout: agent request-key")
 	begin := flag.Bool("begin", false, "start one confirmation on private host stdin and return its execution key")
@@ -172,15 +180,19 @@ func main() {
 		return
 	}
 	byKey := *resume || *deliver
-	if *online {
+	if *planCheck || *monitor {
+		if flag.NArg() != 6 || slices.Contains(flag.Args(), "") {
+			log.Fatal("invalid monitor arguments")
+		}
+	} else if *online {
 		if flag.NArg() != 4 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" || (flag.Arg(3) != "sup" && flag.Arg(3) != "ebm") {
 			log.Fatal("expected agent ledger operator and sup or ebm")
 		}
-	} else if *login || *payables || *agentOnline {
+	} else if *aaCheck || *login || *payables || *agentOnline {
 		if flag.NArg() != 3 || flag.Arg(0) == "" || flag.Arg(1) == "" || flag.Arg(2) == "" {
 			log.Fatal("expected agent ledger and module or operator")
 		}
-	} else if *reference {
+	} else if *reference || *current {
 		if flag.NArg() != 0 {
 			log.Fatal("unexpected reference arguments")
 		}
@@ -199,14 +211,18 @@ func main() {
 		log.Fatal("invalid database configuration")
 	}
 	defer db.Close()
-	if *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
+	if *aaCheck || *monitor || *agentOnline || *online || *payables || (*login && flag.Arg(2) != "sup") {
 		service, err := oit.New(ctx, db, os.Getenv("OIT_URL"), nil, nil)
 		h := host{agent: flag.Arg(0), db: db, service: service}
 		if err != nil {
 			log.Fatal("online database unavailable")
 		}
 		in := json.NewDecoder(os.Stdin)
-		if *agentOnline {
+		if *aaCheck {
+			err = out.Encode(h.aaCheck(ctx, flag.Arg(1), flag.Arg(2), in))
+		} else if *monitor {
+			err = h.monitorOnline(ctx, flag.Args(), in, out)
+		} else if *agentOnline {
 			err = h.freehandOnline(ctx, flag.Arg(1), flag.Arg(2), in, out)
 		} else if *online {
 			err = h.serveOnline(ctx, flag.Arg(1), flag.Arg(2), flag.Arg(3), in, out)
@@ -224,11 +240,17 @@ func main() {
 	if err != nil {
 		log.Fatal("invalid encryption key")
 	}
-	service, err := oit.NewToolService(ctx, db, os.Getenv("OIT_URL"), key, os.Getenv("OIT_AGENT_KEY"))
+	service, err := oit.NewToolService(ctx, db, os.Getenv("OIT_URL"), key, os.Getenv("OIT_DELEGATION_KEY"))
 	if err != nil {
 		log.Fatal("authorization unavailable")
 	}
 	h := host{agent: flag.Arg(0), db: db, service: service}
+	if *planCheck {
+		if err := out.Encode(h.monitorPlan(ctx, flag.Args(), json.NewDecoder(os.Stdin))); err != nil {
+			log.Fatal("output failed")
+		}
+		return
+	}
 	if *login {
 		if err := h.loginCatalog(ctx, flag.Arg(1), flag.Arg(2), json.NewDecoder(os.Stdin), out); err != nil {
 			log.Fatal("login catalog failed")
@@ -246,6 +268,12 @@ func main() {
 		if err != nil {
 			log.Fatal("execution storage unavailable")
 		}
+	}
+	if *current {
+		if managementCurrent == nil || managementCurrent(&h, ctx) != nil {
+			log.Fatal("current unavailable")
+		}
+		return
 	}
 	if byKey {
 		if *deliver {

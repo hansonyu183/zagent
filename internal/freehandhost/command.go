@@ -4,20 +4,16 @@ package freehandhost
 
 import (
 	"context"
-	"os"
 	"os/exec"
 
 	"github.com/hansonyu183/zagent/internal/governance"
-	"github.com/hansonyu183/zagent/internal/sandbox"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func installer() sandbox.FreehandInstaller {
-	return sandbox.FreehandInstaller{Socket: os.Getenv("ZAGENT_SOCKET"), Image: os.Getenv("ZAGENT_IMAGE"), Gateway: os.Getenv("ZAGENT_FREEHAND_GATEWAY")}
-}
-
-func applied(ctx context.Context, tx pgx.Tx, agent string) (governance.Configuration, error) {
+// Applied locks the current governance revision and requires a matching
+// load receipt on the owned container. Also check installation under the schedule lock.
+func Applied(ctx context.Context, tx pgx.Tx, agent string) (governance.Configuration, error) {
 	value, err := governance.ReadConfiguration(ctx, tx, governance.Target{Agent: agent})
 	if err != nil {
 		return governance.Configuration{}, err
@@ -35,11 +31,11 @@ func Command(platform *pgxpool.Pool) func(context.Context, string) *exec.Cmd {
 	return func(ctx context.Context, agent string) *exec.Cmd {
 		var cmd *exec.Cmd
 		err := pgx.BeginFunc(ctx, platform, func(tx pgx.Tx) error {
-			c, err := applied(ctx, tx, agent)
+			c, err := Applied(ctx, tx, agent)
 			if err != nil {
 				return err
 			}
-			cmd, err = installer().InstalledCommand(ctx, tx, agent, c.AppliedVersion, c.Digest)
+			cmd, err = governance.Deployment(c.Framework).InstalledCommand(ctx, tx, agent, c.AppliedVersion, c.Digest)
 			return err
 		})
 		if err != nil {
