@@ -5,7 +5,7 @@
 ## 操作约定
 
 - 创建任务使用 gh issue create，多行正文使用 heredoc。
-- 读取任务使用 gh issue view，同时获取评论和标签。
+- 读取任务使用 `gh issue view <编号> --json title,state,body,comments,labels`，同时核对正文、评论和标签。
 - 查询任务使用 gh issue list，按状态和标签过滤。
 - 添加评论使用 gh issue comment。
 - 调整标签前用 `gh label list --limit 100` 核对仓库已有名称。[分类标签](triage-labels.md)和下文的 Wayfinder 标签是命名约定。用 `gh issue edit` 添加或移除已有标签。
