@@ -47,7 +47,7 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 
 - `configure` 传 `url`（不含路径的服务地址）、`client`、`secret`、`version`、`ledgers`（非空且不重复的账套 ID 数组），可选 `default` 指定其中一个账套。
 - 其余操作都传 `ledger` 和 `session`（含 `token`、`csrfToken`）。`directory` 返回组织人员，`bind` 另传 `pairs` 数组，每项含 `user`、`operator`。
-- `issue`、`retry`、`check`、`revoke`、`unbind` 可用 `users` 数组限定 Hub 用户 ID。省略时选中该账套全部绑定，空数组不选中任何人。逐项查看响应中 `bindings` 的状态。
+- `issue`、`retry`、`check`、`revoke`、`unbind` 可用 `users` 数组限定 Hub 用户 ID。省略时选中该账套全部绑定，空数组不选中任何人。响应中的 `bindings` 列出所有账套的现有绑定。按账套和用户核对结果。解绑成功的记录不再返回，撤销结果待确认的记录保留为 `revoke_pending`。
 
 ### Agent 工具
 
