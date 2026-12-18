@@ -30,9 +30,10 @@ var (
 // Secrets are never serialized into the catalog, database or container config.
 type Directory map[string]Principal
 type Principal struct {
-	policy      governance.Policy
-	TokenSHA256 string
-	Keys        map[string]string
+	policy          governance.Policy
+	TokenSHA256     string
+	Keys            map[string]string
+	NextcloudWriter *CloudWriter
 }
 
 func (p Principal) allows(tool string) bool {

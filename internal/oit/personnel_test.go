@@ -1,5 +1,3 @@
-//go:build collaboration
-
 package oit_test
 
 import (
@@ -13,8 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Isolated personnel facts only. A stopped employee file is not a stopped
-// operator or a confirmed departure. Only the operator cases change OIT data.
+// Only the operator cases change OIT data.
 type personnelChange struct {
 	directory              *org.Directory
 	source                 *pgxpool.Pool
@@ -26,7 +23,6 @@ func personnelFixture(t *testing.T, ctx context.Context, db *pgxpool.Pool, ids *
 	t.Helper()
 	c := &personnelChange{kind: kind, ledger: "east", person: org.Person{Operator: "worker", State: org.Active, Top: true}}
 	switch kind {
-	case "employee":
 	case "departure":
 		c.disabled = "east"
 	case "east", "west":
@@ -53,9 +49,6 @@ func personnelFixture(t *testing.T, ctx context.Context, db *pgxpool.Pool, ids *
 func (c *personnelChange) apply(ctx context.Context, db *pgxpool.Pool) error {
 	action := "disable-binding"
 	switch c.kind {
-	case "employee":
-		c.person.EmployeeStopped = true
-		action = "employee-review"
 	case "departure":
 		c.person.ConfirmedDeparture = true
 	default:

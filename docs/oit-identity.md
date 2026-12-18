@@ -14,9 +14,9 @@
 
 ## 独立授权
 
-按 [oit-go #234 实发契约](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/agent-grants.md) 单独启用授权库。工具进程使用 NewToolService，提供受信回环地址、本地 AES 密钥及独立的 oit-go 调用密钥。密钥均不进入数据库、沙箱或日志。Connect 后调用 Authorize，传本人同次登录的 Bearer 与 CSRF。签发前持久化申请，按绑定加锁后幂等签发，AES-GCM 随机 nonce 加密，认证数据绑定 Agent、账套、操作员。签发回执丢失或本地保存失败时，受信工具先按原绑定调用 GrantStatus。absent 或 active 时可重新认证签发或 Stop，revoked 时执行 Stop 清理本地状态。状态本身不授予业务权限。上游密钥轮换后须重新签发。撤销后的原三元组不可恢复。
+按 [oit-go #274 委托契约](https://github.com/hansonyu183/oit-go/blob/505ba02552592f23a21960ee8c9caae500086947/docs/delegation.md) 单独启用授权库。POST /api/v1/_delegation 下的 issue、exchange、status、revoke 使用 X-OIT-Delegation-Key，client 取可信绑定的 Agent ID。切换前按契约迁移并备份授权库，保留撤销记录，禁用旧配置。工具进程使用 NewToolService，提供受信回环地址、本地 AES 密钥及独立的 oit-go 调用密钥。密钥均不进入数据库、沙箱或日志。Connect 后调用 Authorize，传本人同次登录的 Bearer 与 CSRF。签发前持久化申请，按绑定加锁后幂等签发，AES-GCM 随机 nonce 加密，认证数据绑定 Agent、账套、操作员。签发回执丢失或本地保存失败时，受信工具先按原绑定调用 GrantStatus。absent 或 active 时可重新认证签发或 Stop，revoked 时执行 Stop 清理本地状态。状态本身不授予业务权限。上游密钥轮换后须重新签发。撤销后的原三元组不可恢复。
 
-无在线证明时每次换取短令牌并核验身份。传入无效在线证明时直接拒绝。仅接受 identity-ab-v1 的有效回执，按单号读收货需 canReadAB。管理员标记和原始角色数据不能扩权。上游暂未为其他业务、脚本和权限管理提供离线授权，详见 #43。
+无在线证明时每次换取短令牌并核验身份。传入无效在线证明时直接拒绝。常规离线工具仅接受 identity-ab-v1 的有效回执，按单号读收货需 canReadAB。管理员标记和原始角色数据不能扩权。[应付监控](organization.md)另需按绑定审批的独立只读范围。离线令牌不允许写入、使用脚本或管理权限。
 
 ## #29 自动化验收
 
@@ -40,39 +40,27 @@ tests/oit/identity.sh
 
 ### #53 真实 OIT 重启与排队撤权
 
-使用独立 PostgreSQL，设置 PGHOST=127.0.0.1 和专用 PGPORT，预留回环端口 39553。入口在临时目录组合已提交的 HEAD、#122 3c0ff5d 和任务适配器，从 OIT_SRC 临时检出 oit-go 7c31386。分别执行以下命令，每次新建合成库。
+沿用上面的独立 PostgreSQL 和干净 OIT_SRC，预留本机回环端口 39553。分别执行以下命令，每次新建合成库。
 
 ```sh
 tests/oit/identity.sh restart
 ZA53_REVOKE=west tests/oit/identity.sh restart
 ```
 
-[TestQueuedRestart](../internal/oit/restart_test.go) 通过 [Queue.PlanTask](scheduler.md) 为本人固定两个账套各自的操作员、AB 单号和只读资源。RegisterTime 在生成原批次的事务中调用 RegisterTask。先独立读取登记的任务 UUID、批次 ID 和发生时间键，再在每轮领取时比对 TimeClaim 与固定目标。查询参数取自核对后的目标，任务正文不指定单号。测试使用 #39 的真实登录、签发与密钥托管，保持同一 #43 工具进程。两账套先核实目录可用。撤权组在首次领取前，仅通过上游撤销 west，保留本地 active。两组均只停止 oit-go。首次调用断连后由调度器按 network 重新排队。故障控制端通过 SQL 观察两批均回队才启动 oit-go，不重新发计划或通知执行器。
+[TestQueuedRestart](../internal/oit/restart_test.go) 通过 #47 Queue 创建两个单次批次，使用 #39 的真实登录、签发与密钥托管，保持同一 #43 工具进程。两账套先核实目录可用。撤权组在首次领取前，仅通过上游撤销 west，保留本地 active。两组均只停止 oit-go。首次调用断连后由调度器按 network 重新排队。故障控制端通过 SQL 观察两批均回队才启动 oit-go，不重新发计划或通知执行器。
 
 从重启后首次观测 healthz 200 到第二个原批次状态提交，必须在 60 秒内。验收端持续轮询，按原批次和当前领取次数上报。回环观察器逐账套核对换证、本人身份和唯一一次按号读取。旧短令牌在一分钟寿命内须失效。获权结果与独立登录 API 和 SQL 对照。若上游拒绝换证，工具只返回不可用，原批次暂停待核，不能尝试读取。复查上游撤销状态、本地绑定、批次与重复唤醒。
 
-以上两条命令仅验证合成账套、已允许的 identity-ab-v1 只读操作和隔离验收执行器。未覆盖正式框架自动唤醒、平台重启、确认消费或审核写入响应中断。
+本项仅验证合成账套、已允许的 identity-ab-v1 只读操作和隔离验收执行器。未覆盖正式框架自动唤醒、平台重启、确认消费或审核写入响应中断。
 
 ### #53 回队后人员变化
 
-运行 `tests/oit/identity.sh personnel`。四组各用新建隔离库，复用上述双账套执行器。[组织目录](organization.md)先接收正常快照。故障控制端独立查到两批均因断连回队后才发布变化。人员档案和确认离职均为合成事实，操作员停用组还在对应合成账套停用测试操作员。没有接入真实人事源。
+运行 `tests/oit/identity.sh personnel`。三组各用新建隔离库，复用上述双账套执行器。[组织目录](organization.md)先接收正常快照。故障控制端独立查到两批均因断连回队后才发布变化。确认离职均为合成事实，操作员停用组还在对应合成账套停用测试操作员。没有接入真实人事源。
 
 | 排队期间发生的变化 | east 主账套 | west 副账套 |
 | --- | --- | --- |
-| 主账套员工档案停用 | 记录 employee-review，原批次完成 | 原批次完成 |
 | east 操作员停用 | 仅此绑定停用，原批次等待 | 原批次完成 |
 | west 操作员停用 | 原批次完成 | 仅此绑定停用，原批次等待 |
 | 主账套合成确认离职 | 停用绑定，记录 handover | 本地绑定和上游授权仍有效，平台拒绝使用 |
 
 停用绑定先清除密封凭证，离线期间保留待撤销标记。服务恢复后由验收控制端调用现有 RevokeDisabled，独立 SQL 核实上游已撤销、本地待办已清。继续执行的批次重新换证并核实本人，按独立 API 和 SQL 回读。被阻止的账套没有成功换证、业务读取或明细返回。合成离职时整个人员 Agent 被禁用，退避结束后仍无法领取。两批保留 queued、attempt=1，未自动取消或转交，副账套未全局销权。此组不计作成功续办或真实离职验收。
-
-### #53 原批次恢复后由 Freehand 回送本人
-
-在上述隔离条件下运行 `tests/oit/identity.sh restart-freehand`。额外固定 [#132 的 1f480bf](https://github.com/hansonyu183/zagent/blob/1f480bf687483c1ea85f5da6f066f5076901f956/tests/runtime/time_receipt.md)，仅将 internal/taskclient 放进临时组合树。按该版说明用其 tests/runtime/loopback.py 和 host.Dockerfile 构建 za53:host。使用独占空引擎，设置 ZAGENT_SOCKET，准备归属 10001:10001 的空 buyer 配额卷 256 MiB。每次重跑使用全新卷。测试安装正式 Freehand 0.1.5，容器无外网，模型为本地回环。
-
-两账套沿用原计划、批次 ID 和任务 UUID。第 1 轮只读断连，未提交，按 network 退避。第 2 轮将受信领取坐标交给 Client.Run，由客户端核权、提交和运行。模拟完成报告丢失，按 unknown 转 verify。第 3 轮 checking 只对账，不重投。独立核对两条提交引用、换证请求、来源检查、本人 Inbox 和容器调用记录。
-
-- east 仅一次业务读取。私有来源服务另做三次复核，分别覆盖 Inbox 准入、终态回读和 checking 对账。独立本人 API 与账套 SQL 核实 AB-1 金额 11.25，并用该值和原引用核对唯一原生回执的输入指纹。调度仅记录回执键。
-- west 排队后由签发方撤权，本地绑定仍 active。框架请求工具后换证失败，无单据读取或回送。客户端无法确认终态，按 unresolved 保留 held。独立验收端仍能以操作员身份核到同号金额 22.50。
-
-计时从重启探活成功到两批状态落库。领取由隔离夹具驱动，未验常驻调度自动唤醒、外部员工收件、真实模型或跨进程交付恢复。

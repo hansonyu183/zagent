@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/hansonyu183/zagent/tests/oit"
 )
@@ -25,7 +26,20 @@ func TestABReference(t *testing.T) {
 		t.Fatal("accepted unavailable service")
 	}
 	cmd, _ := toolCommand(t, db, key, "-ab-reference")
-	oittest.StartReference(t, cmd, path)
+	must(t, cmd.Start())
+	t.Cleanup(func() {
+		must(t, cmd.Process.Signal(os.Interrupt))
+		must(t, cmd.Wait())
+	})
+	for n := 0; ; n++ {
+		if _, err := os.Stat(path); err == nil {
+			break
+		}
+		if n == 100 {
+			t.Fatal("reference service unavailable")
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
 	ledger := database(t, "_west")
 	if oittest.ReceiptAmount(t, b.Ledger, ledger) != "22.50" {
 		t.Fatal("independent baseline mismatch")

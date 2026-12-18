@@ -1,5 +1,3 @@
-//go:build collaboration
-
 package oit_test
 
 import (
@@ -7,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -19,12 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hansonyu183/zagent/internal/collaboration"
 	"github.com/hansonyu183/zagent/internal/governance"
 	"github.com/hansonyu183/zagent/internal/oit"
 	"github.com/hansonyu183/zagent/internal/scheduler"
 	"github.com/hansonyu183/zagent/tests/oit"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -56,25 +51,7 @@ func (a *trace) observe(res *http.Response) error {
 	return nil
 }
 
-func (a *trace) listen(t *testing.T) string {
-	target, err := url.Parse(oittest.Server)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.ModifyResponse = a.observe
-	proxy.Transport = &http.Transport{DisableKeepAlives: true}
-	observer := httptest.NewServer(proxy)
-	t.Cleanup(observer.Close)
-	return observer.URL
-}
-
-func TestQueuedRestart(t *testing.T) { queuedRestart(t, nil) }
-
-type restartTool func(context.Context, string, string) *exec.Cmd
-type resumeBatch func(scheduler.Batch, scheduler.TimeClaim) scheduler.Request
-
-func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *oit.Service, restartTool) (resumeBatch, func(string, string))) {
+func TestQueuedRestart(t *testing.T) {
 	if os.Getenv("ZA53_RESTART") != "1" || os.Getenv("ZA39_DATABASE") == "" {
 		t.Skip("isolated restart fixture only")
 	}
@@ -95,7 +72,7 @@ func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *o
 		return db
 	}
 	db := open("")
-	_, err := db.Exec(ctx, governance.Schema+scheduler.Schema+collaboration.Schema+scheduler.TaskSchema+`
+	_, err := db.Exec(ctx, governance.Schema+scheduler.Schema+`
  INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES('buyer','test','east','worker',true);
  INSERT INTO gov_templates VALUES('read','{"tool:scheduler":"allow","tool:oit":"allow"}');
  INSERT INTO gov_assignments VALUES('agent:buyer','read');`)
@@ -105,30 +82,26 @@ func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *o
 	must(err)
 	ids, err := oit.NewToolService(ctx, db, oittest.Server, key, oittest.CallerKey)
 	must(err)
+	target, err := url.Parse(oittest.Server)
+	must(err)
 	var seen trace
-	observer := seen.listen(t)
-	command := func(ctx context.Context, arg, endpoint string) *exec.Cmd {
-		if endpoint == "" {
-			endpoint = observer
-		}
-		cmd := exec.CommandContext(ctx, os.Getenv("ZA39_BIN")+"/oit-tools", arg)
-		cmd.Env = append(os.Environ(), "PGDATABASE="+name, "OIT_URL="+endpoint, "OIT_AGENT_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
-		return cmd
-	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = seen.observe
+	proxy.Transport = &http.Transport{DisableKeepAlives: true}
+	observer := httptest.NewServer(proxy)
+	t.Cleanup(observer.Close)
+	cmd := exec.CommandContext(ctx, os.Getenv("ZA39_BIN")+"/oit-tools", "buyer")
+	cmd.Env = append(os.Environ(), "PGDATABASE="+name, "OIT_URL="+observer.URL, "OIT_DELEGATION_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
 	tool := oittest.ToolStream[struct {
 		State string
 		Tools []string
 		Rows  []oit.Receipt
-	}](t, command(ctx, "buyer", ""))
-	tasks := scheduler.Queue{DB: db, RegisterTime: func(ctx context.Context, tx pgx.Tx, agent, plan, occurrence string) (string, error) {
-		task, err := collaboration.RegisterTask(ctx, tx, collaboration.BatchRef{Agent: agent, Plan: plan, Occurrence: occurrence})
-		return task.ID, err
-	}}
+	}](t, cmd)
 	send := func(q scheduler.Request) scheduler.Reply {
 		t.Helper()
 		raw, err := json.Marshal(q)
 		must(err)
-		return tasks.Handle(ctx, "buyer", q.Action == "tick", raw)
+		return (scheduler.Queue{DB: db}).Handle(ctx, "buyer", q.Action == "tick", raw)
 	}
 	queue := func(q scheduler.Request) any {
 		t.Helper()
@@ -139,7 +112,6 @@ func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *o
 		return v.Data
 	}
 	const op = "sup.v_ab.by-number"
-	const resource = "operation:oit:" + op
 	beforeLogin := time.Now()
 	ledgers := []string{"east", "west"}
 	for _, ledger := range ledgers {
@@ -152,13 +124,7 @@ func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *o
 		if r.State != "ok" || !slices.Equal(r.Tools, []string{op}) {
 			t.Fatal("missing original permission")
 		}
-		must(tasks.PlanTask(ctx, b.Agent, scheduler.Request{Plan: ledger, Task: "read receipt", Resource: resource},
-			scheduler.TimeTarget{Ledger: ledger, Operator: b.Operator, Number: "AB-1"}))
-	}
-	var resume resumeBatch
-	var verify func(string, string)
-	if setup != nil {
-		resume, verify = setup(ctx, tasks, ids, command)
+		queue(scheduler.Request{Action: "plan", Plan: ledger, Task: "AB-1", Resource: "operation:oit:" + op})
 	}
 	var change *personnelChange
 	if kind := os.Getenv("ZA53_CHANGE"); kind != "" {
@@ -170,18 +136,11 @@ func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *o
 	}
 	departed := change != nil && change.kind == "departure"
 	queue(scheduler.Request{Action: "tick"})
-	type link struct {
-		id               int64
-		task, occurrence string
-	}
-	original := map[string]link{}
+	original := map[string]int64{}
 	for _, ledger := range ledgers {
-		var l link
-		must(db.QueryRow(ctx, `SELECT b.id,t.id::text,b.occurrence FROM scheduler_batches b
- JOIN collaboration_tasks t USING(agent,plan,occurrence)
- WHERE b.agent='buyer' AND b.plan=$1 AND b.state='queued' AND b.attempt=0
- AND b.collaboration_id=t.id AND b.id=t.batch_id`, ledger).Scan(&l.id, &l.task, &l.occurrence))
-		original[ledger] = l
+		var id int64
+		must(db.QueryRow(ctx, "SELECT id FROM scheduler_batches WHERE plan=$1 AND state='queued' AND attempt=0", ledger).Scan(&id))
+		original[ledger] = id
 	}
 	if revoke {
 		oittest.RevokeAtIssuer(t, "west", "buyer", "worker")
@@ -262,28 +221,11 @@ func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *o
 			continue
 		}
 		b := item.Data.(scheduler.Batch)
-		// Recheck the original coordinates before passing the claim to either path.
-		claim, err := tasks.TimeClaim(ctx, "buyer", b.ID, b.Attempt)
-		must(err)
 		ledger := b.Plan
-		l := original[ledger]
-		if _, finished := results[ledger]; finished || b.ID != l.id || claim.TaskID != l.task || claim.Occurrence != l.occurrence ||
-			claim.Plan != ledger || claim.Resource != resource ||
-			claim.Target != (scheduler.TimeTarget{Ledger: ledger, Operator: "worker", Number: "AB-1"}) {
-			t.Fatal("unexpected task, target or submission state")
+		if _, finished := results[ledger]; b.ID != original[ledger] || b.State != "running" || b.Task != "AB-1" || finished {
+			t.Fatal("unexpected batch")
 		}
-		if resume != nil && b.Attempt > 1 {
-			report := resume(b, claim)
-			queue(report)
-			if report.Action != "unknown" {
-				results[ledger] = nil
-			}
-			continue
-		}
-		if claim.State != "running" || claim.Reference != "" {
-			t.Fatal("read after submit")
-		}
-		r := tool(map[string]string{"action": "call", "module": "sup", "ledger": claim.Target.Ledger, "tool": op, "number": claim.Target.Number})
+		r := tool(map[string]string{"action": "call", "module": "sup", "ledger": ledger, "tool": op, "number": b.Task})
 		report := scheduler.Request{ID: b.ID, Attempt: b.Attempt}
 		if r.State != "ok" && (len(r.Rows) != 0 || len(r.Tools) != 0) {
 			t.Fatal("data on failure")
@@ -346,15 +288,14 @@ func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *o
 	if oldStatus != 401 && oldStatus != 403 {
 		t.Fatal("old proof survived")
 	}
-	var checkpoint, delivered string
 	grants := open("_grants")
 	for _, ledger := range ledgers {
 		disabled := change != nil && change.disabled == ledger
 		issuerOnly := revoke && ledger == "west"
 		var revoked bool
-		must(grants.QueryRow(ctx, "SELECT revoked_at IS NOT NULL FROM oit_agent.binding WHERE agent='buyer' AND ledger=$1 AND operator_id='worker'", ledger).Scan(&revoked))
+		must(grants.QueryRow(ctx, "SELECT revoked_at IS NOT NULL FROM oit_delegation.binding WHERE client='buyer' AND ledger=$1 AND operator_id='worker'", ledger).Scan(&revoked))
 		want := "done"
-		paths := []string{"/api/v1/_agent/exchange", "/api/v1/_session", "/api/v1/sup/v_ab/by-number/AB-1"}
+		paths := []string{"/api/v1/_delegation/exchange", "/api/v1/_session", "/api/v1/sup/v_ab/by-number/AB-1"}
 		state, attempt := "active", 2
 		if disabled {
 			state = "disabled"
@@ -368,14 +309,11 @@ func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *o
 		case disabled:
 			want, paths = "waiting", nil
 		case issuerOnly:
-			want, paths = "waiting", []string{"/api/v1/_agent/exchange denied"}
+			want, paths = "waiting", []string{"/api/v1/_delegation/exchange denied"}
 		}
 		if want == "done" || issuerOnly {
 			amount := oittest.ReceiptAmount(t, ledger, open("_"+ledger))
-			if resume != nil && !issuerOnly {
-				delivered = amount
-			}
-			if resume == nil && want == "done" && (len(results[ledger]) != 1 || results[ledger][0] != (oit.Receipt{Source: oit.Identity{Ledger: ledger, Operator: "worker"}, Number: "AB-1", NativeAmount: amount})) {
+			if want == "done" && (len(results[ledger]) != 1 || results[ledger][0] != (oit.Receipt{Source: oit.Identity{Ledger: ledger, Operator: "worker"}, Number: "AB-1", NativeAmount: amount})) {
 				t.Fatal("wrong source or amount")
 			}
 			t.Logf("%s independent API/SQL %s", ledger, amount)
@@ -389,31 +327,16 @@ func queuedRestart(t *testing.T, setup func(context.Context, scheduler.Queue, *o
 		if !slices.Equal(calls, paths) {
 			t.Fatalf("%s unexpected post-restart sequence %v", ledger, calls)
 		}
-		ref, evidence := "", ""
-		l := original[ledger]
-		if resume != nil {
-			attempt = 3
-			ref = fmt.Sprintf("ab:%s:%d", l.task, l.id)
-			if issuerOnly {
-				want, evidence = "held", "no terminal receipt"
-			} else {
-				checkpoint, evidence = ref, ref
-			}
-		}
 		var ok bool
 		must(db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM scheduler_batches b JOIN oit_bindings o USING(agent)
- JOIN collaboration_tasks t ON b.collaboration_id=t.id AND b.id=t.batch_id
- WHERE b.id=$1 AND b.plan=$2 AND t.id::text=$7 AND b.occurrence=$8 AND o.ledger=$2 AND o.state=$4 AND b.state=$3 AND b.attempt=$5 AND b.network_count=1
- AND (o.sealed IS NULL)=$6 AND o.grant_requested<>$6 AND b.evidence=$9 AND b.operation_ref=$10
+ WHERE b.id=$1 AND b.plan=$2 AND o.ledger=$2 AND o.state=$4 AND b.state=$3 AND b.attempt=$5 AND b.network_count=1
+ AND (o.sealed IS NULL)=$6 AND o.grant_requested<>$6 AND b.evidence='' AND b.operation_ref=''
  AND b.progress=CASE WHEN b.state='waiting' THEN 'authorization unavailable' ELSE '' END
- AND (b.state<>'queued' OR b.available<=clock_timestamp()))`, l.id, ledger, want, state, attempt, disabled, l.task, l.occurrence, evidence, ref).Scan(&ok))
+ AND (b.state<>'queued' OR b.available<=clock_timestamp()))`, original[ledger], ledger, want, state, attempt, disabled).Scan(&ok))
 		if !ok {
 			t.Fatal("original attempt history or binding mismatch")
 		}
-		t.Logf("%s original batch %d UUID retained, %s, binding %s, revoked %t, calls %d", ledger, l.id, want, state, revoked, len(calls))
-	}
-	if verify != nil {
-		verify(checkpoint, delivered)
+		t.Logf("%s original batch %d %s, binding %s, revoked %t, calls %d", ledger, original[ledger], want, state, revoked, len(calls))
 	}
 	if !departed {
 		queue(scheduler.Request{Action: "tick"})

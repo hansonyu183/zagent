@@ -126,7 +126,7 @@ func toolCommand(t *testing.T, db *pgxpool.Pool, key []byte, args ...string) (*e
  INSERT INTO gov_assignments VALUES('agent:buyer','reader')`)
 	must(t, err)
 	cmd := exec.Command(dir+"/oit-tools", args...)
-	cmd.Env = append(toolEnv(), "OIT_AGENT_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
+	cmd.Env = append(toolEnv(), "OIT_DELEGATION_KEY="+oittest.CallerKey, "ZAGENT_OIT_SEAL_KEY="+hex.EncodeToString(key))
 	return cmd, stop
 }
 

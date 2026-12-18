@@ -1,40 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ ${1:-} == restart || ${1:-} == restart-freehand ]]; then
-  repo=$(cd "$(dirname "$0")/../.." && pwd)
-  export ZA52_PORT=39553
-  source "$(dirname "$0")/../recovery/integration.bash" 3c0ff5d4e804cfce4d8ed3ea3c742b25e6feb133 7c31386c0200c1d895a436dac12e310b9c5b155e
-  cp tests/recovery/testdata/task.go internal/scheduler/task.go
-  export ZA53_TEST=TestQueuedRestart
-  if [[ $1 == restart-freehand ]]; then
-    export ZA53_TEST=TestFreehandRestart ZA53_REVOKE=west
-    [[ -z ${ZA53_CHANGE:-} && -S ${ZAGENT_SOCKET:?dedicated engine required} ]]
-    export DOCKER_HOST="unix://$ZAGENT_SOCKET" ZAGENT_FREEHAND_GATEWAY=https://gateway.test/v1
-    unset DOCKER_CONTEXT
-    [[ -z $(docker ps -aq) ]]
-    ZAGENT_IMAGE=$(docker image inspect -f '{{.Id}}' za53:host)
-    export ZAGENT_IMAGE
-    git -C "$repo" archive 1f480bf687483c1ea85f5da6f066f5076901f956 internal/taskclient | tar -xf -
-    cp tests/oit/testdata/freehand_restart.go internal/oit/freehand_restart_test.go
-  fi
-  go vet -tags collaboration ./internal/oit
-  tests/oit/identity.sh registered | tee "$tmp/result"
-  grep -q "^--- PASS: $ZA53_TEST " "$tmp/result"
-  exit 0
-fi
 cd "$(dirname "$0")/../.."
 : "${PGHOST:?use an isolated local PostgreSQL instance}"
 case "${1:-identity}" in
   personnel)
-    for change in employee east west departure; do
+    for change in east west departure; do
       ZA53_CHANGE="$change" tests/oit/identity.sh restart
     done
     exit 0
     ;;
-  registered) export ZA39_PORT="${ZA52_PORT:?run tests/oit/identity.sh restart}" ZA53_RESTART=1; suite=(-tags collaboration -run "^${ZA53_TEST}$" ./internal/oit) ;;
+  restart) export ZA39_PORT=39553 ZA53_RESTART=1; suite=(-run '^TestQueuedRestart$' ./internal/oit) ;;
   identity) export ZA39_PORT=39319; suite=(./internal/oit) ;;
   payables) export ZA39_PORT=39497 ZA43_PAYABLES=1; suite=(-run '^TestOnlinePayables$' ./internal/oit) ;;
-  dispatch) export ZA39_PORT="${ZA52_PORT:?run tests/oit/dispatch.sh}"; suite=(-tags collaboration -run '^TestPersonnelDispatch$' ./internal/organization) ;;
   monitor)
     export ZA39_PORT=39548 ZA48_MONITOR=1
     suite=(-run '^TestMonitorBatches$' ./tests/oit)
@@ -97,12 +74,6 @@ elif [[ ${1:-identity} == sandbox ]]; then
   export ZA43_CONTAINER="$container"
 fi
 databases=("$db" "${db}_grants")
-if [[ ${ZA53_TEST:-} == TestFreehandRestart ]]; then
-  databases+=("${db}_inbox")
-  go build -o "$tmp/" ./cmd/zagent-first-install
-  # The installed runtime validator resolves its adapter from the repository root.
-  go test -race -tags collaboration -c -o "$tmp/driver" ./internal/oit
-fi
 if [[ ${1:-} != login ]]; then databases+=("${db}_east" "${db}_west"); fi
 for name in "${databases[@]}"; do
   createdb "$name"
@@ -113,9 +84,9 @@ if [[ "${1:-}" == recovery ]]; then
 fi
 psql -XqAt -d "$db" -c 'SELECT version()'
 case "${1:-identity}" in
-  identity|registered|sandbox|agent|freehand|contracts|dx|login|payables|wait|employee-ab|reference)
+  identity|restart|sandbox|agent|freehand|contracts|dx|login|payables|wait|employee-ab|reference)
     export OIT_RELEASE_REPO="$(cd "${OIT_SRC:-../oit-go}" && pwd)"
-    if [[ ${1:-} == registered ]]; then
+    if [[ ${1:-} == restart ]]; then
       go build -race -o "$tmp/" ./cmd/oit-tools
     elif [[ ${1:-} == wait || ${1:-} == employee-ab ]]; then
       go build -race -tags oit_wait -o "$tmp/" ./cmd/oit-tools ./cmd/zagent
@@ -133,7 +104,7 @@ fi
 (cd "${OIT_SRC:-../oit-go}" && go build -mod=readonly -o "$tmp/oit" ./cmd/oit)
 build=$(go version -m "$tmp/oit" | grep -E 'go1\.|vcs\.')
 echo "$build"
-if [[ ${1:-identity} == registered || ${1:-identity} == agent || ${1:-identity} == contracts || ${1:-} == dx || ${1:-} == login || ${1:-} == payables ]]; then
+if [[ ${1:-identity} == restart || ${1:-identity} == agent || ${1:-identity} == contracts || ${1:-} == dx || ${1:-} == login || ${1:-} == payables ]]; then
   grep -Fq "vcs.revision=$(git -C "$OIT_RELEASE_REPO" rev-parse HEAD)" <<<"$build"
   grep -Fq 'vcs.modified=false' <<<"$build"
 fi
@@ -164,10 +135,5 @@ cat >"$tmp/config" <<JSON
 {"id":"west","driver":"postgres","schema":"isolated","dsn":"dbname=${db}_west"}]}
 JSON
 fi
-psql -Xq -d "${db}_grants" -v ON_ERROR_STOP=1 -f "${OIT_SRC:-../oit-go}/internal/agentgrant/schema.sql"
-export ZA39_DATABASE="$db" ZA39_BIN="$tmp"
-if [[ ${ZA53_TEST:-} == TestFreehandRestart ]]; then
-  "$tmp/driver" -test.v -test.run "^$ZA53_TEST$" -test.timeout=100s
-else
-  go test -count=1 -race -v "${suite[@]}"
-fi
+psql -Xq -d "${db}_grants" -v ON_ERROR_STOP=1 -f "${OIT_SRC:-../oit-go}/internal/delegation/schema.sql"
+ZA39_DATABASE="$db" ZA39_BIN="$tmp" go test -count=1 -race -v "${suite[@]}"

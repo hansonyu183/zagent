@@ -90,13 +90,11 @@ func (s *service) history(w http.ResponseWriter, r *http.Request, _ session) {
 	}
 }
 
-func insertOperation(db interface {
+type operationDB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, r *http.Request, user session, code int, status string) (string, error) {
-	actor := "anonymous"
-	if user.operator != "" {
-		actor = fmt.Sprintf("%x", sha256.Sum256([]byte(user.ledger+"\x00"+user.operator)))
-	}
+}
+
+func insertOperation(db operationDB, r *http.Request, user session, code int, status string) (string, error) {
 	action := r.Pattern
 	if action == "/sandboxes/" {
 		agent, verb, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, action), "/")
@@ -110,8 +108,16 @@ func insertOperation(db interface {
 			}
 		}
 	}
+	return logOperation(r.Context(), db, user, action, code, status)
+}
+
+func logOperation(ctx context.Context, db operationDB, user session, action string, code int, status string) (string, error) {
+	actor := "anonymous"
+	if user.operator != "" {
+		actor = fmt.Sprintf("%x", sha256.Sum256([]byte(user.ledger+"\x00"+user.operator)))
+	}
 	var id string
-	err := db.QueryRow(r.Context(), `INSERT INTO management_operations(actor,action,code,status)
+	err := db.QueryRow(ctx, `INSERT INTO management_operations(actor,action,code,status)
  VALUES($1,$2,$3,$4) RETURNING id::text`, actor, action, code, status).Scan(&id)
 	return id, err
 }

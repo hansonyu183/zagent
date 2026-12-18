@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strconv"
 )
 
 func ValidVoucherNumber(number string, limit int) bool {
@@ -23,6 +24,9 @@ type sourceLine struct {
 	RemainingInput     string  `json:"remainingInput"`
 	RemainingStandard  string  `json:"remainingStandard"`
 	RemainingAuxiliary string  `json:"remainingAuxiliary"`
+}
+type numberPreview struct {
+	Number string `json:"number"`
 }
 type receiptDefinition struct {
 	Type      string  `json:"type"`
@@ -60,9 +64,7 @@ func (s *Service) PurchaseRead(ctx context.Context, p BrowserSession, tool strin
 		if len(args) != 1 || !validDay(args["date"]) {
 			return nil, ErrDenied
 		}
-		var preview struct {
-			Number string `json:"number"`
-		}
+		var preview numberPreview
 		if err := read("numbering/"+args["date"], &preview); err != nil {
 			return nil, err
 		}
@@ -119,4 +121,28 @@ func (s *Service) PurchaseRead(ctx context.Context, p BrowserSession, tool strin
 	default:
 		return nil, ErrDenied
 	}
+}
+
+// AASource binds the visible line to the exact original voucher, including
+// when an AA number has been reused.
+func (s *Service) AASource(ctx context.Context, p BrowserSession, q AACheck) (any, error) {
+	line, err := s.PurchaseRead(ctx, p, "sup.v_ab.source", map[string]string{"number": q.SourceNumber, "item": strconv.Itoa(int(q.SourceItemID))})
+	row, ok := line.(sourceLine)
+	if err != nil || !ok || row.VoucherID != int64(q.SourceID) {
+		return nil, ErrDenied
+	}
+	if q.Action != "create-from-aa" {
+		return row, nil
+	}
+	def, err := s.PurchaseRead(ctx, p, "sup.v_ab.definition", nil)
+	d, ok := def.(receiptDefinition)
+	if err != nil || !ok || !d.Material || !d.Enabled {
+		return nil, ErrDenied
+	}
+	preview, err := s.PurchaseRead(ctx, p, "sup.v_ab.numbering", map[string]string{"date": q.Date})
+	n, ok := preview.(numberPreview)
+	if err != nil || !ok || n.Number != q.Number {
+		return nil, ErrDenied
+	}
+	return []any{row, d, n}, nil
 }

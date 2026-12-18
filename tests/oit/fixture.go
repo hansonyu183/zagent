@@ -34,7 +34,7 @@ func Start() error {
 	addr.Close()
 	dir := os.Getenv("ZA39_BIN")
 	upstream = exec.Command(dir+"/oit", "-config", dir+"/config")
-	upstream.Env = append(os.Environ(), "OIT_AGENT_DSN=dbname="+os.Getenv("ZA39_DATABASE")+"_grants", "OIT_AGENT_KEY="+CallerKey)
+	upstream.Env = append(os.Environ(), "OIT_DELEGATION_DSN=dbname="+os.Getenv("ZA39_DATABASE")+"_grants", "OIT_DELEGATION_KEY="+CallerKey)
 	upstream.Stderr = &audit
 	if err := upstream.Start(); err != nil {
 		return err
@@ -88,27 +88,6 @@ func must(t *testing.T, err error) {
 	}
 }
 
-// StartReference waits for the isolated tool socket and owns the server until test cleanup.
-func StartReference(t *testing.T, cmd *exec.Cmd, path string) {
-	t.Helper()
-	must(t, cmd.Start())
-	t.Cleanup(func() {
-		if err := cmd.Process.Signal(os.Interrupt); err != nil {
-			t.Error(err)
-		}
-		must(t, cmd.Wait())
-	})
-	for n := 0; ; n++ {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		if n == 100 {
-			t.Fatal("reference service unavailable")
-		}
-		time.Sleep(30 * time.Millisecond)
-	}
-}
-
 func ToolStream[T any](t *testing.T, cmd *exec.Cmd) func(any) T {
 	t.Helper()
 	in, err := cmd.StdinPipe()
@@ -135,6 +114,16 @@ type acceptanceClient struct {
 }
 
 func (c acceptanceClient) call(path string, body *bytes.Buffer, out any) {
+	c.expect(path, body, out, http.StatusOK)
+}
+
+// ReceiptRefusal is used by the pinned #67 independent access probe.
+func ReceiptRefusal(t *testing.T, ledger string, want int) {
+	t.Helper()
+	LoginAs(t, ledger, "worker").expect("sup/v_ab/by-number/AB-1", &bytes.Buffer{}, nil, want)
+}
+
+func (c acceptanceClient) expect(path string, body *bytes.Buffer, out any, want int) {
 	t := c.t
 	t.Helper()
 	method := "GET"
@@ -146,8 +135,8 @@ func (c acceptanceClient) call(path string, body *bytes.Buffer, out any) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-OIT-Ledger", c.ledger)
 	req.Header.Set("X-OIT-Client", "service")
-	if path == "_agent/revoke" {
-		req.Header.Set("X-OIT-Agent-Key", CallerKey)
+	if path == "_delegation/revoke" {
+		req.Header.Set("X-OIT-Delegation-Key", CallerKey)
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
@@ -155,10 +144,12 @@ func (c acceptanceClient) call(path string, body *bytes.Buffer, out any) {
 	resp, err := http.DefaultClient.Do(req)
 	must(t, err)
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != want {
 		t.Fatalf("%s: HTTP %d", path, resp.StatusCode)
 	}
-	must(t, json.NewDecoder(resp.Body).Decode(out))
+	if out != nil {
+		must(t, json.NewDecoder(resp.Body).Decode(out))
+	}
 }
 
 func LoginAs(t *testing.T, ledger, operator string) acceptanceClient {
@@ -194,10 +185,10 @@ func ReceiptAmount(t *testing.T, ledger string, db *pgxpool.Pool) string {
 // RevokeAtIssuer leaves the platform's cached binding untouched.
 func RevokeAtIssuer(t *testing.T, ledger, agent, operator string) {
 	var body bytes.Buffer
-	must(t, json.NewEncoder(&body).Encode(map[string]string{"agent": agent, "operator": operator}))
+	must(t, json.NewEncoder(&body).Encode(map[string]string{"client": agent, "operator": operator}))
 	c := acceptanceClient{t: t, ledger: ledger}
 	var reply struct{ State string }
-	c.call("_agent/revoke", &body, &reply)
+	c.call("_delegation/revoke", &body, &reply)
 	if reply.State != "revoked" {
 		t.Fatal("issuer revoke failed")
 	}
