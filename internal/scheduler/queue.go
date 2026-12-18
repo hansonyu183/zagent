@@ -30,12 +30,10 @@ var conflict = errors.New("stale or duplicate")
 type execution struct {
 	container string
 	started   time.Time
+	freehand  bool
 }
 
 type Request struct {
-	target                                                    *TimeTarget
-	handoff                                                   *TimeClaim
-	register                                                  func(pgx.Tx) (string, error)
 	source                                                    execution
 	Action, Plan, Task, Text, Kind, Event, Priority, Resource string
 	At                                                        *time.Time
@@ -81,8 +79,6 @@ func Allowed(ctx context.Context, tx pgx.Tx, agent, resource string) error {
 
 type Queue struct {
 	DB *pgxpool.Pool
-	// RegisterTime must bind this exact occurrence in tx and return its UUID.
-	RegisterTime func(ctx context.Context, tx pgx.Tx, agent, plan, occurrence string) (string, error)
 }
 
 // Every writer takes the same Agent row lock before checking capacity,
@@ -127,7 +123,7 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 		case "resume", "reject", "recheck":
 			return resolve(ctx, tx, agent, q)
 		case "tick":
-			if err := s.materialize(ctx, tx, agent); err != nil {
+			if err := materialize(ctx, tx, agent); err != nil {
 				return err
 			}
 		}
@@ -139,19 +135,16 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 				return err
 			}
 		}
-		if q.handoff != nil {
-			return handoff(ctx, tx, agent, q)
-		}
 		switch q.Action {
 		case "plan":
 			return plan(ctx, tx, agent, q)
 		case "cancel":
-			return cancel(ctx, tx, agent, q, host)
+			return cancel(ctx, tx, agent, q)
 		case "status":
 			var b Batch
 			var resource string
 			err := tx.QueryRow(ctx, `SELECT b.id,b.plan,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence,p.resource
- FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan) WHERE coalesce(b.executor,b.agent)=$1 AND b.id=$2`, agent, q.ID).Scan(&b.ID, &b.Plan, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence, &resource)
+ FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan) WHERE b.agent=$1 AND b.id=$2`, agent, q.ID).Scan(&b.ID, &b.Plan, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence, &resource)
 			if err != nil {
 				return err
 			}
@@ -167,6 +160,15 @@ func (s Queue) run(ctx context.Context, agent string, host bool, q Request) (res
 			result = b
 			return nil
 		case "tick", "claim":
+			if q.source.freehand {
+				f, c, err := taskDeployment(ctx, tx, agent)
+				if err != nil {
+					return err
+				}
+				if err = f.CheckClient(ctx, tx, agent, c.AppliedVersion, c.Digest, q.source.container, q.source.started); err != nil {
+					return err
+				}
+			}
 			var err error
 			result, err = next(ctx, tx, agent, l, q)
 			return err
@@ -186,29 +188,29 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 		started = &q.source.started
 	}
 	if _, err := tx.Exec(ctx, `UPDATE scheduler_batches SET state='verify',expires=NULL
- WHERE coalesce(executor,agent)=$1 AND state IN ('running','checking') AND
+ WHERE agent=$1 AND state IN ('running','checking') AND
  (expires<=clock_timestamp() OR (container_id=$2 AND container_started<$3))`, agent, q.source.container, started); err != nil {
 		return nil, err
 	}
 	// Do not hold the global slot lock during external permission checks.
 	var capacity, active, total int
-	if err := tx.QueryRow(ctx, "SELECT count(*) FROM scheduler_batches WHERE coalesce(executor,agent)=$1 AND state IN ('running','checking') AND expires>clock_timestamp()", agent).Scan(&active); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM scheduler_batches WHERE agent=$1 AND state IN ('running','checking') AND expires>clock_timestamp()", agent).Scan(&active); err != nil {
 		return nil, err
 	}
 	free := active < l.slots
 	if claim && !free {
 		return nil, nil
 	}
-	// A shared permission can cover distinct AB targets and collaboration tasks.
-	rows, err := tx.Query(ctx, `SELECT id,resource,plan,occurrence,attempt,instance,snapshot,active,task_id FROM (
- SELECT DISTINCT ON (p.resource,CASE WHEN g.instance IS NOT NULL OR b.collaboration_id IS NOT NULL THEN b.id END,b.state IN ('running','checking'))
+	// A shared permission can cover distinct AB targets.
+	rows, err := tx.Query(ctx, `SELECT id,resource,plan,occurrence,attempt,instance,snapshot,active FROM (
+ SELECT DISTINCT ON (p.resource,CASE WHEN g.instance IS NOT NULL THEN b.id END,b.state IN ('running','checking'))
  b.id,p.resource,b.plan,b.occurrence,b.attempt+1 AS attempt,coalesce(g.instance::text,'') AS instance,
- coalesce(g.snapshot,'') AS snapshot,b.state IN ('running','checking') AS active,coalesce(b.collaboration_id::text,'') AS task_id,b.state='verify' AS recovery,p.priority,b.available
+ coalesce(g.snapshot,'') AS snapshot,b.state IN ('running','checking') AS active,b.state='verify' AS recovery,p.priority,b.available
  FROM scheduler_batches b JOIN scheduler_plans p USING(agent,plan)
  LEFT JOIN scheduler_ab_scope g USING(agent,plan)
- WHERE coalesce(b.executor,b.agent)=$1 AND (($2 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp())
+ WHERE b.agent=$1 AND (($2 AND b.state IN ('queued','verify') AND b.available<=clock_timestamp())
  OR ($3 AND b.state IN ('running','checking')))
- ORDER BY p.resource,CASE WHEN g.instance IS NOT NULL OR b.collaboration_id IS NOT NULL THEN b.id END,active,recovery DESC,p.priority,b.available,b.id
+ ORDER BY p.resource,CASE WHEN g.instance IS NOT NULL THEN b.id END,active,recovery DESC,p.priority,b.available,b.id
  ) AS candidates ORDER BY active DESC,recovery DESC,priority,available,id`, agent, free, !claim)
 	if err != nil {
 		return nil, err
@@ -219,7 +221,6 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 		Attempt                    int64
 		Instance, Snapshot         string
 		Active                     bool
-		TaskID                     string
 	}
 	jobs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[candidate])
 	if err != nil {
@@ -231,14 +232,6 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 				continue
 			}
 			return nil, err
-		}
-		if job.TaskID != "" {
-			if err := checkExecution(ctx, tx, agent, job.Plan, job.Occurrence, job.TaskID, job.ID); err != nil {
-				if errors.Is(err, governance.Forbidden) {
-					continue
-				}
-				return nil, err
-			}
 		}
 		if job.Active {
 			return true, nil
@@ -272,8 +265,7 @@ func next(ctx context.Context, tx pgx.Tx, agent string, l limits, q Request) (an
 		err = tx.QueryRow(ctx, `UPDATE scheduler_batches b SET state=CASE WHEN state='verify' THEN 'checking' ELSE 'running' END,attempt=attempt+1,
  expires=clock_timestamp()+$2*interval '1 second',container_id=$3,container_started=$4 FROM scheduler_plans p
  WHERE b.id=$1 AND b.agent=p.agent AND b.plan=p.plan AND b.attempt+1=$5
- AND b.collaboration_id IS NOT DISTINCT FROM nullif($6,'')::uuid
- RETURNING b.id,b.plan,p.task,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence`, job.ID, l.lease, q.source.container, started, job.Attempt, job.TaskID).Scan(&b.ID, &b.Plan, &b.Task, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
+ RETURNING b.id,b.plan,p.task,b.state,b.scheduled,b.attempt,b.progress,b.operation_ref,b.evidence`, job.ID, l.lease, q.source.container, started, job.Attempt).Scan(&b.ID, &b.Plan, &b.Task, &b.State, &b.Scheduled, &b.Attempt, &b.Progress, &b.Reference, &b.Evidence)
 		return b, err
 	}
 	return nil, nil

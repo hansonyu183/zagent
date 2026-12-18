@@ -1,0 +1,177 @@
+// Test overlay for the pinned management package. Reuse its isolated signer;
+// no business server or employee credentials are involved.
+package management
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hansonyu183/zagent/internal/abgate"
+	hostapi "github.com/hansonyu183/zagent/internal/endpoint"
+	"github.com/hansonyu183/zagent/internal/oit"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestPurchaseConsumption(t *testing.T) {
+	dir := os.Getenv("PGHOST")
+	if !filepath.IsAbs(dir) || dir != os.Getenv("ZA45_ACTION_TEST") || os.Getenv("PGDATABASE") != "za45action" {
+		t.Fatal("private disposable cluster required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := pgxpool.New(ctx, "")
+	must(err)
+	defer db.Close()
+	must(Register(http.NewServeMux(), db, "synthetic"))
+	sign := testChoices(t)
+	t.Setenv("ZAGENT_CONFIRM_CURRENT_SOCKET", filepath.Join(dir, "current"))
+	t.Setenv("ZAGENT_CONFIRM_SOCKET", filepath.Join(dir, "receipts"))
+	t.Setenv("ZAGENT_DECISION_SOCKET", filepath.Join(dir, "decisions"))
+	for path, serve := range map[string]func(context.Context, net.Listener, *pgxpool.Pool) error{"ZAGENT_CONFIRM_SOCKET": ServeReceipts, "ZAGENT_DECISION_SOCKET": ServeDecisions} {
+		l, err := abgate.Listen(os.Getenv(path))
+		must(err)
+		defer l.Close()
+		go serve(ctx, l, db)
+	}
+	var editing atomic.Bool
+	var writes, reads atomic.Int32
+	revision := strings.Repeat("a", 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer synthetic" || r.Header.Get("X-OIT-Ledger") != "east" || r.Header.Get("X-OIT-Client") != "service" {
+			t.Error("wrong actor")
+			w.WriteHeader(403)
+			return
+		}
+		state := "A"
+		if writes.Load() == 1 {
+			state = "B"
+		}
+		row := `{"id":2,"number":"AB-2","state":"` + state + `","lines":[{"sourceVoucherId":1,"sourceItemId":1}]}`
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/sup/v_ab/by-number/AB-2":
+			io.WriteString(w, row)
+		case "GET /api/v1/_session":
+			io.WriteString(w, `{"ledger":"east","operator":"worker","csrfVerified":true}`)
+		case "GET /api/v1/sup/v_ab/sources/AA-1/1":
+			io.WriteString(w, `{"number":"AA-1","itemId":1,"voucherId":1,"remainingInput":"5"}`)
+		case "GET /api/v1/sup/v_ab/2/posting":
+			if writes.Load() == 0 || writes.Load() == 1 && editing.Load() {
+				io.WriteString(w, `{"revision":"`+revision+`","receipt":{"id":2,"number":"AB-2"}}`)
+				return
+			}
+			io.WriteString(w, `{"revision":"`+strings.Repeat("b", 64)+`","receipt":`+row+`}`)
+		case "POST /api/v1/sup/v_ab/permissions", "POST /api/v1/sup/v_ab/results":
+			var q oit.AACheck
+			if json.NewDecoder(r.Body).Decode(&q) != nil || q.Baseline != revision || q.ID != 2 {
+				t.Error("wrong check")
+				w.WriteHeader(400)
+				return
+			}
+			q.Phase = "permission"
+			if r.URL.Path == "/api/v1/sup/v_ab/results" {
+				q.Phase = "result"
+				if (q.Action == "edit") != (string(q.Before) == `{"id":2,"number":"AB-2"}`) {
+					t.Error("missing edit snapshot")
+				}
+				if reads.Add(1) == 1 {
+					w.WriteHeader(503)
+					return
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]string{"verified": q.Phase})
+		case "POST /api/v1/sup/v_ab/2/approve", "PUT /api/v1/sup/v_ab/2":
+			var fields map[string]string
+			if r.Header.Get("X-CSRF-Token") != "csrf" || json.NewDecoder(r.Body).Decode(&fields) != nil || fields["baseline"] != revision || (r.Method == "PUT") != (fields["quantity"] == "3") {
+				t.Error("wrong action")
+			}
+			writes.Add(1)
+			panic(http.ErrAbortHandler)
+		default:
+			t.Error("unexpected route")
+			w.WriteHeader(403)
+		}
+	}))
+	defer srv.Close()
+	_, err = db.Exec(ctx, `INSERT INTO gov_agents(id,department,ledger,operator,enabled) VALUES ('buyer','a','east','worker',true);
+ INSERT INTO gov_templates VALUES ('buy','{"tool:oit":"allow","operation:oit:sup.v_ab.approve":"confirm","operation:oit:sup.v_ab.edit":"confirm"}');
+ INSERT INTO gov_assignments VALUES ('agent:buyer','buy');
+ INSERT INTO oit_agents VALUES ('buyer','user');
+ INSERT INTO oit_bindings(ledger,operator,agent,is_primary,state) VALUES ('east','worker','buyer',true,'active')`)
+	must(err)
+	start := func() (*json.Encoder, *json.Decoder, func()) {
+		cmd := exec.CommandContext(ctx, filepath.Join(dir, "oit-tools"), "-confirm-current")
+		cmd.Env = append(os.Environ(), "OIT_URL="+srv.URL, "OIT_DELEGATION_KEY="+strings.Repeat("aa", 32), "ZAGENT_OIT_SEAL_KEY="+strings.Repeat("bb", 32))
+		cmd.Stderr = os.Stderr
+		w, err := cmd.StdinPipe()
+		must(err)
+		r, err := cmd.StdoutPipe()
+		must(err)
+		must(cmd.Start())
+		return json.NewEncoder(w), json.NewDecoder(r), func() { w.Close(); must(cmd.Wait()) }
+	}
+	in, out, stop := start()
+	defer func() { stop() }()
+	receive := func(state string) string {
+		t.Helper()
+		var v struct{ State, Result string }
+		must(out.Decode(&v))
+		if v.State != state {
+			t.Fatalf("got %s want %s", v.State, state)
+		}
+		return v.Result
+	}
+	for i, action := range []string{"approve", "edit"} {
+		q := oit.AACheck{Phase: "permission", Action: action, Number: "AB-2", ID: 2, Baseline: revision, SourceNumber: "AA-1", SourceID: 1, SourceItemID: 1}
+		if action == "edit" {
+			editing.Store(true)
+			q.Quantity = "3"
+		}
+		original := map[string]any{"Agent": "buyer", "Ledger": "east", "Operator": "worker", "Check": q, "Login": map[string]any{"Model": "oit-application-model-28", "Code": 0, "Data": map[string]any{"Token": "synthetic", "CSRFToken": "csrf", "AbsoluteExpiresAt": time.Now().Add(time.Minute), "Ledger": map[string]string{"ID": "east"}, "Operator": map[string]string{"ID": "worker"}, "Routes": map[string]string{"voucher:AB": "sup/v_ab"}, "Permissions": json.RawMessage(`{"resources":{"voucher-type-AB":{"read":true},"voucher-type-AA":{"read":true}}}`)}}}
+		must(in.Encode(map[string]any{"Mode": "begin", "Original": original}))
+		key := receive("execution")
+		must(in.Encode(key))
+		id := receive("waiting")
+		apply := map[string]string{"Mode": "apply", "Key": key}
+		must(in.Encode(apply))
+		receive("unresolved")
+		if int(writes.Load()) != i {
+			t.Fatal("submitted without approval")
+		}
+		proof := sign(id, oit.Identity{Ledger: "east", Operator: "worker"}, "approved")
+		must(hostapi.SubmitDecision(ctx, strings.NewReader(id+" "+proof)))
+		must(in.Encode(apply))
+		if i == 0 {
+			receive("unresolved")
+			if reads.Load() != 1 || writes.Load() != 1 {
+				t.Fatal("missing readback")
+			}
+			stop()
+			in, out, stop = start()
+			must(in.Encode(map[string]any{"Mode": "verify", "Key": key, "Original": original}))
+		}
+		receive("snapshot-matched")
+		must(in.Encode(apply))
+		receive("unresolved")
+		if int(writes.Load()) != i+1 {
+			t.Fatal("duplicate submission")
+		}
+		must(db.QueryRow(ctx, "SELECT 1 FROM management_confirmations WHERE request_key=$1 AND state='consumed'", key).Scan(nil))
+	}
+}

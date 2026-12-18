@@ -14,9 +14,9 @@
 
 ## 独立授权
 
-按 [oit-go #234 实发契约](https://github.com/hansonyu183/oit-go/blob/d3236794e97fd4f68e7f3cd24b9fc09fbfd11f20/docs/agent-grants.md) 单独启用授权库。工具进程使用 NewToolService，提供受信回环地址、本地 AES 密钥及独立的 oit-go 调用密钥。密钥均不进入数据库、沙箱或日志。Connect 后调用 Authorize，传本人同次登录的 Bearer 与 CSRF。签发前持久化申请，按绑定加锁后幂等签发，AES-GCM 随机 nonce 加密，认证数据绑定 Agent、账套、操作员。签发回执丢失或本地保存失败时，受信工具先按原绑定调用 GrantStatus。absent 或 active 时可重新认证签发或 Stop，revoked 时执行 Stop 清理本地状态。状态本身不授予业务权限。上游密钥轮换后须重新签发。撤销后的原三元组不可恢复。
+按 [oit-go #274 委托契约](https://github.com/hansonyu183/oit-go/blob/505ba02552592f23a21960ee8c9caae500086947/docs/delegation.md) 单独启用授权库。POST /api/v1/_delegation 下的 issue、exchange、status、revoke 使用 X-OIT-Delegation-Key，client 取可信绑定的 Agent ID。切换前按契约迁移并备份授权库，保留撤销记录，禁用旧配置。工具进程使用 NewToolService，提供受信回环地址、本地 AES 密钥及独立的 oit-go 调用密钥。密钥均不进入数据库、沙箱或日志。Connect 后调用 Authorize，传本人同次登录的 Bearer 与 CSRF。签发前持久化申请，按绑定加锁后幂等签发，AES-GCM 随机 nonce 加密，认证数据绑定 Agent、账套、操作员。签发回执丢失或本地保存失败时，受信工具先按原绑定调用 GrantStatus。absent 或 active 时可重新认证签发或 Stop，revoked 时执行 Stop 清理本地状态。状态本身不授予业务权限。上游密钥轮换后须重新签发。撤销后的原三元组不可恢复。
 
-无在线证明时每次换取短令牌并核验身份。传入无效在线证明时直接拒绝。仅接受 identity-ab-v1 的有效回执，按单号读收货需 canReadAB。管理员标记和原始角色数据不能扩权。上游暂未为其他业务、脚本和权限管理提供离线授权，详见 #43。
+无在线证明时每次换取短令牌并核验身份。传入无效在线证明时直接拒绝。常规离线工具仅接受 identity-ab-v1 的有效回执，按单号读收货需 canReadAB。管理员标记和原始角色数据不能扩权。[应付监控](organization.md)另需按绑定审批的独立只读范围。离线令牌不允许写入、使用脚本或管理权限。
 
 ## #29 自动化验收
 

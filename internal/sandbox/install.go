@@ -192,14 +192,54 @@ func (f FreehandInstaller) InstalledCommand(ctx context.Context, tx pgx.Tx, agen
 	if err != nil {
 		return nil, err
 	}
-	// Docker IDs survive a stop. A command delayed after admission must
-	// not enter a later boot, including the private installation window.
-	const boot = `cat /proc/sys/kernel/random/boot_id; cut -d ' ' -f22 /proc/1/stat`
-	generation, err := f.docker(ctx, "exec", c.ID, "sh", "-ec", boot).Output()
+	argv, err := f.pinClient(ctx, c.ID, []string{"python", "-I", f.runtime()})
 	if err != nil {
 		return nil, err
 	}
-	return f.docker(ctx, "exec", "-i", c.ID, "sh", "-ec", `test "$(`+boot+`)" = "$1" || exit 75; exec python -I "$2"`, "turn", string(bytes.TrimSpace(generation)), f.runtime()), nil
+	return f.docker(ctx, append([]string{"exec", "-i", c.ID}, argv...)...), nil
+}
+
+// PrepareClient wakes only a matching installation. Pin both the Docker
+// timestamp used for recovery and the boot token checked at exec.
+func (f FreehandInstaller) PrepareClient(ctx context.Context, tx pgx.Tx, agent string, version int64, digest, id string, argv []string) ([]string, time.Time, error) {
+	c, err := f.installed(ctx, tx, agent, version, digest, true)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	started := StartedAt(ctx, f.Socket, agent, id)
+	if c.ID != id || started.IsZero() {
+		return nil, time.Time{}, errors.New("unknown task client boot")
+	}
+	args, err := f.pinClient(ctx, id, argv)
+	return args, started, err
+}
+
+// CheckClient requires the same running installation observed by the scheduler.
+// Keep the schedule locked until admission commits.
+func (f FreehandInstaller) CheckClient(ctx context.Context, tx pgx.Tx, agent string, version int64, digest, id string, started time.Time) error {
+	c, err := f.installed(ctx, tx, agent, version, digest, false)
+	if err != nil {
+		return err
+	}
+	return c.checkBoot(id, started)
+}
+
+func (c container) checkBoot(id string, started time.Time) error {
+	if c.ID != id || started.IsZero() || !runningSince(c).Equal(started) {
+		return errors.New("client boot changed")
+	}
+	return nil
+}
+
+func (f FreehandInstaller) pinClient(ctx context.Context, id string, argv []string) ([]string, error) {
+	// Docker IDs survive a stop. A command delayed after admission must
+	// not enter a later boot, including the private installation window.
+	const boot = `cat /proc/sys/kernel/random/boot_id; cut -d ' ' -f22 /proc/1/stat`
+	generation, err := f.docker(ctx, "exec", id, "sh", "-ec", boot).Output()
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{"sh", "-ec", `test "$(` + boot + `)" = "$1" || exit 75; shift; exec "$@"`, "turn", string(bytes.TrimSpace(generation))}, argv...), nil
 }
 
 func (f FreehandInstaller) installed(ctx context.Context, tx pgx.Tx, agent string, version int64, digest string, wake bool) (container, error) {
@@ -211,6 +251,11 @@ func (f FreehandInstaller) installed(ctx context.Context, tx pgx.Tx, agent strin
 	c, code := m.inspect(ctx, agent)
 	if code != 200 || c.Image != f.Image || imageFramework(c.Config.Labels) != f.framework() {
 		return container{}, errors.New("unexpected installation target")
+	}
+	if expected, ok := ctx.Value(observedBoot{}).(Observation); ok {
+		if expected.version != version || c.checkBoot(expected.id, expected.started) != nil {
+			return container{}, errors.New("stale delivery probe")
+		}
 	}
 	tag, err := tx.Exec(ctx, "SELECT 1 FROM sandbox_installations WHERE agent=$1 AND container_id=$2 AND version=$3 AND digest=$4", agent, c.ID, version, digest)
 	if err != nil || tag.RowsAffected() != 1 {
