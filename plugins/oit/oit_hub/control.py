@@ -77,11 +77,18 @@ class Control:
         self.config = state.get("config", {})
         self.rows = state.get("rows", [])
         self.sessions = {}
-        self.doc = load(contracts, self.config["version"]) if self.config else {}
+        self.doc, self.model = {}, None
+        if self.config:
+            try:
+                self.doc, self.model = load(contracts, self.config["version"])
+            except Refused:
+                # Keep the admin page available to pin a new release. Never use a stale contract.
+                log.warning("OIT 契约与已保存版本不符，等待管理员重新配置")
 
     def overview(self):
         with self.lock:
             return dict(
+                configured=bool(self.doc),
                 config={k: v for k, v in self.config.items() if k != "secret"},
                 bindings=[{k: v for k, v in row.items() if k != "grantToken"} for row in self.rows],
             )
@@ -110,7 +117,7 @@ class Control:
                 and all(r["ledger"] in ledgers for r in self.rows),
                 "请先解绑受影响的操作员",
             )
-        self.doc = load(self.contracts, data["version"])
+        self.doc, self.model = load(self.contracts, data["version"])
         self.config = dict(
             url=url,
             client=data["client"],
@@ -123,7 +130,10 @@ class Control:
         self.vault.save(self.config, self.rows)
 
     def send(self, ledger, path, session=None, body=None, query=None, method=None):
-        headers = {"X-OIT-Ledger": ledger, "X-OIT-Client": "service"}
+        require(self.model, "请联系管理员核对 OIT 契约版本")
+        headers = {"X-OIT-Ledger": ledger}
+        if method:
+            headers["X-OIT-Model-Version"] = self.model
         if session:
             headers.update(
                 {
@@ -140,6 +150,9 @@ class Control:
                     json=body,
                     params=query,
                 )
+            echoed = response.headers.get("X-OIT-Model-Version")
+            if echoed and echoed != self.model:
+                raise Refused("OIT 模型版本不符，请联系管理员更新契约")
             if not response.is_success:
                 raise RemoteError(response.status_code)
             return response.json()
@@ -378,6 +391,7 @@ class Control:
 
     def tool(self, uid, name, args, *, renew_on_expiry=True):
         with self.lock:
+            require(self.doc, "请联系管理员核对 OIT 契约版本")
             ledger = args.get("ledger", self.config.get("default"))
             args = {k: v for k, v in args.items() if k != "ledger"}
             row = next((r for r in self.rows if r["user"] == uid and r["ledger"] == ledger), None)

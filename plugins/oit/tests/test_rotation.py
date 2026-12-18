@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,17 +82,18 @@ def test_concurrent_rotation_and_restart(tmp_path):
     req = dict(runtime="ra", tenant="personal-a", name="oit_call", arguments=READ)
     client, headers = start()
     auth = dict(ledger="east", session=dict(token="sensitive-admin", csrfToken="sensitive-csrf"))
+    config = dict(
+        action="configure",
+        url="https://oit.invalid",
+        client="sync",
+        secret="sensitive-key",
+        version=version,
+        ledgers=["east"],
+        default="east",
+    )
     with client:
         for payload in (
-            dict(
-                action="configure",
-                url="https://oit.invalid",
-                client="sync",
-                secret="sensitive-key",
-                version=version,
-                ledgers=["east"],
-                default="east",
-            ),
+            config,
             dict(action="bind", **auth, pairs=[dict(user="a", operator="one")]),
             dict(action="issue", **auth),
         ):
@@ -107,9 +109,15 @@ def test_concurrent_rotation_and_restart(tmp_path):
             assert all(r["operator"] == "one" for r in pool.map(call, range(4)))
         assert remote.renewals == 1
     old = headers
+    source, contracts = contracts, tmp_path / "contracts"
     client, headers = start()
     with client:
         assert client.post("/oit/tool", headers=old, json=req).status_code == 403
+        assert not client.get("/oit/admin").json()["configured"]
+        assert "契约" in call(0)["error"]
+        shutil.copytree(source, contracts)
+        result = client.post("/oit/admin", json=config).raise_for_status().json()
+        assert result["configured"] and result["bindings"][0]["operator"] == "one"
         assert call(0)["operator"] == "one"
         assert remote.renewals == 2
         enabled = False

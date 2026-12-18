@@ -44,9 +44,7 @@ class Plugin:
             (
                 "oit_call",
                 "调用已授权 OIT 相对路径，如 /sup/v_ab/by-number/AB-1。写入结果不明时禁止重放。",
-                dict(
-                    method="string", path="string", query="object", body="object", protocol="string"
-                ),
+                dict(method="string", path="string", query="object", body="object"),
                 ["method", "path"],
             ),
         ]:
