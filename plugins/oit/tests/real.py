@@ -5,7 +5,6 @@ import json
 import os
 import socket
 import subprocess
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -33,18 +32,22 @@ def database(root, oit):
         ).strip()
 
     subprocess.run([*server, "--initialize-insecure"], check=True)
-    subprocess.run(
-        [
-            *server,
-            "--skip-networking",
-            "--mysqlx=OFF",
-            "--socket=" + sock,
-            "--pid-file=" + str(root / "mysql.pid"),
-            "--daemonize",
-        ],
-        check=True,
-    )
+    proc = subprocess.Popen([
+        *server, "--skip-networking", "--mysqlx=OFF", "--socket=" + sock,
+        "--pid-file=" + str(root / "mysql.pid"),
+    ])
     try:
+        for _ in range(300):
+            if proc.poll() is not None:
+                raise RuntimeError("MySQL startup failed")
+            if Path(sock).exists() and subprocess.run(
+                [base / "bin/mysqladmin", *args, "ping"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ).returncode == 0:
+                break
+            time.sleep(.1)
+        else:
+            raise RuntimeError("MySQL startup timeout")
         sql("CREATE DATABASE `oit-go`;\n" + (oit / "internal/grant/schema.sql").read_text())
         for ledger, amount in [("east", "11.25"), ("west", "22.50")]:
             script = "\n".join(
@@ -70,7 +73,8 @@ def database(root, oit):
             sql(script)
         yield sql
     finally:
-        subprocess.run([base / "bin/mysqladmin", *args, "shutdown"], check=True)
+        proc.terminate()
+        proc.wait()
 
 
 @contextmanager
@@ -227,5 +231,6 @@ def run(root, oit, package):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(dir="/private/tmp") as d:
-        run(Path(d), Path(os.environ["OIT_SOURCE"]), Path(os.environ["OIT_PACKAGE"]))
+    root = Path(os.environ["PLUGIN_LAB"]) / "real"
+    root.mkdir()
+    run(root, Path(os.environ["OIT_SOURCE"]), Path(os.environ["OIT_PACKAGE"]))
