@@ -36,6 +36,7 @@ def test_concurrent_rotation_and_restart(tmp_path):
     enabled = True
     offline = True
     lost = False
+    mismatch = False
 
     def runtime(request):
         assert request.url.path == "/api/plugins/oit/status"
@@ -49,6 +50,8 @@ def test_concurrent_rotation_and_restart(tmp_path):
         if lost and request.url.path.endswith("/renew"):
             remote.active["east-one"]["grantToken"] = "sensitive-rotated"
             raise httpx.ReadTimeout("lost reply")
+        if mismatch:
+            return httpx.Response(409, headers={"X-OIT-Model-Version": "other"})
         return remote(request)
 
     def start():
@@ -108,7 +111,19 @@ def test_concurrent_rotation_and_restart(tmp_path):
         with ThreadPoolExecutor(4) as pool:
             assert all(r["operator"] == "one" for r in pool.map(call, range(4)))
         assert remote.renewals == 1
+        mismatch = True
+        assert "模型版本" in call(0)["error"]
+        mismatch = False
+        assert not client.get("/oit/admin").json()["configured"]
+        directory = dict(req, name="oit_apis", arguments={})
+        assert "契约" in client.post("/oit/tool", headers=headers, json=directory).json()["error"]
+        assert "契约" in call(0)["error"]
     old = headers
+    client, headers = start()
+    with client:
+        assert not client.get("/oit/admin").json()["configured"]
+        assert "契约" in call(0)["error"]
+        client.post("/oit/admin", json=config).raise_for_status()
     source, contracts = contracts, tmp_path / "contracts"
     client, headers = start()
     with client:

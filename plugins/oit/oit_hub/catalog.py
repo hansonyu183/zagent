@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from datetime import date
 from urllib.parse import quote
 
 from jsonschema import Draft7Validator, FormatChecker
@@ -110,6 +111,14 @@ def validate(value, schema):
         raise Refused("参数或返回结构不符合契约") from None
 
 
+def validate_date(value):
+    # The contract checks eight digits. Check that they form a calendar date.
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        raise Refused("日期无效，请使用 YYYYMMDD") from None
+
+
 class Catalog:
     def __init__(self, doc, session):
         self.schemas = doc["components"]["schemas"]
@@ -176,12 +185,16 @@ class Catalog:
                     require(re.fullmatch("[1-9][0-9]*", value))
                     value = int(value)
                 validate(value, schema)
+                if name == "date":
+                    validate_date(value)
                 if name == "id" and schema["type"] == "string":
                     require(int(value) <= 2147483647)
             if param["in"] == "query":
                 allowed.add(name)
                 if name in query:
                     validate(query[name], schema)
+                    if name in ("from", "to"):
+                        validate_date(query[name])
                 else:
                     require(not param.get("required"))
         require(query.keys() <= allowed and ("afterVoucherId" in query) == ("afterItemId" in query))
@@ -193,6 +206,10 @@ class Catalog:
                 args.get("body"),
                 expand(op["requestBody"]["content"]["application/json"]["schema"], self.schemas),
             )
+            if template in PAYABLE_QUERIES:
+                fields = args["body"].get("fields", {})
+                if "through" in fields:
+                    validate_date(fields["through"])
         else:
             require("body" not in args)
         return template, quote(path, safe="/")
