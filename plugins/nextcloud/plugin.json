@@ -1,0 +1,7 @@
+{
+  "id": "nextcloud",
+  "name": "Nextcloud",
+  "version": "0.1.0",
+  "entry": {"backend": "main.py"},
+  "sdk": {"version": "1.0.0", "capabilities": ["tools"]}
+}

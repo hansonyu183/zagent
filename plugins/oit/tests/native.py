@@ -84,7 +84,7 @@ class Member:
         r.raise_for_status()
         return r.json() if r.content else None
 
-    def chat(self, model, name, args, claim, agent="default"):
+    def chat(self, model, name, args, claim, agent="default", *, session=None):
         self.headers["X-Agent-Id"] = agent
         call_id = "call_" + uuid.uuid4().hex[:24]
         model.requests[call_id] = name, args
@@ -94,7 +94,7 @@ class Member:
             dict(
                 channel="console",
                 user_id=claim,
-                session_id="console:" + uuid.uuid4().hex,
+                session_id=session or "console:" + uuid.uuid4().hex,
                 input=[
                     dict(role="user", type="message", content=[dict(type="text", text=call_id)])
                 ],
@@ -109,11 +109,15 @@ class Member:
 
 
 @contextmanager
-def native(root, package, contracts, transport=None):
+def native(root, package, contracts, transport=None, *, extension=None):
     model = Model()
     hub = create_hub_app(root_dir=root / "hub", model_transport=httpx.MockTransport(model))
     sock = root / "oit.sock"
     app = install(hub, sock, contracts, transport)
+    plugins = ["oit"]
+    if extension:
+        app, plugin_id = extension(app, hub, sock)
+        plugins.append(plugin_id)
     service = hub.state.runtime_service
     listener = uvicorn.Server(
         uvicorn.Config(app, uds=str(sock), lifespan="off", log_level="warning")
@@ -162,15 +166,16 @@ def native(root, package, contracts, transport=None):
                     value="127.0.0.1,localhost",
                 )
                 work = record.working_dir
-                p = work / "plugins/oit"
-                p.mkdir(parents=True)
-                for file in ("main.py", "plugin.json"):
-                    (p / file).write_bytes((package / "oit" / file).read_bytes())
+                for plugin in plugins:
+                    p = work / "plugins" / plugin
+                    p.mkdir(parents=True)
+                    for file in ("main.py", "plugin.json"):
+                        (p / file).write_bytes((package / plugin / file).read_bytes())
                 (work / "config.json").write_text(
                     json.dumps(
                         dict(
                             agents=dict(profiles={}, create_qa_agent=False),
-                            plugins={"oit": {"enabled": True}},
+                            plugins={name: {"enabled": True} for name in plugins},
                         )
                     )
                 )
