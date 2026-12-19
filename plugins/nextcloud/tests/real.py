@@ -1,4 +1,5 @@
 """Installed plugin via two real Hub sessions and independent HTTPS clients."""
+import hashlib
 import json
 import logging
 import os
@@ -119,18 +120,30 @@ with native(root, Path(os.environ["PACKAGE"]), Path(os.environ["CONTRACTS"]), ex
         assert tool(a, "write", **create)["status"] == "success"
         assert ca.get(dest).content == "新版".encode()
         change = dict(create, text="批准", mode="update")
-        req = tool(a, "write", **change)
-        assert req["status"] == "pending"
+
+        def pending_write(args):
+            req = tool(a, "write", **args)
+            assert req["status"] == "pending"
+            assert req["action"] == "write" and req["mode"] == args["mode"]
+            assert (
+                req["source"] == "文本"
+                and req["sha256"] == hashlib.sha256(args["text"].encode()).hexdigest()
+            )
+            assert req["target"] == dest and req["version"] == ca.get(dest).headers["etag"]
+            assert req["impact"] == "覆盖文件"
+            return req
+
+        req = pending_write(change)
         assert manage(b, "approve", approval=req["approval"])["status"] == "denied"
         assert ca.get(dest).content == "新版".encode()
         manage(a, "approve", approval=req["approval"])
         assert tool(a, "write", **change, approval=req["approval"])["status"] == "success"
         assert ca.get(dest).content == "批准".encode()
         assert tool(a, "write", **change, approval=req["approval"])["status"] == "denied"
-        req = tool(a, "write", **create)
+        req = pending_write(create)
         manage(a, "reject", approval=req["approval"])
         assert tool(a, "write", **create, approval=req["approval"])["status"] == "denied"
-        req = tool(a, "write", **create)
+        req = pending_write(create)
         manage(a, "approve", approval=req["approval"])
         assert ca.put(dest, content=b"other").is_success
         new = tool(a, "write", **create, approval=req["approval"])
@@ -223,6 +236,7 @@ with native(root, Path(os.environ["PACKAGE"]), Path(os.environ["CONTRACTS"]), ex
         Network.fault = None
         for op, args in [
             ("write", {"path": "/race", "mode": "create", "text": "x"}),
+            ("move", {"path": "/lost", "target": "/move-race"}),
             ("write", change),
             ("move", {"path": "/lost", "target": dest}),
         ]:
@@ -305,6 +319,9 @@ with native(root, Path(os.environ["PACKAGE"]), Path(os.environ["CONTRACTS"]), ex
             t.startswith("nextcloud_") for t in model.tools
         )
         audit = logs.getvalue()
+        target_digest = hashlib.sha256(dest.encode()).hexdigest()[:16]
+        assert f"action=approve target={target_digest} status=approved" in audit
+        assert f"action=reject target={target_digest} status=denied" in audit
         assert all(value in audit for value in (a.uid, b.uid, "status=unknown", "status=denied"))
         assert all(
             value not in audit for value in ("团队", "合成", "Basic ", password, "collaborator", url)
