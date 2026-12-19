@@ -1,6 +1,5 @@
 import json
 import os
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from datetime import UTC, datetime, timedelta
@@ -140,12 +139,11 @@ def test_installed(caplog):
     contracts = Path(os.environ["OIT_SOURCE"]) / "contracts"
     version = json.loads((contracts / "manifest.json").read_text())["version"]
     remote = OIT()
-    with (
-        tempfile.TemporaryDirectory(dir="/private/tmp") as d,
-        native(
-            Path(d), Path(os.environ["OIT_PACKAGE"]), contracts, httpx.MockTransport(remote)
-        ) as (admin, a, b, model),
-    ):
+    root = Path(os.environ["PLUGIN_LAB"]) / "mock"
+    root.mkdir()
+    with native(
+        root, Path(os.environ["OIT_PACKAGE"]), contracts, httpx.MockTransport(remote)
+    ) as (admin, a, b, model):
         assert "授权管理" in admin.client.get("/oit").text
 
         def manage(action, ledger="east", **kw):

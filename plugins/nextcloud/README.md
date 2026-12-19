@@ -4,7 +4,7 @@
 
 ## 安装
 
-1. 在本目录执行 `sh build.sh`（zip、trash），将 dist/nextcloud.zip 解压到管理员专属目录。停 Hub 并备份 Hub 数据库及加密密钥。使用仅宿主可写的短套接字路径，在解压目录以单进程启动。配置受信服务根地址，不含 remote.php。由现有 HTTPS 反向代理保留 Hub 身份认证，放行 /nextcloud/manage，禁止外部访问 /nextcloud/tool。禁用代理和调试日志中的认证头、正文及敏感链接采集。
+1. 在本目录执行 `sh build.sh`（zip、Python 3），将 dist/nextcloud.zip 解压到管理员专属目录。停 Hub 并备份 Hub 数据库及加密密钥。使用仅宿主可写的短套接字路径，在解压目录以单进程启动。配置受信服务根地址，不含 remote.php。由现有 HTTPS 反向代理保留 Hub 身份认证，放行 /nextcloud/manage，禁止外部访问 /nextcloud/tool。禁用代理和调试日志中的认证头、正文及敏感链接采集。
 2. 写能力默认关闭。管理员仅在目标部署确认支持相应服务端原子条件后，在启动前设置空格分隔的 NC_CONDITIONS，逐项选择 `MKCOL_create`、`PUT_create`（If-None-Match: *）、`PUT_replace`（If-Match）、`MOVE_create`（Overwrite: F）、`MOVE_replace`（Overwrite: T 和带目标 URL 的 If ETag）。文件移动使用源 If-Match。目录仅无覆盖移动使用 Overwrite: F。涉及目录的覆盖还要求确认源与目标的目录版本条件并显式启用 `MOVE_collection_replace`。Nextcloud 33.0.8 的 SabreDAV 仅对文件校验 ETag，针对目录的两种条件均实测返回 412，因此该版本请保持此项关闭，目录同名时经审批仍会安全停止。代理或存储无法保证条件时不启用该项。不要以普通成功请求作为支持条件的依据。
 3. 将解压出的 nextcloud 目录安装到每位用户个人工作目录 plugins/ 下，在插件管理页启用并重启个人运行时。Hub 依赖的 packages/personal_bridge 已随包提供。不要将 personal_bridge、nextcloud_hub 或中心凭证复制到个人目录。管理页停用即卸载六个工具。全局停用时先解绑，停止实例与组合 Hub，恢复原 Hub 启动方式。重启 Hub 后要重启个人运行时以刷新桥接令牌。
 
@@ -37,3 +37,5 @@ python -m uvicorn nextcloud_hub:create_app --factory --uds "$NC_SOCKET" --worker
 ## 隔离联验
 
 在本目录使用上述宿主 Python 环境，设置 QWENPAW_SOURCE 为含指定提交的本地宿主仓库绝对路径，CONTRACTS 为 OIT 测试用 oit-go contracts 目录绝对路径。选择已备好 ghcr.io/nextcloud-releases/aio-nextcloud:latest（联验版本 33.0.8）及 caddy:2.11.4-alpine 的 Docker 上下文，执行 `sh tests/lab.sh sh tests/run.sh`。脚本从 Git 导出宿主源码，创建临时 HOME、两个隔离运行时、SQLite Nextcloud 及本机 TLS 代理，退出时销毁容器和测试目录。模型使用合成流，真实 Hub 调用两个已安装的插件。A、B 有各自私有目录，A 分享目录给 B，依次只读、可写、撤回。独立 HTTPS 客户端核对实际权限和字节。响应丢失、回读被拒、缺失 ETag 用传输层注入，竞态通过独立客户端实际写入。
+
+构建和联调使用[插件临时目录规则](../README.md#临时目录)。

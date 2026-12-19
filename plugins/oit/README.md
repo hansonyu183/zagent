@@ -4,7 +4,7 @@
 
 ## 安装与启停
 
-1. 在源码目录 `plugins/oit/` 运行 `sh build.sh`（需要 zip 和 trash），用 unzip 将 `dist/oit.zip` 解压至宿主管理员专属目录。已有安装包可直接解压。使用仓库版 oit-go 182736b 的 contracts 目录，含格式 3 的 manifest.json 和同版 oit.openapi.json。配置独立的受信客户端，保护其密钥。
+1. 在源码目录 `plugins/oit/` 运行 `sh build.sh`（需要 zip 和 Python 3），用 unzip 将 `dist/oit.zip` 解压至宿主管理员专属目录。已有安装包可直接解压。使用仓库版 oit-go 182736b 的 contracts 目录，含格式 3 的 manifest.json 和同版 oit.openapi.json。配置独立的受信客户端，保护其密钥。
 2. 使用独立 Hub 数据目录或先停原 Hub 并备份数据。在解压目录按下例启动单进程 Hub。套接字父目录仅宿主账号可写，路径使用绝对短路径。由现有受信反向代理通过该 Unix 套接字提供 Hub，使用 HTTPS 并保留原有访问控制。不要将 /oit/tool 暴露给外部。不要允许外部直接访问无管理员的初始化页面。
 3. 在每个获授权用户的个人工作目录 plugins/ 下安装解压出的 oit 目录，按宿主插件管理页启用。重启个人运行时以接收本次启动签发的独立凭据。进程中只注入本人的临时桥接凭据及套接字路径，不能把中心包、密钥或全员凭证复制到个人目录。
 4. 在插件管理页停用 oit 即卸载两个工具。全局停用前先撤销授权，停止实例与组合 Hub，按原方式启动 Hub。保留 Hub 数据目录下的 oit.enc，单独保护和备份 secrets/oit.key。丢失密钥须在服务端撤销并重签。授权库及审计不得提交。
@@ -67,20 +67,9 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 使用临时 HOME、原生 Local 沙箱以及已装本项目依赖的 QwenPaw Python 环境。另需 pytest、Playwright Chromium。真实联验还需满足 oit-go 的 go.mod 要求的 Go 工具链和 MySQL 8.0。以下命令从源码插件目录执行，先导出绝对路径环境变量 `OIT_SOURCE`（oit-go 182736b 检出）和 `MYSQL_HOME`（MySQL 安装目录）。模拟测试的管理页通过 Playwright 路由到同一 Hub TestClient，模型使用本地合成流，个人运行时仍通过真实 Unix 套接字调用。
 
 ```sh
-(
-set -eu
-: "${OIT_SOURCE:?}" "${MYSQL_HOME:?}"
-sh build.sh
-lab=$(mktemp -d /private/tmp/oit.XXXXXX)
-trap 'trash "$lab"' EXIT
-export OIT_PACKAGE="$lab/package" OIT_BINARY="$lab/oit"
-unzip -q dist/oit.zip -d "$OIT_PACKAGE"
-export PYTHONPATH="$OIT_PACKAGE"
-# 避免 Python 优先导入当前源码目录的 oit_hub
-python -P -m pytest -q tests
-(cd "$OIT_SOURCE" && go build -o "$OIT_BINARY" ./cmd/oit)
-python tests/real.py
-)
+sh tests/lab.sh
 ```
 
 真实联验只读取外部项目的合成 SQL，临时创建两个独立账套，关闭 MySQL 网络端口。预期同号 AB-1 分别返回 11.25 和 22.50，另一操作员受创建人范围限制。应付明细只返回部门范围内的账单。服务重启后仅续签一次，收回读取权限和撤销后均拒绝。验收脚本结束时停止运行时、测试网关、oit-go 和临时数据库。
+
+构建和联调使用[插件临时目录规则](../README.md#临时目录)。
