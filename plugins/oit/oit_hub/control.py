@@ -78,7 +78,7 @@ class Control:
         self.rows = state.get("rows", [])
         self.sessions = {}
         self.doc, self.model = {}, None
-        if self.config:
+        if self.config.get("version"):
             try:
                 self.doc, self.model = load(contracts, self.config["version"])
             except Refused:
@@ -152,6 +152,10 @@ class Control:
                 )
             echoed = response.headers.get("X-OIT-Model-Version")
             if echoed and echoed != self.model:
+                self.sessions.clear()
+                self.doc, self.model = {}, None
+                self.config["version"] = ""
+                self.vault.save(self.config, self.rows)
                 raise Refused("OIT 模型版本不符，请联系管理员更新契约")
             if not response.is_success:
                 raise RemoteError(response.status_code)

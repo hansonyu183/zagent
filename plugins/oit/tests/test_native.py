@@ -117,7 +117,7 @@ class OIT:
             if r.headers["Authorization"] == "Bearer " + g["token"] and g["ledger"]["id"] == ledger
         )
         assert r.headers["X-OIT-Model-Version"] == "oit-application-model-32"
-        if path == "sup/v_ab/sources":
+        if path in ("sup/v_ab", "sup/v_ab/sources"):
             return ok(items=[])
         if path == BILLS["path"][1:]:
             assert r.method == "POST" and data == BILLS["body"] and actor == "one"
@@ -196,6 +196,7 @@ def test_installed(caplog):
         assert invoke(**BILLS)["data"]["items"] == [{"billId": 42}]
         assert remote.renewals == 2
         assert invoke(method="GET", path="/sup/v_ab/sources")["items"] == []
+        assert invoke(method="GET", path="/sup/v_ab", query={"from": "20240229"})["items"] == []
         count = len(remote.calls)
         bills = invoke(name="oit_apis", module="ebm")["apis"]
         assert [entry["path"] for entry in bills] == [BILLS["path"]]
@@ -208,6 +209,10 @@ def test_installed(caplog):
         assert invoke(b, name="oit_apis", path="/sources")["apis"] == []
         assert "unexpected" in a.chat(model, "oit_call", dict(READ, protocol="browser"), b.uid)
         for args in [
+            dict(READ, path="/sup/v_ab", query={"from": "20260230"}),
+            dict(READ, path="/sup/v_aa", query={"to": "20250229"}),
+            dict(READ, path="/sup/v_ab/numbering/20261301"),
+            dict(BILLS, body=dict(BILLS["body"], fields={"through": "00000101"})),
             dict(READ, path="/sup/v_ab/2147483648"),
             dict(READ, path="/../_session"),
             dict(READ, path="/_session/grants"),

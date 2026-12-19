@@ -1,4 +1,4 @@
-# OIT 0.2.0
+# OIT 0.2.1
 
 适配 hansonyu183/QwenPaw 2.3.2b1（5cb2f8dea），macOS Local 隔离，Python 3.12。个人插件使用 SDK 1.0 tools。中心组件通过该版本的 ASGI 工厂组合原生 Hub，依赖同环境的 FastAPI、uvicorn、httpx、cryptography 和 jsonschema 4。Hub 组件依赖该版本的宿主 Python 接口，升级需重新联验。两个组件同包交付，无需修改宿主源码。
 
@@ -22,7 +22,7 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 
 打开 Hub 同源 /oit，输入 Hub 管理员登录令牌并读取绑定。在服务设置填写 https://oit.example.org、客户端 ID sync、客户端密钥、manifest 的 version、账套 east,west 和默认 east。仅隔离测试允许 HTTP 127.0.0.1。服务和客户端变更前先解绑。管理端只允许受信服务，配置前核实地址，禁用代理对认证头和正文的采集。
 
-从 0.1 升级时同步替换 Hub 组件、个人插件和契约目录。旧版本与新清单不匹配时，Hub 保留绑定和加密凭证，暂停调用。管理员在原服务、客户端和账套下重新填写密钥并保存新清单的 version，重启个人运行时。
+从 0.1 升级时同步替换 Hub 组件、个人插件和契约目录。旧版本与新清单不匹配，或服务返回的模型版本与当前契约不符时，Hub 保留绑定和加密凭证，暂停目录检索和业务调用。模型版本失配会清除已保存的契约版本，重启后仍须重新配置。管理员在原服务、客户端和账套下重新填写密钥并保存新清单的 version，重启个人运行时。
 
 ### 绑定与批量操作
 
