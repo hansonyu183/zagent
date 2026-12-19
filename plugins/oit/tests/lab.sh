@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 sh build.sh
 if [ "$(uname)" = Darwin ]; then
     export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/Library/Caches/ms-playwright}"
+else
+    export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright}"
 fi
 export GOMODCACHE="$(cd "$OIT_SOURCE" && go env GOMODCACHE)"
 exec python3 ../lab.py oit sh -eu -s <<'LAB'

@@ -230,7 +230,6 @@ def run(root, oit, package):
 
 
 if __name__ == "__main__":
-    os.umask(0o077)
     root = Path(os.environ["PLUGIN_LAB"]) / "real"
     root.mkdir()
     run(root, Path(os.environ["OIT_SOURCE"]), Path(os.environ["OIT_PACKAGE"]))

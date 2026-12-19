@@ -1,11 +1,13 @@
 """Disposable Hub, native local sandbox, synthetic OpenAI stream."""
 
 import json
+import os
 import re
 import threading
 import time
 import uuid
 from contextlib import contextmanager
+from pathlib import Path
 
 import httpx
 import uvicorn
@@ -124,6 +126,8 @@ def native(root, package, contracts, transport=None, *, extension=None):
     )
     thread = threading.Thread(target=listener.run)
     with TestClient(app, client=("127.0.0.1", 1234)) as client:
+        marker = Path(os.environ["PLUGIN_LAB"]) / ".runtimes"
+        marker.touch(exist_ok=False)
         thread.start()
         try:
             admin = Member(client, "owner")
@@ -199,8 +203,11 @@ def native(root, package, contracts, transport=None, *, extension=None):
                         raise TimeoutError("OIT tool registration")
             yield admin, a, b, model
         finally:
-            for record in service.list():
-                if record.pid:
-                    print("stop", record.pid, service.stop(record.runtime_id).state, flush=True)
-            listener.should_exit = True
-            thread.join()
+            try:
+                for record in service.list():
+                    if record.pid:
+                        print("stop", record.pid, service.stop(record.runtime_id).state, flush=True)
+                marker.unlink()
+            finally:
+                listener.should_exit = True
+                thread.join()

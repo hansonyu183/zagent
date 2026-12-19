@@ -36,10 +36,13 @@ def main(mode, *command):
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, cancel)
     os.umask(0o077)
-    base = storage()
-    root = Path(tempfile.mkdtemp(prefix="za-", dir=base))
-    fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+    stage = "storage"
+    root = fd = None
     try:
+        base = storage()
+        root = Path(tempfile.mkdtemp(prefix="za-", dir=base))
+        fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+        stage = "process"
         env = dict(os.environ, TMPDIR=str(root), TEMP=str(root), TMP=str(root),
                    PLUGIN_LAB=str(root))
         if mode != "build":
@@ -51,21 +54,32 @@ def main(mode, *command):
             result = execute(command, env, lambda: interrupted)
         finally:
             if mode == "nc":
+                stage = "docker"
                 ids = subprocess.check_output(
                     ["docker", "ps", "-aq", "--no-trunc", "--filter", "label=zagent.lab=" + root.name],
                     env=env, text=True).split()
                 if ids:
                     subprocess.run(["docker", "rm", "-fv", *ids], env=env, check=True,
                                    stdout=subprocess.DEVNULL)
+                stage = "process"
+        stage = "identity"
         if storage() != base or not os.path.samestat(os.fstat(fd), root.lstat()):
             raise RuntimeError("lab identity changed")
+        if (root / ".runtimes").exists():
+            raise RuntimeError("runtime shutdown unconfirmed")
+        stage = "cleanup"
         shutil.rmtree(root)
         if interrupted:
             result = 128 + interrupted
         print(f"plugin {mode}: exit={result}, cleaned", file=sys.stderr)
         return result
+    except (OSError, RuntimeError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        name = root.name if root else "none"
+        print(f"plugin {mode}: failed at {stage}, cleanup unconfirmed, lab={name}", file=sys.stderr)
+        return 1
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def execute(command, env, cancelled):
@@ -75,14 +89,13 @@ def execute(command, env, cancelled):
         child = subprocess.Popen(command, env=env, start_new_session=True)
     except OSError:
         return 127
-    sent = False
     while child.poll() is None:
-        if cancelled() and not sent:
+        if cancelled():
             try:
-                os.killpg(child.pid, signal.SIGTERM)
+                # Let Python unwind the Hub and stop its independent sessions.
+                os.killpg(child.pid, signal.SIGINT)
             except ProcessLookupError:
                 pass
-            sent = True
             child.wait(timeout=30)
         time.sleep(.05)
     for _ in range(100):
