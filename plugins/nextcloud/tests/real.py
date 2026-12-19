@@ -30,6 +30,8 @@ class Network(httpx.HTTPTransport):
             return httpx.Response(403)
         if request.method in ("PUT", "MOVE") and self.fault == "race":
             ca.put(race, content=b"collaborator").raise_for_status()
+        if self.fault == "offline" and request.method == "PUT":
+            raise httpx.ConnectError("offline")
         response = super().handle_request(request)
         if request.method == "PUT" and self.fault in ("lost", "lost-revoked"):
             response.close()
@@ -87,10 +89,9 @@ with native(root, Path(os.environ["PACKAGE"]), Path(os.environ["CONTRACTS"]), ex
             session="console:" + user.uid if args.get("path") == "/团队 文件/文档.txt" else None,
         )
         assert password not in result
-        print(
-            action, json.loads(result).get("status"), json.loads(result).get("reason"), flush=True
-        )
-        return json.loads(result)
+        result = json.loads(result)
+        print(action, result.get("status"), result.get("reason"), flush=True)
+        return result
 
     assert tool(a, "list", path="/")["status"] == "unbound"
     for user, account in [(a, "alice"), (b, "bob")]:
@@ -150,7 +151,20 @@ with native(root, Path(os.environ["PACKAGE"]), Path(os.environ["CONTRACTS"]), ex
             args = {"path": source, "target": target}
             req = tool(a, "move", **args)
             assert req["status"] == "pending"
-            assert ca.get(source).content == b"\xff\x00"
+            assert (req["action"], req["source"], req["target"], req["impact"]) == (
+                "move",
+                source,
+                target,
+                "覆盖文件",
+            )
+            assert req["version"] == ca.get(target).headers["etag"]
+            assert manage(b, "approve", approval=req["approval"])["status"] == "denied"
+            manage(a, "reject", approval=req["approval"])
+            assert (
+                ca.get(source).content == b"\xff\x00"
+                and ca.get(target).headers["etag"] == req["version"]
+            )
+            req = tool(a, "move", **args)
             manage(a, "approve", approval=req["approval"])
             assert tool(a, "move", **args, approval=req["approval"])["status"] == "success"
             assert ca.get(source).status_code == 404 and ca.get(target).content == b"\xff\x00"
@@ -175,8 +189,10 @@ with native(root, Path(os.environ["PACKAGE"]), Path(os.environ["CONTRACTS"]), ex
         req = tool(a, "move", **move)
         assert ca.get("dst/test").content == b"dst"
         manage(a, "approve", approval=req["approval"])
-        assert tool(a, "move", **move, approval=req["approval"])["status"] == "success"
-        assert ca.get("src/test").status_code == 404 and ca.get("dst/test").content == b"src"
+        assert tool(a, "move", **move, approval=req["approval"])["status"] == "unsupported"
+        assert ca.get("src/test").content == b"src" and ca.get("dst/test").content == b"dst"
+        assert tool(a, "move", path="/src", target="/renamed")["status"] == "success"
+        assert ca.get("src/test").status_code == 404 and ca.get("renamed/test").content == b"src"
         shared = "/团队 文件/文档.txt"
         for fault, status in [("lost", "success"), ("lost-revoked", "unknown")]:
             Network.fault = fault
@@ -190,6 +206,21 @@ with native(root, Path(os.environ["PACKAGE"]), Path(os.environ["CONTRACTS"]), ex
         assert tool(a, "write", path="/stop", mode="create", text="x")["status"] == "unsupported"
         assert ca.get("stop").status_code == 404
         capabilities.add("PUT_create")
+        for operation, args, capability in [
+            ("write", change, "PUT_replace"),
+            ("move", {"path": "/lost", "target": dest}, "MOVE_replace"),
+        ]:
+            capabilities.remove(capability)
+            key = tool(a, operation, **args)["approval"]
+            manage(a, "approve", approval=key)
+            assert tool(a, operation, **args, approval=key)["status"] == "unsupported"
+            capabilities.add(capability)
+        same = {"path": "/lost", "text": "payload", "mode": "update"}
+        key = tool(a, "write", **same)["approval"]
+        manage(a, "approve", approval=key)
+        Network.fault = "offline"
+        assert tool(a, "write", **same, approval=key)["status"] == "unknown"
+        Network.fault = None
         for op, args in [
             ("write", {"path": "/race", "mode": "create", "text": "x"}),
             ("write", change),

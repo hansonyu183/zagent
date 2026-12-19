@@ -1,15 +1,12 @@
 """Compose the OIT control plane and the stock single-worker QwenPaw Hub."""
 
 import os
-import secrets
 from pathlib import Path
 
-import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from personal_bridge import personal_caller
 from qwenpaw.hub.control_app import create_hub_app
-from qwenpaw.hub.models import RuntimeState
-from qwenpaw.utils.http import is_loopback_host
 
 from .catalog import Refused
 from .control import ACTIONS, Control, audit
@@ -32,16 +29,7 @@ def install(hub, socket: Path, contracts: Path, transport=None, *, runtime_trans
             Path(__file__).with_name("admin.html"), headers={"Cache-Control": "no-store"}
         )
 
-    original = service.credential_provider
-    keys = {}
-
-    def provision(record):
-        values = original(record)
-        key = secrets.token_urlsafe(32)
-        keys[record.runtime_id] = (record.tenant_id, key, values["QWENPAW_RUNTIME_INTERNAL_TOKEN"])
-        return {**values, "OIT_BRIDGE_TOKEN": key, "OIT_BRIDGE_SOCKET": str(socket)}
-
-    service.credential_provider = provision
+    caller = personal_caller(hub, socket, "oit", "OIT_BRIDGE", runtime_transport)
 
     def admin(request: Request):
         user = auth.verify_token(request.headers.get("authorization", "").removeprefix("Bearer "))
@@ -79,54 +67,13 @@ def install(hub, socket: Path, contracts: Path, transport=None, *, runtime_trans
 
     @app.post("/oit/tool")
     def tool(request: Request, data: dict):
-        rid = data.get("runtime")
-        if not isinstance(rid, str) or rid not in keys:
-            raise HTTPException(403)
-        tenant, key, internal = keys[rid]
-        if not secrets.compare_digest(
-            request.headers.get("authorization", "").encode(), ("Bearer " + key).encode()
-        ):
-            raise HTTPException(403)
-        try:
-            record = service.get(rid)
-        except KeyError:
-            raise HTTPException(403) from None
-        user = auth.get_user(record.owner_user_id)
-        if (
-            record.state != RuntimeState.RUNNING
-            or not is_loopback_host(record.host)
-            or not user
-            or user.disabled
-            or tenant != "personal-" + user.user_id
-            or record.tenant_id != tenant
-            or data.get("tenant") != tenant
-        ):
-            raise HTTPException(403)
-        try:
-            with httpx.Client(transport=runtime_transport, trust_env=False, timeout=3) as client:
-                status = (
-                    client.get(
-                        httpx.URL(
-                            scheme="http",
-                            host=record.host,
-                            port=record.port,
-                            path="/api/plugins/oit/status",
-                        ),
-                        headers={"X-QwenPaw-Runtime-Token": internal},
-                    )
-                    .raise_for_status()
-                    .json()
-                )
-            if status.get("enabled") is not True or status.get("loaded") is not True:
-                raise HTTPException(403)
-        except (httpx.HTTPError, ValueError, AttributeError):
-            raise HTTPException(403) from None
+        uid = caller(request, data)
         try:
             if data.get("name") not in ("oit_call", "oit_apis") or not isinstance(
                 data.get("arguments"), dict
             ):
                 raise HTTPException(400)
-            return control.tool(user.user_id, data["name"], data["arguments"])
+            return control.tool(uid, data["name"], data["arguments"])
         except Refused as exc:
             return {"error": str(exc)}
         except (KeyError, TypeError, ValueError, AttributeError):

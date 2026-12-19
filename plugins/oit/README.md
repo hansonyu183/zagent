@@ -1,6 +1,6 @@
 # OIT 0.2.1
 
-适配 hansonyu183/QwenPaw 2.3.2b1（5cb2f8dea），macOS Local 隔离，Python 3.12。个人插件使用 SDK 1.0 tools。中心组件通过该版本的 ASGI 工厂组合原生 Hub，依赖同环境的 FastAPI、uvicorn、httpx、cryptography 和 jsonschema 4。Hub 组件依赖该版本的宿主 Python 接口，升级需重新联验。两个组件同包交付，无需修改宿主源码。
+适配 hansonyu183/QwenPaw 2.3.2b1（5cb2f8dea），macOS Local 隔离，Python 3.12。个人插件使用 SDK 1.0 tools。中心组件通过该版本的 ASGI 工厂组合原生 Hub，依赖同环境的 FastAPI、uvicorn、httpx、cryptography 和 jsonschema 4。Hub 组件依赖该版本的宿主 Python 接口，升级需重新联验。Hub 依赖的 packages/personal_bridge 随包提供，只安装在中心目录。两个组件同包交付，无需修改宿主源码。
 
 ## 安装与启停
 

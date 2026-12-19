@@ -3,16 +3,14 @@ import hashlib
 import json
 import logging
 import os
-import secrets
 import threading
 import time
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
+from personal_bridge import personal_caller
 from qwenpaw.hub.control_app import create_hub_app
-from qwenpaw.hub.models import RuntimeState
-from qwenpaw.utils.http import is_loopback_host
 
 from .dav import Dav, Stop
 from .writes import decide, mutate
@@ -34,32 +32,18 @@ def install(
     ):
         raise ValueError("需要受信 HTTPS 服务")
     url = url.rstrip("/")
-    service = hub.state.runtime_service
     auth = hub.state.auth_service
     vault = auth.credential_vault
     app = FastAPI(
         lifespan=hub.router.lifespan_context, docs_url=None, redoc_url=None, openapi_url=None
     )
-    provision = service.credential_provider
-    tokens = {}
+    caller = personal_caller(hub, socket, "nextcloud", "NC")
     pending: dict[str, dict] = {}
     lock = threading.Lock()
 
-    def credentials(record):
-        values = provision(record)
-        token = secrets.token_urlsafe(32)
-        tokens[record.runtime_id] = (
-            record.tenant_id,
-            token,
-            values["QWENPAW_RUNTIME_INTERNAL_TOKEN"],
-        )
-        return {**values, "NC_SOCKET": str(socket), "NC_TOKEN": token}
-
-    service.credential_provider = credentials
-
     def execute(uid, action, args):
         key = {"tenant_id": "personal-" + uid, "scope": "nextcloud", "name": "BINDING"}
-        with lock, transport_factory(trust_env=False) as transport:
+        with lock:
             raw = vault.get(**key)
             binding = json.loads(raw) if raw else {}
             if action == "unbind":
@@ -69,9 +53,10 @@ def install(
                 return {"status": "unbound"}
             if action == "bind":
                 binding = {"service": url, "account": args["account"], "password": args["password"]}
-                dav = Dav(transport, url, binding["account"], binding["password"])
-                if not dav.props("/")[0]:
-                    raise Stop("账号无效")
+                with transport_factory(trust_env=False) as transport:
+                    dav = Dav(transport, url, binding["account"], binding["password"])
+                    if not dav.props("/")[0]:
+                        raise Stop("账号无效")
                 vault.put(**key, value=json.dumps(binding), trusted=True)
                 pending.pop(uid, None)
             if binding.get("service") != url:
@@ -83,11 +68,14 @@ def install(
                     "pending": list(pending.get(uid, {}).values()),
                 }
             if action in ("approve", "reject"):
-                return decide(pending.get(uid, {}), action, args["approval"])
-            dav = Dav(transport, url, binding["account"], binding["password"])
-            if action in ("mkdir", "write", "move"):
-                return mutate(dav, action, args, pending.setdefault(uid, {}), capabilities)
-            return dav.run(action, args)
+                requests = pending.get(uid, {})
+                args["target"] = requests.get(args["approval"], {}).get("target", "")
+                return decide(requests, action, args["approval"])
+            with transport_factory(trust_env=False) as transport:
+                dav = Dav(transport, url, binding["account"], binding["password"])
+                if action in ("mkdir", "write", "move"):
+                    return mutate(dav, action, args, pending.setdefault(uid, {}), capabilities)
+                return dav.run(action, args)
 
     def dispatch(uid, action, args):
         try:
@@ -115,46 +103,13 @@ def install(
         action = data.pop("action", None)
         if action not in ("show", "bind", "unbind", "approve", "reject"):
             raise HTTPException(400)
+        if action in ("approve", "reject"):
+            data = {"approval": data.get("approval")}
         return dispatch(user.user_id, action, data)
 
     @app.post("/nextcloud/tool")
     def tool(request: Request, data: dict):
-        try:
-            rid = data["runtime"]
-            tenant, token, internal = tokens[rid]
-            if not secrets.compare_digest(
-                request.headers.get("authorization", "").encode(), ("Bearer " + token).encode()
-            ):
-                raise HTTPException(403)
-            record = service.get(rid)
-            user = auth.get_user(record.owner_user_id)
-            if (
-                not user
-                or user.disabled
-                or tenant != "personal-" + user.user_id
-                or record.tenant_id != tenant
-                or record.state != RuntimeState.RUNNING
-                or not is_loopback_host(record.host)
-            ):
-                raise HTTPException(403)
-            with httpx.Client(trust_env=False, timeout=3) as client:
-                status = (
-                    client.get(
-                        httpx.URL(
-                            scheme="http",
-                            host=record.host,
-                            port=record.port,
-                            path="/api/plugins/nextcloud/status",
-                        ),
-                        headers={"X-QwenPaw-Runtime-Token": internal},
-                    )
-                    .raise_for_status()
-                    .json()
-                )
-            if status.get("enabled") is not True or status.get("loaded") is not True:
-                raise HTTPException(403)
-        except (KeyError, TypeError, ValueError, AttributeError, httpx.HTTPError):
-            raise HTTPException(403) from None
+        uid = caller(request, data)
         if data.get("action") not in (
             "list",
             "read",
@@ -164,7 +119,7 @@ def install(
             "mkdir",
         ) or not isinstance(data.get("args"), dict):
             raise HTTPException(400)
-        return dispatch(user.user_id, data["action"], data["args"])
+        return dispatch(uid, data["action"], data["args"])
 
     app.mount("/", outer or hub)
     return app

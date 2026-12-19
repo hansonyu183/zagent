@@ -1,8 +1,11 @@
 """Personal runtime transfers bytes only. Hub owns remote credentials."""
 import base64
+import hashlib
 import json
+import logging
 import os
 import stat
+import time
 from contextlib import ExitStack
 from pathlib import PurePosixPath
 
@@ -50,6 +53,7 @@ def handler(action):
                     "http://localhost/nextcloud/tool",
                     headers={"Authorization": "Bearer " + os.environ["NC_TOKEN"]},
                     json={
+                        "tenant": os.environ["QWENPAW_TENANT_ID"],
                         "runtime": os.environ["QWENPAW_RUNTIME_ID"],
                         "action": action,
                         "args": args,
@@ -64,6 +68,15 @@ def handler(action):
             result = {"status": "failed", "reason": "工作区文件无效、已存在或读写失败"}
         except (KeyError, httpx.HTTPError):
             result = {"status": "unknown", "reason": "身份或连接无法核实，请先查证，禁止重放"}
+        if local is not None:
+            logging.getLogger("nextcloud.workspace").info(
+                "time=%d tenant=%s action=%s local=%s status=%s",
+                time.time(),
+                os.getenv("QWENPAW_TENANT_ID"),
+                action,
+                hashlib.sha256(str(local).encode()).hexdigest()[:16],
+                result["status"],
+            )
         return ToolResult.text(json.dumps(result, ensure_ascii=False))
 
     return invoke

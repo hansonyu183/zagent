@@ -51,7 +51,7 @@ def mutate(dav, action, args, requests, capabilities):
         source = dav.props(p)[0]
         if not source:
             raise Stop("源不存在", "conflict")
-        headers["If-Match"] = strong(source)
+
         headers["Destination"] = dav.root + quote(dest)
         intent.update(source=p, source_version=source["version"], directory=source["directory"])
         method = "MOVE"
@@ -100,6 +100,14 @@ def mutate(dav, action, args, requests, capabilities):
     if capability not in capabilities:
         raise Stop("未确认服务端原子条件能力 " + capability, "unsupported")
     if move:
+        if (
+            target
+            and (source["directory"] or target["directory"])
+            and "MOVE_collection_replace" not in capabilities
+        ):
+            raise Stop("服务无法原子校验目录版本", "unsupported")
+        if not source["directory"] or target:
+            headers["If-Match"] = strong(source)
         headers["Overwrite"] = "T" if target else "F"
         if target:
             headers["If"] = f'<{headers["Destination"]}> ([{target["version"]}])'
@@ -122,6 +130,7 @@ def mutate(dav, action, args, requests, capabilities):
         raise Stop("条件冲突或操作不支持", "conflict")
     if r is not None and (r.status_code < 500 or r.status_code == 501):
         check(r)
+    recovered = r is None or not r.is_success
     try:
         item = dav.props(dest)[0]
         if not item:
@@ -135,13 +144,14 @@ def mutate(dav, action, args, requests, capabilities):
             data, etag = dav.get(dest)
             if (
                 data != body
+                or (target and recovered and etag == target["version"])
                 or etag != strong(item)
                 or (r is not None and r.headers.get("etag", etag) != etag)
             ):
                 raise Stop("内容或版本不一致")
-        elif r is None or not r.is_success:
+        elif recovered:
             raise Stop("无法确认目录身份")
-        return {"status": "success", "verified": item, "recovered": r is None or not r.is_success}
+        return {"status": "success", "verified": item, "recovered": recovered}
     except (Stop, httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError) as e:
         reason = e.result["reason"] if isinstance(e, Stop) else "无法读取目标状态"
         raise Stop(reason + "，写入结果未知，禁止重放", "unknown") from None

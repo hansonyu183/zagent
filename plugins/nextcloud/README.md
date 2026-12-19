@@ -5,8 +5,8 @@
 ## 安装
 
 1. 在本目录执行 `sh build.sh`（zip、trash），将 dist/nextcloud.zip 解压到管理员专属目录。停 Hub 并备份 Hub 数据库及加密密钥。使用仅宿主可写的短套接字路径，在解压目录以单进程启动。配置受信服务根地址，不含 remote.php。由现有 HTTPS 反向代理保留 Hub 身份认证，放行 /nextcloud/manage，禁止外部访问 /nextcloud/tool。禁用代理和调试日志中的认证头、正文及敏感链接采集。
-2. 写能力默认关闭。管理员仅在目标部署确认支持相应服务端原子条件后，在启动前设置空格分隔的 NC_CONDITIONS，逐项选择 `MKCOL_create`、`PUT_create`（If-None-Match: *）、`PUT_replace`（If-Match）、`MOVE_create`（Overwrite: F）、`MOVE_replace`（Overwrite: T 和带目标 URL 的 If ETag）。两类 MOVE 均要求源 If-Match。代理或存储无法保证条件时不启用该项。不要以普通成功请求作为支持条件的依据。
-3. 将解压出的 nextcloud 目录安装到每位用户个人工作目录 plugins/ 下，在插件管理页启用并重启个人运行时。不要复制 nextcloud_hub 或中心凭证。管理页停用即卸载六个工具。全局停用时先解绑，停止实例与组合 Hub，恢复原 Hub 启动方式。重启 Hub 后要重启个人运行时以刷新桥接令牌。
+2. 写能力默认关闭。管理员仅在目标部署确认支持相应服务端原子条件后，在启动前设置空格分隔的 NC_CONDITIONS，逐项选择 `MKCOL_create`、`PUT_create`（If-None-Match: *）、`PUT_replace`（If-Match）、`MOVE_create`（Overwrite: F）、`MOVE_replace`（Overwrite: T 和带目标 URL 的 If ETag）。文件移动使用源 If-Match。目录仅无覆盖移动使用 Overwrite: F。涉及目录的覆盖还要求确认源与目标的目录版本条件并显式启用 `MOVE_collection_replace`。Nextcloud 33.0.8 的 SabreDAV 仅对文件校验 ETag，针对目录的两种条件均实测返回 412，因此该版本请保持此项关闭，目录同名时经审批仍会安全停止。代理或存储无法保证条件时不启用该项。不要以普通成功请求作为支持条件的依据。
+3. 将解压出的 nextcloud 目录安装到每位用户个人工作目录 plugins/ 下，在插件管理页启用并重启个人运行时。Hub 依赖的 packages/personal_bridge 已随包提供。不要将 personal_bridge、nextcloud_hub 或中心凭证复制到个人目录。管理页停用即卸载六个工具。全局停用时先解绑，停止实例与组合 Hub，恢复原 Hub 启动方式。重启 Hub 后要重启个人运行时以刷新桥接令牌。
 
 ```sh
 umask 077
@@ -32,7 +32,7 @@ python -m uvicorn nextcloud_hub:create_app --factory --uds "$NC_SOCKET" --worker
 - `nextcloud_mkdir(path="/验证")` 后用 `nextcloud_write(path="/验证/a.txt", mode="create", text="样本")` 新建。重试同名新建或 mode 设为 update 应收到 pending。核对批准后回读的 verified。上传工作区文件用 local 代替 text。
 - `nextcloud_search(path="/验证", query="a")` 按文件名忽略大小写包含匹配，逐目录查询，最多返回 50 个文件。用返回的 offset 续查，目录变化后建议从头查。无匹配返回成功空数组。
 - `nextcloud_read(path="/验证/a.txt")` 返回 UTF-8 文本和版本。指定 local 则下载原始字节，仅新建。文件在内存中传输，适合小文件。
-- `nextcloud_move(path="/验证/a.txt", target="/验证/b.txt")` 后核对源消失和目标内容。遇到同名目标也要本人批准。无权限、缺版本或服务不支持条件时停止。结果 unknown 时先由独立客户端核实，禁止盲目重放。保留 nextcloud.audit 的 INFO 日志以核对用户、动作、时间、目标摘要和结果。
+- `nextcloud_move(path="/验证/a.txt", target="/验证/b.txt")` 后核对源消失和目标内容。遇到同名目标也要本人批准。无权限、缺版本或服务不支持条件时停止。结果 unknown 时先由独立客户端核实，禁止盲目重放。保留 Hub 的 nextcloud.audit 和个人运行时 nextcloud.workspace 的 INFO 日志以核对用户、动作、时间、目标摘要和结果。
 
 ## 隔离联验
 
