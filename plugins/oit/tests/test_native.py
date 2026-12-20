@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from admin_api import endpoint
 from native import native
 
 READ = dict(method="GET", path="/sup/v_ab/by-number/AB-1")
@@ -144,11 +145,10 @@ def test_installed(caplog):
     with native(
         root, Path(os.environ["OIT_PACKAGE"]), contracts, httpx.MockTransport(remote)
     ) as (admin, a, b, model):
-        assert "授权管理" in admin.client.get("/oit").text
 
         def manage(action, ledger="east", **kw):
             r = admin.client.post(
-                "/oit/admin",
+                endpoint(admin.client, admin.headers),
                 json=dict(
                     action=action,
                     ledger=ledger,

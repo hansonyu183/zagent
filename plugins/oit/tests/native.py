@@ -14,6 +14,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 from qwenpaw.hub.control_app import create_hub_app
 
+from admin_api import publish
 from oit_hub import install
 
 
@@ -131,6 +132,7 @@ def native(root, package, contracts, transport=None, *, extension=None):
         thread.start()
         try:
             admin = Member(client, "owner")
+            publish(root / "hub")
             a, b = Member(client, "alice", admin), Member(client, "bob", admin)
             conn = admin.call(
                 "hub/admin/model-connections",

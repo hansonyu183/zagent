@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>OIT · 授权管理</title>
@@ -11,16 +12,29 @@ input,textarea,select,button{font:inherit;padding:7px;margin:4px;border:1px soli
 button{color:white;background:#086965;cursor:pointer}button.danger{background:#a33328}textarea{display:block;width:95%}
 pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}th,td{text-align:left;padding:6px;border-bottom:1px solid #d8e3e3;overflow-wrap:anywhere}
 table{width:100%;table-layout:fixed}output{color:#a33328}h2{font-size:17px}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr));gap:14px;margin:16px 0}
+.fields input{display:block;box-sizing:border-box;width:100%;max-width:100%;margin:4px 0}
+summary,label{font-weight:600}input,textarea,select{font-weight:400}button:disabled{cursor:wait;opacity:.55}
+dialog{border:1px solid #adc5c6;border-radius:12px;color:inherit}dialog::backdrop{background:#0006}
+@media(prefers-color-scheme:dark){
+  :root{color-scheme:dark}body{background:#141414;color:#eee}
+  section,details,dialog{background:#202020;border-color:#454545}
+  input,textarea,select,th,td{border-color:#606060}output{color:#f7ba79}
+}
 </style>
 <h1>OIT 授权管理</h1>
-<section>Hub 管理员 <input type="password" id="hub" placeholder="Hub Bearer" autocomplete="off"><button id="load">读取绑定</button>
-<button onclick="location.replace(location.pathname)">退出</button><br><output id="notice" role="status"></output></section>
+<section><button id="load" disabled>刷新绑定</button><output id="notice" role="status"></output></section>
+<dialog><p></p><button value="cancel">取消</button><button value="ok">确认</button></dialog>
 <main hidden>
 <details><summary>服务与契约</summary>
-<input id="url" placeholder="https://oit.example.org"><input id="client" placeholder="客户端 ID">
-<input id="secret" type="password" placeholder="客户端密钥" autocomplete="off">
-<input id="version" placeholder="契约版本"><input id="ledgers" placeholder="账套 ID，用逗号分隔">
-<input id="default" placeholder="默认账套"><button data-action="configure">保存设置</button></details>
+<div class="fields">
+<label>服务地址<input id="url" type="url" placeholder="https://oit.example.org"></label>
+<label>客户端 ID<input id="client"></label>
+<label>客户端密钥<input id="secret" type="password" placeholder="保存时填写，不回显" autocomplete="off"></label>
+<label>契约版本<input id="version" placeholder="manifest.json 中的 version"></label>
+<label>账套 ID<input id="ledgers" placeholder="多个账套用英文逗号分隔"></label>
+<label>默认账套（可选）<input id="default"></label>
+</div><button data-action="configure">保存设置</button></details>
 <section>
 <h2>当前账套</h2>
 <select id="ledger"></select><input type="password" id="token" placeholder="OIT 管理员 Bearer" autocomplete="off">
@@ -68,15 +82,39 @@ function render(){
     for(const v of [row.operator,row.status,row.grantExpiresAt,row.expiresAt])tr.insertCell().textContent=v||'—'
   }
 }
-async function request(data){
-  const r=await fetch('/oit/admin',{method:data?'POST':'GET',headers:{Authorization:'Bearer '+val('hub'),'Content-Type':'application/json'},body:JSON.stringify(data),cache:'no-store'})
-  const out=await r.json()
-  if(!r.ok)throw Error(typeof out.detail==='string'?out.detail:'请求失败')
-  return out
+let host
+window.addEventListener('message',event=>{
+  if(event.source!==parent||event.data!=='hub.pluginAdmin'||!event.ports[0]||host)return
+  host=event.ports[0]
+  el('load').disabled=false
+  el('load').click()
+})
+function request(data){
+  return new Promise((resolve,reject)=>{
+    const {port1,port2}=new MessageChannel()
+    port1.onmessage=({data:{result,error}})=>{
+      port1.close()
+      if(error)reject(Error(error))
+      else resolve(result)
+    }
+    host.postMessage(data??null,[port2])
+  })
+}
+function ask(message){
+  const dialog=document.querySelector('dialog')
+  dialog.querySelector('p').textContent=message
+  dialog.returnValue='cancel'
+  dialog.onclick=event=>{
+    if(event.target instanceof HTMLButtonElement)dialog.close(event.target.value)
+  }
+  return new Promise(resolve=>{
+    dialog.onclose=()=>resolve(dialog.returnValue==='ok')
+    dialog.showModal()
+  })
 }
 async function run(action){
   if(action==='all'){
-    if(!confirm('确认更新所有已绑定账套的全部授权？'))return
+    if(!await ask('确认更新所有已绑定账套的全部授权？'))return
     const results=[]
     for(const line of el('sessions').children){
       const ledger=line.dataset.ledger
@@ -95,7 +133,7 @@ async function run(action){
   const data={action,ledger:val('ledger')}
   const selected=Array.from(document.querySelectorAll('tbody :checked'),x=>x.value)
   if(selected.length)data.users=selected
-  if(['issue','revoke','unbind','bind'].includes(action)&&!confirm('确认执行 '+action+' · '+data.ledger+' · '+(action==='bind'?'输入的绑定':selected.length||'全部绑定')+'？'))return
+  if(['issue','revoke','unbind','bind'].includes(action)&&!await ask('确认执行 '+action+' · '+data.ledger+' · '+(action==='bind'?'输入的绑定':selected.length||'全部绑定')+'？'))return
   if(action==='configure'){
     for(const k of ['url','client','secret','default','version'])data[k]=val(k)
     data.ledgers=val('ledgers').split(',').map(s=>s.trim())
@@ -113,7 +151,11 @@ async function run(action){
   if(action==='directory'){el('people').textContent=JSON.stringify(out.people,null,2);return}
   if(!action)state=out
   else Object.assign(state,out)
-  if(!state.configured)el('notice').textContent='请配置并保存与当前清单一致的契约版本'
+  if(!state.configured){
+    el('notice').textContent='请配置并保存与当前清单一致的契约版本'
+    document.querySelector('main details').open=true
+  }
+  if(action==='configure')el('notice').textContent='设置已保存'
   document.querySelector('main').hidden=false
   el('users').textContent=Object.entries(state.users).map(([id,name])=>id+'  '+name).join('\n')
   for(const [k,v] of Object.entries(state.config))el(k).value=v||''
@@ -123,7 +165,7 @@ async function run(action){
 }
 el('ledger').onchange=()=>{for(const id of ['token','csrf','pairs'])el(id).value='';el('people').textContent='';render()}
 document.querySelectorAll('#load,[data-action]').forEach(b=>b.onclick=async()=>{
-  const buttons=document.querySelectorAll('button')
+  const buttons=document.querySelectorAll('#load,[data-action]')
   buttons.forEach(x=>x.disabled=true)
   el('notice').textContent=''
   try{await run(b.dataset.action)}catch(e){el('notice').textContent=e.message}

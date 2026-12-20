@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from qwenpaw.hub.control_app import create_hub_app
 
+from admin_api import endpoint, publish
 from oit_hub import install
 
 
@@ -20,6 +21,7 @@ def host(tmp_path):
             "/api/auth/register", json={"username": "owner", "password": "test-189-pass"}
         ).json()
         client.headers["Authorization"] = "Bearer " + login["token"]
+        publish(tmp_path)
         user = auth.create_user(username="worker", password="test-189-pass")
         _, token = auth.authenticate("worker", "test-189-pass")
         yield client, user.user_id, {"Authorization": "Bearer " + token}
@@ -27,11 +29,13 @@ def host(tmp_path):
 
 def test_isolation(host):
     client, uid, member = host
-    assert client.get("/oit/admin", headers=member).status_code == 403
+    url = endpoint(client)
+    assert client.get(endpoint(client, page=True), headers=member).status_code == 403
+    assert client.get(url, headers=member).status_code == 403
     assert (
-        client.post("/oit/admin", headers=member, json={"action": "configure"}).status_code == 403
+        client.post(url, headers=member, json={"action": "configure"}).status_code == 403
     )
-    assert uid in client.get("/oit/admin").text
+    assert uid in client.get(url).text
     assert (
         client.post(
             "/oit/tool",
@@ -56,7 +60,7 @@ def test_bad_contract(host, tmp_path):
         f.write(b" ")
     client, _, _ = host
     r = client.post(
-        "/oit/admin",
+        endpoint(client),
         json=dict(
             action="configure",
             url="https://oit.invalid",
@@ -69,3 +73,34 @@ def test_bad_contract(host, tmp_path):
     )
     assert r.status_code == 400
     assert "契约" in r.text and "synthetic" not in r.text
+
+
+@pytest.mark.skipif(not os.getenv("OIT_SOURCE"), reason="requires oit-go contracts")
+def test_console(tmp_path):
+    import httpx
+    from page import setup
+    from test_native import OIT
+    from native import Member
+
+    contracts = Path(os.environ["OIT_SOURCE"]) / "contracts"
+    version = json.loads((contracts / "manifest.json").read_text())["version"]
+    hub = create_hub_app(root_dir=tmp_path)
+    app = install(hub, tmp_path / "oit.sock", contracts, httpx.MockTransport(OIT()))
+    with TestClient(app, client=("127.0.0.1", 1234)) as client:
+        admin = Member(client, "owner")
+        publish(tmp_path)
+        setup(admin, Member(client, "alice", admin), Member(client, "bob", admin), version)
+
+
+def test_deployed_extension(tmp_path, monkeypatch):
+    monkeypatch.setenv("QWENPAW_HUB_PLUGIN_ADMINS", "oit_hub:create_admin")
+    monkeypatch.setenv("OIT_CONTRACTS", str(tmp_path / "contracts"))
+    with TestClient(create_hub_app(root_dir=tmp_path), client=("127.0.0.1", 1234)) as client:
+        from native import Member
+
+        admin = Member(client, "owner")
+        client.headers.update(admin.headers)
+        publish(tmp_path)
+        page = client.get(endpoint(client, page=True)).raise_for_status().json()
+        assert "OIT 授权管理" in page["html"]
+        assert client.get(endpoint(client)).json()["configured"] is False
