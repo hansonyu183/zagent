@@ -65,9 +65,20 @@ def test_two_ledgers(tmp_path):
         manage("issue", ledger, op)
 
     binding = tmp_path / "binding.json"
-    current = dict(owners=[["hub", "agent", "mm"]], selections=[])
+    current = dict(selections=[])
     binding.write_text(json.dumps(current))
-    person = Personal("mm", "hub", "agent", control, lambda: ("east", session), binding)
+
+    async def review(result):
+        return result
+
+    person = Personal(
+        "mm",
+        "hub",
+        "agent",
+        control,
+        lambda: ("east", session),
+        lambda: json.loads(binding.read_bytes()),
+    )
 
     async def model(text, context, tool):
         assert text == "read"
@@ -78,7 +89,7 @@ def test_two_ledgers(tmp_path):
         return tool("oit_call", READ)
 
     def run(selection):
-        return asyncio.run(person.respond(model, selection + " read"))
+        return asyncio.run(person.respond(model, selection + " read", review))
 
     east, west = "oit east one", "oit west two"
     assert run(east) == dict(operator="one", ledger="east")
@@ -104,15 +115,10 @@ def test_two_ledgers(tmp_path):
 
     calls = remote.calls.count("sup/v_ab/by-number/AB-1")
     with pytest.raises(Refused):
-        asyncio.run(person.respond(change_during_lookup, west + " read"))
+        asyncio.run(person.respond(change_during_lookup, west + " read", review))
     assert remote.calls.count("sup/v_ab/by-number/AB-1") == calls
     conflict = False
     current["selections"] = [["west", "two"], ["east", "one"]]
-    binding.write_text(json.dumps(current))
-    with pytest.raises(Refused):
-        run(west)
-    current["selections"] = [["west", "two"]]
-    current["owners"].append(["other", "agent", "mm"])
     binding.write_text(json.dumps(current))
     with pytest.raises(Refused):
         run(west)

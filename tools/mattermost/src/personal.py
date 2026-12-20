@@ -1,10 +1,8 @@
 """Run inside the trusted single-worker OIT Hub, sharing its Control instance."""
 
 import asyncio
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 
 from oit_hub.catalog import require
 from oit_hub.control import Control
@@ -17,9 +15,9 @@ class Personal:
     agent: str
     control: Control
     directory_session: Callable
-    binding: Path
+    check: Callable
 
-    async def respond(self, model, text):
+    async def respond(self, model, text, review):
         parts = text.split(maxsplit=3)
         require(
             len(parts) == 4 and parts[0] == "oit", "请逐条指定 oit 账套 操作员 问题"
@@ -30,9 +28,7 @@ class Personal:
             with self.control.chat_scope(
                 self.user, ledger, operator, self.owner, self.directory_session
             ):
-                current = json.loads(self.binding.read_bytes())
-                require(current["owners"] == [[self.user, self.agent, self.owner]])
-                selections = current["selections"]
+                selections = self.check()["selections"]
                 require(
                     isinstance(selections, list)
                     and all(choice == [ledger, operator] for choice in selections)
@@ -55,6 +51,7 @@ class Personal:
             answer = await model(
                 question, (self.user, self.agent, ledger, operator), tool
             )
+            answer = await review(answer)
             await asyncio.to_thread(checked)
             return answer
         finally:

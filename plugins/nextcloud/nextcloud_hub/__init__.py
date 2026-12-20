@@ -48,9 +48,16 @@ def install(
             binding = json.loads(raw) if raw else {}
             if action == "unbind":
                 if raw:
-                    vault.delete(**key)
+                    vault.put(**key, value="{}", trusted=True)
                 pending.pop(uid, None)
                 return {"status": "unbound"}
+            if action == "enroll":
+                if raw is not None:
+                    raise Stop("已有绑定历史，请由本人操作", "denied")
+                target = auth.get_user(uid)
+                if not target or target.disabled or target.is_admin or target.username != args["account"]:
+                    raise Stop("需要启用的同名员工账号", "denied")
+                action = "bind"
             if action == "bind":
                 binding = {"service": url, "account": args["account"], "password": args["password"]}
                 with transport_factory(trust_env=False) as transport:
@@ -101,6 +108,11 @@ def install(
         if not user:
             raise HTTPException(403)
         action = data.pop("action", None)
+        if action == "enroll":
+            if not user.is_admin or not isinstance(data.get("user"), str):
+                raise HTTPException(403)
+            audit.info("enroll actor=%s", user.user_id)
+            return dispatch(data["user"], action, data)
         if action not in ("show", "bind", "unbind", "approve", "reject"):
             raise HTTPException(400)
         if action in ("approve", "reject"):
