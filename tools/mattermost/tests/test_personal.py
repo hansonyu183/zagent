@@ -5,9 +5,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+from oit_hub import install
 from oit_hub.catalog import Refused
-from oit_hub.control import Control
 from personal import Personal
+from qwenpaw.hub.control_app import create_hub_app
 from test_native import OIT, READ
 
 
@@ -26,13 +27,15 @@ def test_two_ledgers(tmp_path):
             return httpx.Response(200, json={"data": {"bindings": mappings}})
         return remote(request)
 
-    control = Control(tmp_path, contracts, httpx.MockTransport(network))
+    hub = create_hub_app(root_dir=tmp_path)
+    app = install(hub, tmp_path / "hub.sock", contracts, httpx.MockTransport(network))
+    control = app.state.oit_control
     control.configure(
         dict(
             ledgers=["east", "west"],
             url="https://oit.invalid",
             default="east",
-            version=json.loads((contracts / "manifest.json").read_text())["version"],
+            version=remote.manifest["version"],
             client="sync",
             secret="sensitive-key",
         )
@@ -55,10 +58,10 @@ def test_two_ledgers(tmp_path):
         manage("bind", ledger, op)
         manage("issue", ledger, op)
 
-    owners = {("hub", "agent", "mm")}
-    person = Personal(
-        "mm", "hub", "agent", control, lambda: ("east", session), lambda: owners
-    )
+    binding = tmp_path / "binding.json"
+    current = dict(owners=[["hub", "agent", "mm"]], selections=[])
+    binding.write_text(json.dumps(current))
+    person = Personal("mm", "hub", "agent", control, lambda: ("east", session), binding)
 
     async def model(text, context, tool):
         assert text == "read"
@@ -71,11 +74,11 @@ def test_two_ledgers(tmp_path):
     def run(selection):
         return asyncio.run(person.respond(model, selection + " read"))
 
-    east, west = "/oit east one", "/oit west two"
+    east, west = "oit east one", "oit west two"
     assert run(east) == dict(operator="one", ledger="east")
     assert run(west) == dict(operator="two", ledger="west")
     assert remote.renewals == 1
-    for invalid in ["", "/oit east", "/oit east other", "/oit missing two"]:
+    for invalid in ["", "oit east", "oit east other", "oit missing two"]:
         with pytest.raises(Refused):
             run(invalid)
     mappings[0]["chatUserId"] = "another"
@@ -86,6 +89,12 @@ def test_two_ledgers(tmp_path):
     with pytest.raises(Refused):
         run(east)
     assert run(west)["operator"] == "two"
-    owners.add(("other", "agent", "mm"))
+    current["selections"] = [["west", "two"], ["east", "one"]]
+    binding.write_text(json.dumps(current))
+    with pytest.raises(Refused):
+        run(west)
+    current["selections"] = [["west", "two"]]
+    current["owners"].append(["other", "agent", "mm"])
+    binding.write_text(json.dumps(current))
     with pytest.raises(Refused):
         run(west)

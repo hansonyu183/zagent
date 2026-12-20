@@ -46,10 +46,17 @@ async def smoke():
                 dict(team_id=team, name="trial", display_name="Trial", type="P"),
             )
         )["id"]
-        bot = (await post("bots", dict(username="helper")))["user_id"]
-        token = (await post(f"users/{bot}/tokens", dict(description="trial")))["token"]
-        await post(f"teams/{team}/members", dict(team_id=team, user_id=bot))
-        await post(f"channels/{group}/members", dict(user_id=bot))
+
+        async def create_bot(name):
+            bot = (await post("bots", dict(username=name)))["user_id"]
+            token = (await post(f"users/{bot}/tokens", dict(description="trial")))[
+                "token"
+            ]
+            await post(f"teams/{team}/members", dict(team_id=team, user_id=bot))
+            await post(f"channels/{group}/members", dict(user_id=bot))
+            return bot, token
+
+        bot, token = await create_bot("helper")
         dm = (await post("channels/direct", [owner, bot]))["id"]
 
         async def say(text, root="", channel=group):
@@ -95,6 +102,19 @@ async def smoke():
                         return
                     await asyncio.sleep(0.1)
 
+        async def reconnect_and_lose_receipt(channel):
+            await channel.platform._ws.close()
+            async with asyncio.timeout(15):
+                await asyncio.sleep(0.3)
+                await channel.ready.wait()
+            send = channel.platform.send_parts
+
+            async def lost(*args):
+                await send(*args)
+                raise TimeoutError
+
+            channel.platform.send_parts = lost
+
         with tempfile.TemporaryDirectory() as state:
             channel = Channel(url, token, bot, Path(state), model)
             async with channel:
@@ -104,17 +124,7 @@ async def smoke():
                 root = await say("@helper first")
                 await check(root, "reply-first")
                 await say("thread secret", root)
-                await channel.platform._ws.close()
-                async with asyncio.timeout(15):
-                    await asyncio.sleep(0.3)
-                    await channel.ready.wait()
-                send = channel.platform.send_parts
-
-                async def lost(*args):
-                    await send(*args)
-                    raise TimeoutError
-
-                channel.platform.send_parts = lost
+                await reconnect_and_lose_receipt(channel)
                 second = await say("@helper second", root)
                 await check(root, "reply-second")
             async with Channel(url, token, bot, Path(state), model) as restarted:
@@ -130,12 +140,7 @@ async def smoke():
         await client.aclose()
         other = await user("someone")
         await post(f"teams/{team}/members", dict(team_id=team, user_id=other))
-        assistant = (await post("bots", dict(username="personal")))["user_id"]
-        key = (await post(f"users/{assistant}/tokens", dict(description="personal")))[
-            "token"
-        ]
-        await post(f"teams/{team}/members", dict(team_id=team, user_id=assistant))
-        await post(f"channels/{group}/members", dict(user_id=assistant))
+        assistant, key = await create_bot("personal")
         private = (await post("channels/direct", [owner, assistant]))["id"]
 
         async def respond(model, text):
@@ -146,7 +151,7 @@ async def smoke():
             policy = SimpleNamespace(owner=owner, respond=respond)
             async with Channel(
                 url, key, assistant, Path(state), model, personal=policy
-            ):
+            ) as personal_channel:
                 await say("@personal group")
                 async with httpx.AsyncClient(
                     base_url=url + "/api/v4/", trust_env=False
@@ -188,6 +193,7 @@ async def smoke():
                         .json()["posts"]
                         .values()
                     )
+                await reconnect_and_lose_receipt(personal_channel)
                 source = await say("owner", channel=private)
                 async with asyncio.timeout(10):
                     while True:

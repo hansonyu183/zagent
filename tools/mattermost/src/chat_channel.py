@@ -50,7 +50,8 @@ class Channel:
             if me["id"] != self.bot or not me.get("is_bot"):
                 raise ValueError("wrong bot")
             self.mention = re.compile(
-                r"(?<![\w.@-])@" + re.escape(me["username"]) + r"(?![\w.@-])", re.IGNORECASE
+                r"(?<![\w.@-])@" + re.escape(me["username"]) + r"(?![\w.@-])",
+                re.IGNORECASE,
             )
             self.db = sqlite3.connect(
                 self.state / (self.bot + ".sqlite"), isolation_level=None

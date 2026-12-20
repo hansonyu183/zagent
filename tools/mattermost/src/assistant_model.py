@@ -67,13 +67,15 @@ class HubModel:
         body = dict(
             model=self.model, messages=messages, tools=list(self.tools.values())
         )
-        for _ in range(6):
+        for remaining in range(5, -1, -1):
             response = await self.gateway.call(self.authorize(uid, agent), body)
             if response.status_code != 200:
                 raise RuntimeError("model unavailable")
             message = json.loads(response.body)["choices"][0]["message"]
             if not message.get("tool_calls"):
                 return message["content"]
+            if not remaining:
+                raise RuntimeError("tool limit")
             messages.append(message)
             for call in message["tool_calls"]:
                 self.authorize(uid, agent)
@@ -88,4 +90,3 @@ class HubModel:
                         content=json.dumps(result, ensure_ascii=False),
                     )
                 )
-        raise RuntimeError("tool limit")

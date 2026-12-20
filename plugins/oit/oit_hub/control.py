@@ -1,5 +1,6 @@
 import json
 import logging
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from threading import RLock
 from urllib.parse import urlsplit
@@ -359,12 +360,16 @@ class Control:
                 self.vault.save(self.config, self.rows)
             return self.overview()
 
-    def current(self, row):
-        key = row["user"], row["ledger"]
+    @staticmethod
+    def require_active(row):
         require(
             row["status"] == "active" and expiry(row["grantExpiresAt"]) > now(),
             "授权不可用，请联系管理员查证或重新授权",
         )
+
+    def current(self, row):
+        self.require_active(row)
+        key = row["user"], row["ledger"]
         if key not in self.sessions or expiry(row["expiresAt"]) <= now():
             payload = dict(
                 clientId=self.config["client"],
@@ -392,6 +397,23 @@ class Control:
                 self.vault.save(self.config, self.rows)
                 audit(row["user"], row["ledger"], row["operator"], "renew", outcome)
         return self.sessions[key]
+
+    @contextmanager
+    def chat_scope(self, uid, ledger, operator, owner, directory_session):
+        """Hold the same authorization lock through verification and tool dispatch."""
+        with self.lock:
+            rows = [r for r in self.rows if r["user"] == uid and r["ledger"] == ledger]
+            require(len(rows) == 1 and rows[0]["operator"] == operator)
+            self.require_active(rows[0])
+            main, session = directory_session()
+            directory = self.send(main, "/_admin/chat/bindings", session, method="GET")
+            matches = [
+                p for p in directory["data"]["bindings"]
+                if p["ledgerId"] == ledger and p["operatorId"] == operator
+            ]
+            require(len(matches) == 1 and matches[0]["state"] == "active"
+                    and matches[0]["chatUserId"] == owner)
+            yield
 
     def tool(self, uid, name, args, *, renew_on_expiry=True):
         with self.lock:

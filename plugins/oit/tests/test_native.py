@@ -21,6 +21,8 @@ BILLS = dict(
 
 class OIT:
     def __init__(self):
+        manifest = Path(os.environ["OIT_SOURCE"]) / "contracts" / "manifest.json"
+        self.manifest = json.loads(manifest.read_bytes())
         self.calls = []
         self.targets = []
         self.active = {}
@@ -115,8 +117,7 @@ class OIT:
             for g in self.active.values()
             if r.headers["Authorization"] == "Bearer " + g["token"] and g["ledger"]["id"] == ledger
         )
-        manifest = Path(os.environ["OIT_SOURCE"]) / "contracts" / "manifest.json"
-        assert r.headers["X-OIT-Model-Version"] == json.loads(manifest.read_bytes())["browserModelVersion"]
+        assert r.headers["X-OIT-Model-Version"] == self.manifest["browserModelVersion"]
         if path in ("sup/v_ab", "sup/v_ab/sources"):
             return ok(items=[])
         if path == BILLS["path"][1:]:
@@ -138,8 +139,8 @@ class OIT:
 )
 def test_installed(caplog):
     contracts = Path(os.environ["OIT_SOURCE"]) / "contracts"
-    version = json.loads((contracts / "manifest.json").read_text())["version"]
     remote = OIT()
+    version = remote.manifest["version"]
     root = Path(os.environ["PLUGIN_LAB"]) / "mock"
     root.mkdir()
     with native(root, Path(os.environ["OIT_PACKAGE"]), contracts, httpx.MockTransport(remote)) as (
