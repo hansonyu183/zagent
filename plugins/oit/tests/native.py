@@ -30,7 +30,7 @@ class Model:
         if tool:
             call_id = re.search(r"call_[0-9a-f]{24}", str(msg["content"]))[0]
             name, args = self.requests.pop(call_id)
-            self.tools = {t["function"]["name"] for t in body["tools"]}
+            self.tools = {t["function"]["name"] for t in body.get("tools", [])}
             delta = {
                 "role": "assistant",
                 "tool_calls": [
@@ -42,6 +42,10 @@ class Model:
                     )
                 ],
             }
+            if name not in self.tools:
+                tool = False
+                self.replies[call_id] = "unavailable"
+                delta = {"role": "assistant", "content": "unavailable"}
         else:
             self.replies[msg["tool_call_id"]] = msg["content"]
             delta = {"role": "assistant", "content": "ok"}
@@ -77,18 +81,20 @@ class Member:
         self.headers = {"Authorization": "Bearer " + login["token"]}
         self.uid = login["user"]["user_id"]
 
-    def call(self, path, body=None, method=None):
+    def call(self, path, body=None, method=None, *, agent=None):
+        headers = dict(getattr(self, "headers", {}))
+        if agent:
+            headers["X-Hub-Agent-Id"] = self.agents[agent]
         r = self.client.request(
             method or ("GET" if body is None else "POST"),
             "/api/" + path,
-            headers=getattr(self, "headers", {}),
+            headers=headers,
             json=body,
         )
         r.raise_for_status()
         return r.json() if r.content else None
 
     def chat(self, model, name, args, claim, agent="default", *, session=None):
-        self.headers["X-Agent-Id"] = agent
         call_id = "call_" + uuid.uuid4().hex[:24]
         model.requests[call_id] = name, args
         path = "console/chat/task"
@@ -103,10 +109,13 @@ class Member:
                 ],
                 request_context={"approval_level": "off"},
             ),
+            agent=agent,
         )
         for _ in range(160):
             time.sleep(0.2)
-            if self.call(path + "/" + task["task_id"])["status"] == "finished":
+            result = self.call(path + "/" + task["task_id"], agent=agent)
+            if result["status"] == "finished":
+                assert result["result"]["status"] == "completed"
                 return model.replies.pop(call_id)
         raise TimeoutError("tool")
 
@@ -132,8 +141,8 @@ def native(root, package, contracts, transport=None, *, extension=None):
         thread.start()
         try:
             admin = Member(client, "owner")
-            publish(root / "hub")
-            a, b = Member(client, "alice", admin), Member(client, "bob", admin)
+            for plugin in plugins:
+                publish(root / "hub", package / plugin)
             conn = admin.call(
                 "hub/admin/model-connections",
                 dict(
@@ -162,48 +171,51 @@ def native(root, package, contracts, transport=None, *, extension=None):
                 dict(revision=policy["revision"], default_model_id=mid),
                 "PUT",
             )
-            for user, key in [(a, "lab-a"), (b, "lab-b")]:
-                user.call("hub/runtimes", {"runtime_id": key})
-                record = service.get(key)
-                hub.state.auth_service.credential_vault.put(
-                    tenant_id=record.tenant_id,
-                    scope="tenant",
-                    name="NO_PROXY",
-                    value="127.0.0.1,localhost",
+            templates = "hub/admin/templates"
+            (base,) = admin.call(templates)
+            resources = admin.call("hub/admin/resources")
+            providers = {r["id"] for r in resources if r["key"] in {"plugin/" + p for p in plugins}}
+            grants = {
+                r["id"]: dict(enabled=True, revision=r["revision"])
+                for r in resources
+                if r["key"] == "channel/console"
+                or (
+                    r["key"].startswith("tool/")
+                    and providers.intersection(r["definition"].get("dependencies", []))
                 )
-                work = record.working_dir
-                for plugin in plugins:
-                    p = work / "plugins" / plugin
-                    p.mkdir(parents=True)
-                    for file in ("main.py", "plugin.json"):
-                        (p / file).write_bytes((package / plugin / file).read_bytes())
-                (work / "config.json").write_text(
-                    json.dumps(
-                        dict(
-                            agents=dict(profiles={}, create_qa_agent=False),
-                            plugins={name: {"enabled": True} for name in plugins},
-                        )
-                    )
+            }
+            policy = dict(model_ids=[mid], default_model_id=mid, token_limit=1000000)
+            admin.call(
+                templates + "/" + base["id"], dict(base, grants=grants, policy=policy), "PUT"
+            )
+            second = admin.call(
+                templates,
+                dict(name="Second", language="en", prompt="Test", grants=grants, policy=policy),
+            )
+            a, b = Member(client, "alice", admin), Member(client, "bob", admin)
+            admin.call(
+                "hub/agents?user_id=" + a.uid,
+                dict(name="Second", template_id=second["id"], grant=True),
+            )
+            for user in (a, b):
+                env = f"hub/admin/users/{user.uid}/environment"
+                admin.call(
+                    env,
+                    dict(
+                        revision=admin.call(env)["revision"],
+                        changes={"NO_PROXY": "127.0.0.1,localhost"},
+                    ),
+                    "PUT",
                 )
-                rec = admin.call("hub/runtimes/" + key + "/start", {})
-                print("start", rec["pid"], rec["security_level"], flush=True)
-                assert rec["security_level"].startswith("isolated-local")
-                if user == a:
-                    user.call("agents", dict(id="second", name="Second"))
-                for agent in ["default", "second"] if user == a else ["default"]:
-                    user.headers["X-Agent-Id"] = agent
-                    slot = dict(provider_id="hub-managed", model=mid)
-                    user.call("models/active", dict(**slot, scope="agent", agent_id=agent), "PUT")
-                    assert user.call("models/active")["active_llm"] == slot
-                    for _ in range(80):
-                        if {"oit_apis", "oit_call"} <= {
-                            x["name"] for x in user.call("tools") if x["enabled"]
-                        }:
-                            break
-                        time.sleep(0.2)
-                    else:
-                        raise TimeoutError("OIT tool registration")
+                user.agents = {
+                    {base["id"]: "default", second["id"]: "second"}[r["template_id"]]: r["agent_id"]
+                    for r in user.call("hub/agents")["agents"]
+                }
+                assert set(user.agents) == ({"default", "second"} if user is a else {"default"})
             yield admin, a, b, model
+            for user in (a, b):
+                (rec,) = service.list(user.uid)
+                assert service.security_level(rec.provisioner).startswith("isolated-local")
         finally:
             try:
                 for record in service.list():

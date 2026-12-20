@@ -1,8 +1,8 @@
-# OIT 0.3.0
+# OIT 0.4.0
 
 ## 安装与启停
 
-管理页实测宿主为 hansonyu183/QwenPaw 2.3.2b1（`c89710bbc`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
+工具联验宿主为 hansonyu183/QwenPaw（`0ba5923f6`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
 
 1. 在 `plugins/oit` 运行 `sh build.sh`，将 `dist/oit.zip` 上传到平台插件管理，保存并启用。上传只安装个人插件。中心组件只部署在受信 Hub 端。
 2. 将同一交付包中的 `oit_hub` 和 `personal_bridge` 安装到 Hub 专用 Python 搜索路径，禁止普通用户写入。配置 `OIT_CONTRACTS` 指向与目标 oit-go 服务匹配的只读 contracts 目录，含格式 3 的 manifest.json 和同版 oit.openapi.json。
@@ -53,6 +53,10 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 - `issue`、`retry`、`check`、`revoke`、`unbind` 可用 `users` 数组限定 Hub 用户 ID。省略时选中该账套全部绑定，空数组不选中任何人。响应中的 `bindings` 列出所有账套的现有绑定。按账套和用户核对结果。解绑成功的记录不再返回，撤销结果待确认的记录保留为 `revoke_pending`。
 
 ### Agent 工具
+
+0.4.0 将插件类型从 General 改为 Tool。宿主不支持跨类型覆盖。旧版升级前备份并解除平台资源引用，卸载旧包并保存后再安装新版。保留 Hub 授权库和密钥。
+
+管理员在 Agent 模板中启用 `oit_apis` 和 `oit_call`，指定可调用工具的模型及足够的额度，向成员分配模板。单独完成 OIT 绑定和签发不会让工具出现在模型中。
 
 同一 Hub 用户的多个 Agent 共用该用户在对应账套的授权。两个工具都可传 `ledger`，省略时使用配置的默认账套。未配置默认账套时须显式指定。未绑定的账套会被拒绝。
 
