@@ -21,9 +21,8 @@ def test_employee(tmp_path):
         validate([dict(config, workers={"oit": "a"})])
     path = tmp_path / "employee.json"
     path.write_text(json.dumps(config))
-    worker = Mock(side_effect=None)
     work = AsyncMock(return_value="answer")
-    work.authorize = worker
+    work.authorize = Mock()
     exchange = AsyncMock(return_value="PASS")
     exchange.authorize = Mock()
     policy = Employee(path, config, {"a": exchange, "w": work}, None, None, {})
@@ -31,6 +30,7 @@ def test_employee(tmp_path):
     def run():
         return asyncio.run(policy.respond(exchange, "nextcloud list"))
 
+    assert "未配置" in asyncio.run(policy.respond(exchange, "oit\neast one test"))
     assert run() == "answer"
     work.assert_awaited_once_with("list", ("u", "w", None, None), policy.cloud)
     assert exchange.await_args.args[1:] == (("u", "a", None, None), None)
@@ -50,3 +50,45 @@ def test_employee(tmp_path):
     with pytest.raises(PermissionError):
         run()
     assert work.await_count == 3
+
+
+def test_lifespan(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from employee import attach
+
+    hub = FastAPI()
+    hub.state.runtime_service = SimpleNamespace(
+        root_dir=tmp_path, credential_provider=dict
+    )
+    hub.state.model_gateway = Mock()
+    folder = tmp_path / "oit-chat/employees"
+    folder.mkdir(parents=True)
+    channel = Mock(return_value=AsyncMock())
+    monkeypatch.setitem(sys.modules, "chat_channel", SimpleNamespace(Channel=channel))
+    for package in ("oit.main", "nextcloud.main"):
+        monkeypatch.setitem(sys.modules, package, SimpleNamespace(plugin=Mock()))
+    for i in ("1", "2"):
+        (folder / f"{i}.json").write_text(
+            json.dumps(
+                dict(
+                    user=i,
+                    owner=i,
+                    bot=i,
+                    agent="a" + i,
+                    workers={"通用": "w" + i},
+                    model="m",
+                    token="t",
+                )
+            )
+        )
+    attach(hub, None, "https://example.invalid", None)
+
+    async def run():
+        async with hub.router.lifespan_context(hub):
+            await asyncio.sleep(0)
+            assert {x.args[2] for x in channel.call_args_list} == {"1", "2"}
+        assert channel.return_value.__aexit__.await_count == 2
+
+    asyncio.run(run())

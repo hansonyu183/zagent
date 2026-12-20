@@ -46,9 +46,11 @@ class HubModel:
         identity = catalog.authenticate(self.capability())
         if (identity["user_id"], identity["agent_id"]) != (uid, agent):
             raise PermissionError
+        if not self.tools:
+            return identity, {}
         with catalog.store.connect() as db:
             grants = project(db, agent, versions=True)
-        if self.tools and not any("tool/" + name in grants for name in self.tools):
+        if not any("tool/" + name in grants for name in self.tools):
             raise PermissionError
         return identity, grants
 

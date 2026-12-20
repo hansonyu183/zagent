@@ -65,7 +65,7 @@ def test_two_ledgers(tmp_path):
         manage("issue", ledger, op)
 
     binding = tmp_path / "binding.json"
-    current = dict(owners=[["hub", "agent", "mm"]], selections=[])
+    current = dict(selections=[])
     binding.write_text(json.dumps(current))
 
     async def review(result):

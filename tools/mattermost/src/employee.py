@@ -3,7 +3,6 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 import httpx
 from qwenpaw.hub.personal_access import native_agent_id
@@ -73,9 +72,11 @@ class Employee:
     async def respond(self, exchange, text):
         self.check()
         workers = self.config["workers"]
-        key, _, task = text.partition(" ")
-        if key == "oit" and key not in workers:
-            return "未配置 OIT 助手。"
+        parts = text.split(maxsplit=1)
+        key = parts[0]
+        task = parts[1] if len(parts) > 1 else ""
+        if key in ("oit", "nextcloud") and key not in workers:
+            return "未配置对应的执行助手。"
         if key not in workers:
             key, task = "通用", text
         if key not in workers or not task.strip():

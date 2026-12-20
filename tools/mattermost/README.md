@@ -4,13 +4,13 @@
 
 ## 接入
 
-为每个机器人新建独占账号、凭据和持久目录，限制目录权限为 0700。只用受信 HTTPS 站点。仅回环合成测试用 HTTP。启动前核对账号 ID、凭据归属和其他机器上的连接，禁止复用旧机器人或并行启动原生渠道实例。同目录按机器人 ID 互斥。官方渠道可能下载附件和读取历史，限制媒体目录访问并按站点规则清理。扩展只把重新从 REST 取出的当前未编辑普通帖文字送入模型。
+为每个机器人新建独占账号、凭据和持久目录，限制目录权限为 0700。只用受信 HTTPS 站点。仅回环合成测试用 HTTP。启动前核对账号 ID、凭据归属和其他机器上的连接，禁止复用归属未核实的机器人或并行启动原生渠道实例。同目录按机器人 ID 互斥。官方渠道可能下载附件和读取历史，限制媒体目录访问并按站点规则清理。扩展只把重新从 REST 取出的当前未编辑普通帖文字送入模型。
 
 ### 员工交流入口
 
 每位员工在 Hub 创建一个无业务工具的交流 Agent，以及按职责授权的执行 Agent。只有交流 Agent 连接专用 Mattermost 机器人。独立 Agent 按独立 Hub 用户管理，不自动纳入员工配置。不得给员工执行 Agent 配置原生 Mattermost 频道。
 
-单 worker Hub 先安装 OIT 和 Nextcloud 两个个人桥，再调用 `employee.attach(hub, outer.state.oit_control, site, directory_session)`。site 为 Mattermost HTTPS 根地址，directory_session 返回主账套 ID 和仅用于读取聊天映射的管理员短期会话。将 Nextcloud 和 OIT 个人包加入受信进程的导入路径。管理路由仅向已认证账户开放，两个 tool 路由只监听私有 Unix 套接字。
+单 worker Hub 先安装 OIT 和 Nextcloud 两个个人桥，再调用 `employee.attach(hub, outer.state.oit_control, site, directory_session)`。必须以这个原生 hub 作为 Uvicorn 入口，将 Nextcloud 的 manage 路由插在 hub 的兜底路由前。两个 install 返回的包装应用已复制旧 lifespan，不可作为启动入口。site 为 Mattermost HTTPS 根地址，directory_session 返回主账套 ID 和仅用于读取聊天映射的管理员短期会话。将 Nextcloud 和 OIT 个人包加入受信进程的导入路径。管理路由仅向已认证账户开放，两个 tool 路由只监听私有 Unix 套接字。
 
 管理员在 Hub 数据目录 oit-chat/employees 下逐员工原子发布权限 0600 的 JSON，重启 Hub 和运行时。旧单用户配置迁移时停掉原连接，保留原机器人状态目录，将原 Agent 设为 oit 执行者。示意配置如下。
 
