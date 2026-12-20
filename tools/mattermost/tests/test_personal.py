@@ -21,8 +21,14 @@ def test_two_ledgers(tmp_path):
         for l, o in [("east", "one"), ("east", "other"), ("west", "two")]
     ]
 
+    conflict = False
+
     def network(request):
         if request.url.path.endswith("/chat/bindings"):
+            if conflict:
+                binding.write_text(
+                    json.dumps(dict(current, selections=[["east", "one"]]))
+                )
             assert request.headers["X-OIT-Model-Version"] == control.model
             return httpx.Response(200, json={"data": {"bindings": mappings}})
         return remote(request)
@@ -89,6 +95,18 @@ def test_two_ledgers(tmp_path):
     with pytest.raises(Refused):
         run(east)
     assert run(west)["operator"] == "two"
+
+    async def change_during_lookup(text, context, tool):
+        nonlocal conflict
+        conflict = True
+        with pytest.raises(Refused):
+            tool("oit_call", READ)
+
+    calls = remote.calls.count("sup/v_ab/by-number/AB-1")
+    with pytest.raises(Refused):
+        asyncio.run(person.respond(change_during_lookup, west + " read"))
+    assert remote.calls.count("sup/v_ab/by-number/AB-1") == calls
+    conflict = False
     current["selections"] = [["west", "two"], ["east", "one"]]
     binding.write_text(json.dumps(current))
     with pytest.raises(Refused):

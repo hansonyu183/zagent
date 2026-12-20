@@ -27,17 +27,18 @@ class Personal:
         _, ledger, operator, question = parts
 
         def checked(name=None, args=None):
-            current = json.loads(self.binding.read_bytes())
-            require(current["owners"] == [[self.user, self.agent, self.owner]])
-            selections = current["selections"]
-            require(
-                isinstance(selections, list)
-                and all(choice == [ledger, operator] for choice in selections)
-            )
             with self.control.chat_scope(
                 self.user, ledger, operator, self.owner, self.directory_session
             ):
+                current = json.loads(self.binding.read_bytes())
+                require(current["owners"] == [[self.user, self.agent, self.owner]])
+                selections = current["selections"]
+                require(
+                    isinstance(selections, list)
+                    and all(choice == [ledger, operator] for choice in selections)
+                )
                 if name is not None:
+                    require(active)
                     return self.control.tool(self.user, name, dict(args, ledger=ledger))
 
         await asyncio.to_thread(checked)
@@ -45,8 +46,7 @@ class Personal:
 
         def tool(name, args):
             require(
-                active
-                and name in ("oit_apis", "oit_call")
+                name in ("oit_apis", "oit_call")
                 and args.get("ledger", ledger) == ledger
             )
             return checked(name, args)
