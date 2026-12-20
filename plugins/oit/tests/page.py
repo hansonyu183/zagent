@@ -1,4 +1,4 @@
-"""Drive the installed management page against the same isolated Hub."""
+"""Drive the host Console and the plugin's isolated page in Chromium."""
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -7,12 +7,12 @@ def setup(admin, a, b, version):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         try:
-            page = browser.new_page()
-            page.set_default_timeout(5000)
+            console = browser.new_page(locale="en-US")
+            console.set_default_timeout(15000)
 
             def bridge(route):
                 request = route.request
-                assert request.url.startswith("https://hub.invalid/oit")
+                assert request.url.startswith("https://hub.invalid/")
                 response = admin.client.request(
                     request.method,
                     request.url.split(".invalid")[1],
@@ -29,12 +29,20 @@ def setup(admin, a, b, version):
                     content_type=response.headers["content-type"],
                 )
 
-            page.route("**/*", bridge)
-            page.on("dialog", lambda d: d.accept())
-            page.goto("https://hub.invalid/oit")
-            page.fill("#hub", admin.headers["Authorization"].split()[1])
-            page.click("#load")
-            page.get_by_text("服务与契约").click()
+            console.route("**/*", bridge)
+            token = admin.headers["Authorization"].split()[1]
+            console.add_init_script(
+                f"if (self===top) localStorage.setItem('qwenpaw_auth_token','{token}')"
+            )
+            console.goto("https://hub.invalid/hub/admin")
+            console.get_by_text("Plugin Manager", exact=True).first.click()
+            configure = console.get_by_role("button", name="Configure", exact=True)
+            configure.click()
+            page = console.frame_locator('iframe[title="plugin/oit"]')
+            expect(page.locator("#url")).to_be_visible()
+            assert page.locator("body").evaluate("""() => {
+                try { void parent.localStorage; return false } catch { return true }
+            }""")
             for key, value in dict(
                 url="https://oit.invalid",
                 client="sync",
@@ -43,16 +51,22 @@ def setup(admin, a, b, version):
                 default="east",
                 version=version,
             ).items():
-                page.fill("#" + key, value)
-            page.click("[data-action=configure]")
+                page.locator("#" + key).fill(value)
+            page.locator("[data-action=configure]").click()
             expect(page.locator("#ledger")).to_have_value("east")
-            page.fill("#token", "sensitive-admin")
-            page.fill("#csrf", "sensitive-csrf")
+            console.get_by_role("dialog").get_by_role("button", name="Close").click()
+            configure.click()
+            expect(page.locator("#ledger")).to_have_value("east")
+            expect(page.locator("#secret")).to_have_value("")
+            page.locator("#token").fill("sensitive-admin")
+            page.locator("#csrf").fill("sensitive-csrf")
             page.get_by_text("绑定用户或更换操作员").click()
-            page.fill("#pairs", f"{a.uid} one\n{b.uid} two")
-            page.click("[data-action=bind]")
+            page.locator("#pairs").fill(f"{a.uid} one\n{b.uid} two")
+            page.locator("[data-action=bind]").click()
+            page.locator("dialog [value=ok]").click()
             expect(page.locator("tbody tr")).to_have_count(2)
-            page.click("[data-action=issue]")
+            page.locator("[data-action=issue]").click()
+            page.locator("dialog [value=ok]").click()
             expect(page.locator("tbody")).to_contain_text("failed:not_found")
             assert "sensitive-" not in page.locator("body").inner_text()
         finally:

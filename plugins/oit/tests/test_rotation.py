@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from admin_api import admin_urls, publish
+from qwenpaw.hub.control_app import create_hub_app
 from fastapi.testclient import TestClient
 from qwenpaw.hub.models import RuntimeState
 from test_native import OIT, READ
@@ -23,10 +24,8 @@ def test_concurrent_rotation_and_restart(tmp_path):
     version = json.loads((contracts / "manifest.json").read_text())["version"]
     (tmp_path / "secrets").mkdir()
     remote = OIT()
-    account = SimpleNamespace(user_id="a", username="Alice", disabled=False, is_admin=True)
+    account = SimpleNamespace(disabled=False)
     record = SimpleNamespace(
-        tenant_id="personal-a",
-        owner_user_id="a",
         runtime_id="ra",
         state=RuntimeState.RUNNING,
         host="127.0.0.1",
@@ -55,12 +54,14 @@ def test_concurrent_rotation_and_restart(tmp_path):
         return remote(request)
 
     def start():
-        hub = FastAPI()
-        hub.state.auth_service = SimpleNamespace(
-            list_users=lambda: [account],
-            get_user=lambda _: account,
-            verify_token=lambda token: account if token == "admin" else None,
-        )
+        hub = create_hub_app(root_dir=tmp_path)
+        auth_service = hub.state.auth_service
+        if not auth_service.list_users():
+            auth_service.create_user(username="alice", password="test-189-pass", role="admin")
+        user, token = auth_service.authenticate("alice", "test-189-pass")
+        account.user_id = record.owner_user_id = user.user_id
+        record.tenant_id = "personal-" + user.user_id
+        hub.state.auth_service = SimpleNamespace(get_user=lambda _: account)
         service = hub.state.runtime_service = SimpleNamespace(
             root_dir=tmp_path,
             credential_provider=lambda r: {"QWENPAW_RUNTIME_INTERNAL_TOKEN": "test"},
@@ -75,15 +76,16 @@ def test_concurrent_rotation_and_restart(tmp_path):
                 runtime_transport=httpx.MockTransport(runtime),
             )
         )
-        client.headers["Authorization"] = "Bearer admin"
+        client.headers["Authorization"] = "Bearer " + token
+        publish(tmp_path)
         key = service.credential_provider(record)["OIT_BRIDGE_TOKEN"]
         return client, {"Authorization": "Bearer " + key}
 
     def call(_):
         return client.post("/oit/tool", headers=headers, json=req).json()
 
-    req = dict(runtime="ra", tenant="personal-a", name="oit_call", arguments=READ)
     client, headers = start()
+    req = dict(runtime="ra", tenant=record.tenant_id, name="oit_call", arguments=READ)
     auth = dict(ledger="east", session=dict(token="sensitive-admin", csrfToken="sensitive-csrf"))
     config = dict(
         action="configure",
@@ -95,12 +97,13 @@ def test_concurrent_rotation_and_restart(tmp_path):
         default="east",
     )
     with client:
+        url, _ = admin_urls(client)
         for payload in (
             config,
-            dict(action="bind", **auth, pairs=[dict(user="a", operator="one")]),
+            dict(action="bind", **auth, pairs=[dict(user=account.user_id, operator="one")]),
             dict(action="issue", **auth),
         ):
-            client.post("/oit/admin", json=payload).raise_for_status()
+            client.post(url, json=payload).raise_for_status()
         assert (
             client.post(
                 "/oit/tool", headers=headers, json=dict(req, tenant="personal-b")
@@ -114,24 +117,24 @@ def test_concurrent_rotation_and_restart(tmp_path):
         mismatch = True
         assert "模型版本" in call(0)["error"]
         mismatch = False
-        assert not client.get("/oit/admin").json()["configured"]
+        assert not client.get(url).json()["configured"]
         directory = dict(req, name="oit_apis", arguments={})
         assert "契约" in client.post("/oit/tool", headers=headers, json=directory).json()["error"]
         assert "契约" in call(0)["error"]
     old = headers
     client, headers = start()
     with client:
-        assert not client.get("/oit/admin").json()["configured"]
+        assert not client.get(url).json()["configured"]
         assert "契约" in call(0)["error"]
-        client.post("/oit/admin", json=config).raise_for_status()
+        client.post(url, json=config).raise_for_status()
     source, contracts = contracts, tmp_path / "contracts"
     client, headers = start()
     with client:
         assert client.post("/oit/tool", headers=old, json=req).status_code == 403
-        assert not client.get("/oit/admin").json()["configured"]
+        assert not client.get(url).json()["configured"]
         assert "契约" in call(0)["error"]
         shutil.copytree(source, contracts)
-        result = client.post("/oit/admin", json=config).raise_for_status().json()
+        result = client.post(url, json=config).raise_for_status().json()
         assert result["configured"] and result["bindings"][0]["operator"] == "one"
         assert call(0)["operator"] == "one"
         assert remote.renewals == 2
@@ -147,7 +150,7 @@ def test_concurrent_rotation_and_restart(tmp_path):
     with client:
         assert "error" in call(0)
         rows = (
-            client.post("/oit/admin", json=dict(action="check", **auth))
+            client.post(url, json=dict(action="check", **auth))
             .raise_for_status()
             .json()["bindings"]
         )

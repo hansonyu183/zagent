@@ -4,47 +4,22 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
 from personal_bridge import personal_caller
 from qwenpaw.hub.control_app import create_hub_app
+from qwenpaw.hub.plugin_admin import PluginAdmin
 
 from .catalog import Refused
 from .control import ACTIONS, Control, audit
 
 
-def install(hub, socket: Path, contracts: Path, transport=None, *, runtime_transport=None):
-    app = FastAPI(
-        lifespan=hub.router.lifespan_context, docs_url=None, redoc_url=None, openapi_url=None
-    )
-    service = hub.state.runtime_service
-    auth = hub.state.auth_service
-    control = Control(service.root_dir, contracts, transport)
+def create_admin(root, users):
+    return management(Control(root, Path(os.environ["OIT_CONTRACTS"])), users)
 
-    def users():
-        return {u.user_id: u.username for u in auth.list_users() if not u.disabled}
 
-    @app.get("/oit")
-    def page():
-        return FileResponse(
-            Path(__file__).with_name("admin.html"), headers={"Cache-Control": "no-store"}
-        )
-
-    caller = personal_caller(hub, socket, "oit", "OIT_BRIDGE", runtime_transport)
-
-    def admin(request: Request):
-        user = auth.verify_token(request.headers.get("authorization", "").removeprefix("Bearer "))
-        if not user or not user.is_admin:
-            raise HTTPException(403)
-        return user
-
-    @app.get("/oit/admin")
-    def overview(request: Request):
-        admin(request)
-        return {"users": users(), **control.overview()}
-
-    @app.post("/oit/admin")
-    def manage(request: Request, data: dict):
-        actor = admin(request).user_id
+def management(control, users):
+    def handle(actor, data):
+        if data is None:
+            return {"users": users(), **control.overview()}
         result = "failed"
         try:
             response = control.manage(data, actor, users())
@@ -64,6 +39,18 @@ def install(hub, socket: Path, contracts: Path, transport=None, *, runtime_trans
                 data.get("action") if data.get("action") in ACTIONS else "invalid",
                 result,
             )
+
+    return PluginAdmin("oit", Path(__file__).with_name("admin.html").read_text("utf-8"), handle)
+
+
+def install(hub, socket: Path, contracts: Path, transport=None, *, runtime_transport=None):
+    app = FastAPI(
+        lifespan=hub.router.lifespan_context, docs_url=None, redoc_url=None, openapi_url=None
+    )
+    control = Control(hub.state.runtime_service.root_dir, contracts, transport)
+    admins = hub.state.plugin_admins
+    admins.register(management(control, admins.users))
+    caller = personal_caller(hub, socket, "oit", "OIT_BRIDGE", runtime_transport)
 
     @app.post("/oit/tool")
     def tool(request: Request, data: dict):

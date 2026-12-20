@@ -1,26 +1,29 @@
-# OIT 0.2.1
-
-适配 hansonyu183/QwenPaw 2.3.2b1（5cb2f8dea），macOS Local 隔离，Python 3.12。个人插件使用 SDK 1.0 tools。中心组件通过该版本的 ASGI 工厂组合原生 Hub，依赖同环境的 FastAPI、uvicorn、httpx、cryptography 和 jsonschema 4。Hub 组件依赖该版本的宿主 Python 接口，升级需重新联验。Hub 依赖的 packages/personal_bridge 随包提供，只安装在中心目录。两个组件同包交付，无需修改宿主源码。
+# OIT 0.3.0
 
 ## 安装与启停
 
-1. 在源码目录 `plugins/oit/` 运行 `sh build.sh`（需要 zip 和 Python 3），用 unzip 将 `dist/oit.zip` 解压至宿主管理员专属目录。已有安装包可直接解压。使用仓库版 oit-go 182736b 的 contracts 目录，含格式 3 的 manifest.json 和同版 oit.openapi.json。配置独立的受信客户端，保护其密钥。
-2. 使用独立 Hub 数据目录或先停原 Hub 并备份数据。在解压目录按下例启动单进程 Hub。套接字父目录仅宿主账号可写，路径使用绝对短路径。由现有受信反向代理通过该 Unix 套接字提供 Hub，使用 HTTPS 并保留原有访问控制。不要将 /oit/tool 暴露给外部。不要允许外部直接访问无管理员的初始化页面。
-3. 在每个获授权用户的个人工作目录 plugins/ 下安装解压出的 oit 目录，按宿主插件管理页启用。重启个人运行时以接收本次启动签发的独立凭据。进程中只注入本人的临时桥接凭据及套接字路径，不能把中心包、密钥或全员凭证复制到个人目录。
-4. 在插件管理页停用 oit 即卸载两个工具。全局停用前先撤销授权，停止实例与组合 Hub，按原方式启动 Hub。保留 Hub 数据目录下的 oit.enc，单独保护和备份 secrets/oit.key。丢失密钥须在服务端撤销并重签。授权库及审计不得提交。
+管理页实测宿主为 hansonyu183/QwenPaw 2.3.2b1（`c89710bbc`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
+
+1. 在 `plugins/oit` 运行 `sh build.sh`，将 `dist/oit.zip` 上传到平台插件管理，保存并启用。上传只安装个人插件。中心组件只部署在受信 Hub 端。
+2. 将同一交付包中的 `oit_hub` 和 `personal_bridge` 安装到 Hub 专用 Python 搜索路径，禁止普通用户写入。配置 `OIT_CONTRACTS` 指向与目标 oit-go 服务匹配的只读 contracts 目录，含格式 3 的 manifest.json 和同版 oit.openapi.json。
+3. 仅部署管理页面时，在 Hub 启动环境的 `QWENPAW_HUB_PLUGIN_ADMINS` 列表中加入 `oit_hub:create_admin`，重启单进程 Hub。管理组件只注册页面及配置操作，不自动授权 Agent 或启动个人调用桥。
+4. 管理员打开「插件管理」，在已保存的 `plugin/oit` 行点击「配置」。组件复用 Hub 登录态，管理页在独立沙箱中运行。停用或卸载后管理入口关闭。停用前按需撤销授权，保留 Hub 数据目录的 `oit.enc` 和 `secrets/oit.key`。丢失密钥须在服务端撤销并重签。
+
+### 带个人调用桥的组合部署
+
+已有个人调用桥的环境使用下列组合入口。它与工具共用一个授权库实例，自动注册管理组件。此模式不要同时在环境变量中重复注册。仅允许宿主账号写入套接字父目录。由受信代理通过 Unix 套接字提供 HTTPS，保留访问控制，禁止外部访问 `/oit/tool`。每个已授权个人运行时需要独立的临时桥接凭据及套接字访问，中心包、密钥和全员凭证不得分发到个人目录。
 
 ```sh
 umask 077
 export QWENPAW_HUB_DIR=/private/var/oit-lab/hub
 export OIT_BRIDGE_SOCKET=/private/var/oit-lab/hub.sock
 export OIT_CONTRACTS=/private/var/oit-lab/contracts
-python -m qwenpaw.plugins.check ./oit --runtime
 python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --workers 1
 ```
 
 ## 管理与使用
 
-打开 Hub 同源 /oit，输入 Hub 管理员登录令牌并读取绑定。在服务设置填写 https://oit.example.org、客户端 ID sync、客户端密钥、manifest 的 version、账套 east,west 和默认 east。仅隔离测试允许 HTTP 127.0.0.1。服务和客户端变更前先解绑。管理端只允许受信服务，配置前核实地址，禁用代理对认证头和正文的采集。
+在「服务与契约」填写受信服务地址（如 `https://oit.example.org`）、客户端 ID、客户端密钥、manifest 的 version、账套（如 `east,west`）及可选的默认账套。仅隔离测试允许 HTTP 127.0.0.1。服务和客户端变更前先解绑。禁用代理对认证头和正文的采集。
 
 从 0.1 升级时同步替换 Hub 组件、个人插件和契约目录。旧版本与新清单不匹配，或服务返回的模型版本与当前契约不符时，Hub 保留绑定和加密凭证，暂停目录检索和业务调用。模型版本失配会清除已保存的契约版本，重启后仍须重新配置。管理员在原服务、客户端和账套下重新填写密钥并保存新清单的 version，重启个人运行时。
 
@@ -39,11 +42,11 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 | `reauthorize` | 重新签发。 |
 | `revoke_pending` | 重试撤销，确认后再换绑。 |
 
-操作后点击“退出”清空页面输入。审计使用 `oit.audit` 日志，保留 INFO 级别。
+操作后关闭配置窗口以清空页面输入。审计使用 `oit.audit` 日志，保留 INFO 级别。
 
 ### 管理 API
 
-`GET /oit/admin` 读取启用用户、配置和绑定。`POST /oit/admin` 接收 JSON，两者均要求 Hub 管理员 Bearer。按 `action` 提供以下字段。
+使用宿主插件管理通道。传 `null` 读取启用用户、配置和绑定，传 JSON 对象执行操作。按 `action` 提供以下字段。
 
 - `configure` 传 `url`（不含路径的服务地址）、`client`、`secret`、`version`、`ledgers`（非空且不重复的账套 ID 数组），可选 `default` 指定其中一个账套。
 - 其余操作都传 `ledger` 和 `session`（含 `token`、`csrfToken`）。`directory` 返回组织人员，`bind` 另传 `pairs` 数组，每项含 `user`、`operator`。
@@ -64,7 +67,9 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 
 ## 隔离验证
 
-使用临时 HOME、原生 Local 沙箱以及已装本项目依赖的 QwenPaw Python 环境。另需 pytest、Playwright Chromium。真实联验还需满足 oit-go 的 go.mod 要求的 Go 工具链和 MySQL 8.0。以下命令从源码插件目录执行，先导出绝对路径环境变量 `OIT_SOURCE`（oit-go 182736b 检出）和 `MYSQL_HOME`（MySQL 安装目录）。模拟测试的管理页通过 Playwright 路由到同一 Hub TestClient，模型使用本地合成流，个人运行时仍通过真实 Unix 套接字调用。
+先构建对应版本的控制台，设置 `QWENPAW_CONSOLE_STATIC_DIR` 指向构建产物。只验收管理页面、鉴权、配置保存和轮换时，设置 `OIT_SOURCE` 指向 oit-go 检出，运行 `sh tests/lab.sh admin`，无需 MySQL。
+
+完整工具联验使用临时 HOME、原生 Local 沙箱以及已装本项目依赖的 QwenPaw Python 环境。另需 pytest、Playwright Chromium。真实联验还需满足 oit-go 的 go.mod 要求的 Go 工具链和 MySQL 8.0。以下命令从源码插件目录执行，先导出绝对路径环境变量 `OIT_SOURCE`（oit-go 182736b 检出）和 `MYSQL_HOME`（MySQL 安装目录）。模拟测试的管理页通过 Playwright 路由到同一 Hub TestClient，模型使用本地合成流，个人运行时仍通过真实 Unix 套接字调用。
 
 ```sh
 sh tests/lab.sh
