@@ -1,4 +1,4 @@
-# Nextcloud 0.1.0
+# Nextcloud 0.2.0
 
 适配 hansonyu183/QwenPaw 2.3.2b1（5cb2f8dea），macOS Local 隔离，Python 3.12，SDK 1.0 tools。使用宿主环境的 httpx、FastAPI、uvicorn 和 defusedxml。组合 Hub 依赖此版本的 Python 接口，升级前重新联验。个人插件只处理工具和本人工作区文件。Hub 按每次调用核验运行时、个人租户、启用状态和绑定，以本人应用密码请求 HTTPS WebDAV。
 
@@ -6,7 +6,7 @@
 
 1. 在本目录执行 `sh build.sh`（zip、Python 3），将 dist/nextcloud.zip 解压到管理员专属目录。停 Hub 并备份 Hub 数据库及加密密钥。使用仅宿主可写的短套接字路径，在解压目录以单进程启动。配置受信服务根地址，不含 remote.php。由现有 HTTPS 反向代理保留 Hub 身份认证，放行 /nextcloud/manage，禁止外部访问 /nextcloud/tool。禁用代理和调试日志中的认证头、正文及敏感链接采集。
 2. 写能力默认关闭。管理员仅在目标部署确认支持相应服务端原子条件后，在启动前设置空格分隔的 NC_CONDITIONS，逐项选择 `MKCOL_create`、`PUT_create`（If-None-Match: *）、`PUT_replace`（If-Match）、`MOVE_create`（Overwrite: F）、`MOVE_replace`（Overwrite: T 和带目标 URL 的 If ETag）。文件移动使用源 If-Match。目录仅无覆盖移动使用 Overwrite: F。涉及目录的覆盖还要求确认源与目标的目录版本条件并显式启用 `MOVE_collection_replace`。Nextcloud 33.0.8 的 SabreDAV 仅对文件校验 ETag，针对目录的两种条件均实测返回 412，因此该版本请保持此项关闭，目录同名时经审批仍会安全停止。代理或存储无法保证条件时不启用该项。不要以普通成功请求作为支持条件的依据。
-3. 将解压出的 nextcloud 目录安装到每位用户个人工作目录 plugins/ 下，在插件管理页启用并重启个人运行时。Hub 依赖的 packages/personal_bridge 已随包提供。不要将 personal_bridge、nextcloud_hub 或中心凭证复制到个人目录。管理页停用即卸载六个工具。全局停用时先解绑，停止实例与组合 Hub，恢复原 Hub 启动方式。重启 Hub 后要重启个人运行时以刷新桥接令牌。
+3. 多用户 Hub 用只含 nextcloud/ 的个人包在平台插件管理导入 Tool 插件，再为执行模板勾选需要的工具。旧 General 包须先核对引用并卸载。单机部署将解压出的 nextcloud 目录安装到每位用户个人工作目录 plugins/ 下，在插件管理页启用并重启个人运行时。Hub 依赖的 packages/personal_bridge 已随包提供。不要将 personal_bridge、nextcloud_hub 或中心凭证复制到个人目录。管理页停用即卸载六个工具。全局停用时先解绑，停止实例与组合 Hub，恢复原 Hub 启动方式。重启 Hub 后要重启个人运行时以刷新桥接令牌。
 
 ```sh
 umask 077
@@ -23,6 +23,7 @@ python -m uvicorn nextcloud_hub:create_app --factory --uds "$NC_SOCKET" --worker
 
 本人在受信客户端以 Hub 登录 Bearer 调用同源 POST /nextcloud/manage，JSON 的 action 取以下值。凭证只在此加密连接上提交，不发给 Agent，不写入工作区。Hub 使用加密凭证库的独立 nextcloud 作用域，个人环境不注入应用密码。
 
+- 管理员首次配对用 `enroll`，传 user（目标 Hub 用户 ID）、account（与启用的普通用户用户名完全相同）及 password（应用密码）。已有绑定或解绑记录均拒绝。解绑后仅保留空对象标记，凭证移除；本人仍可自行绑定。
 - `bind` 传 account（Nextcloud 用户 ID）和 password（本人应用密码），验证根目录后绑定或换绑。用 `show` 核对 service、account 和 pending。用 `unbind` 解除绑定。换绑和解绑清除待办，在已经执行的操作结束后生效。
 - `approve` 或 `reject` 传 approval。请先在 show 核对操作、源路径或文本摘要（字节数和 SHA-256）、目标、版本及覆盖影响。批准后让 Agent 使用相同参数附加 approval 再调用一次。待办只驻留本次 Hub 进程，拒绝、消费或重启后失效。版本冲突返回最新待办时须重新确认。
 

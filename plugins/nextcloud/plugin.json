@@ -1,7 +1,43 @@
 {
   "id": "nextcloud",
   "name": "Nextcloud",
-  "version": "0.1.0",
-  "entry": {"backend": "main.py"},
-  "sdk": {"version": "1.0.0", "capabilities": ["tools"]}
+  "version": "0.2.0",
+  "entry": {
+    "backend": "main.py"
+  },
+  "sdk": {
+    "version": "1.0.0",
+    "capabilities": [
+      "tools"
+    ]
+  },
+  "type": "tool",
+  "meta": {
+    "tools": [
+      {
+        "name": "nextcloud_list",
+        "description": "列目录和属性"
+      },
+      {
+        "name": "nextcloud_search",
+        "description": "搜索文件"
+      },
+      {
+        "name": "nextcloud_read",
+        "description": "读取或下载文件"
+      },
+      {
+        "name": "nextcloud_write",
+        "description": "新建或更新文件"
+      },
+      {
+        "name": "nextcloud_mkdir",
+        "description": "创建目录"
+      },
+      {
+        "name": "nextcloud_move",
+        "description": "移动文件或目录"
+      }
+    ]
+  }
 }

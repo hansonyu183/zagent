@@ -6,25 +6,25 @@
 
 为每个机器人新建独占账号、凭据和持久目录，限制目录权限为 0700。只用受信 HTTPS 站点。仅回环合成测试用 HTTP。启动前核对账号 ID、凭据归属和其他机器上的连接，禁止复用旧机器人或并行启动原生渠道实例。同目录按机器人 ID 互斥。官方渠道可能下载附件和读取历史，限制媒体目录访问并按站点规则清理。扩展只把重新从 REST 取出的当前未编辑普通帖文字送入模型。
 
-个人进程在单 worker Hub 的 lifespan 内使用下列入口。沿用 oit_hub.install 返回的 app 和传入的 hub。依赖由受信服务端注入，不能来自聊天正文、模型或浏览器参数。
+### 员工交流入口
 
-```python
-from assistant_model import HubModel
-from chat_channel import Channel
-from personal import Personal
+每位员工在 Hub 创建一个无业务工具的交流 Agent，以及按职责授权的执行 Agent。只有交流 Agent 连接专用 Mattermost 机器人。独立 Agent 按独立 Hub 用户管理，不自动纳入员工配置。不得给员工执行 Agent 配置原生 Mattermost 频道。
 
-policy = Personal(
-    mm_user_id, uid, agent_id, app.state.oit_control, directory_session, binding_path
-)
-model = HubModel(hub.state.model_gateway, capability, model_id)
-async with Channel(site, token, bot_id, state_path, model, personal=policy):
-    await shutdown.wait()
+单 worker Hub 先安装 OIT 和 Nextcloud 两个个人桥，再调用 `employee.attach(hub, outer.state.oit_control, site, directory_session)`。site 为 Mattermost HTTPS 根地址，directory_session 返回主账套 ID 和仅用于读取聊天映射的管理员短期会话。将 Nextcloud 和 OIT 个人包加入受信进程的导入路径。管理路由仅向已认证账户开放，两个 tool 路由只监听私有 Unix 套接字。
+
+管理员在 Hub 数据目录 oit-chat/employees 下逐员工原子发布权限 0600 的 JSON，重启 Hub 和运行时。旧单用户配置迁移时停掉原连接，保留原机器人状态目录，将原 Agent 设为 oit 执行者。示意配置如下。
+
+```json
+{"user":"Hub用户ID","agent":"交流AgentID","owner":"员工聊天ID","bot":"机器人ID","token":"专属凭据","model":"授权模型ID","workers":{"通用":"通用AgentID","oit":"业务AgentID","nextcloud":"文档AgentID"},"selections":[]}
 ```
 
-- binding_path 为受信管理员维护的专用 JSON 文件路径（Path），示例为 `{"owners":[["uid","agent","mm"]],"selections":[["east","worker"]]}`。owners 只允许唯一匹配的 Hub 用户、Agent、聊天用户。selections 逐端列出当前账套与操作员，必须全部与消息一致。仅在 DM 是唯一选择入口时使用空列表。由受信入口原子更新文件，状态不明时移走文件以暂停调用。Mattermost 帖子无法识别发送设备。directory_session() 返回主账套 ID 和该账套聊天管理员的短期直接登录会话字典，含 token 和 csrfToken，仅用于 GET 聊天映射。无有效来源或会话失效时停止使用。
-- capability() 返回该个人运行时的当前 Hub 模型凭据，附冒号和原生 Agent ID。使用宿主签发时提供的值，随运行时更新。模板需授予模型、oit_apis 和 oit_call，用户须已逐账套签发。每条本人 DM 以 `oit east worker 查 AB-1` 形式独立指定账套、操作员和请求。无默认账套。拒绝、异常和无效格式不回复。单轮最多六次模型请求，工具按授权执行，可能修改数据。
+每个用户、员工聊天 ID 和机器人只能出现一次。workers 按授权选配。所有执行者、交流 Agent 都须属于该用户并可使用指定模型。交流模板要求核对 JSON 中的 request 和 result，仅验收通过时回复 PASS。未通过时提示核实，不自动重做。配置变化后暂停处理直到重启。
 
-公共机器人在独立进程只安装渠道和本工具，不提供 OIT、个人目录或个人凭据。用独立受限账号的 Hub 模型服务 httpx.AsyncClient（base_url 为 Hub 模型源，服务端设置运行时 Bearer，trust_env=False）创建 assistant_model.PublicModel(client, model_id)。以此替换上例 model，省略 personal 参数。只在加入的公开和私有频道响应独立的 @用户名，回复对应线程。每次模型请求仅含当前文字，不传工具或会话。退出上下文后关闭 client。
+- 本人 DM 以 `oit east worker 查 AB-1` 指定账套和操作员。selections 逐端列出 [账套,操作员]，仅在 DM 是唯一选择入口时用空列表。仍须逐账套签发、核验聊天映射和工具授权。
+- `nextcloud 列出根目录` 转交文档 Agent，按模板授予文件工具。工作区上传下载在个人工作区操作，覆盖须本人另行批准。
+- 其他消息默认交给通用执行者。每轮只传本次请求，验收者无工具。模型验收不能代替业务审批。未配置 OIT 时不转发 OIT 请求。
+
+公共机器人在独立进程只安装渠道和本工具，不提供 OIT、个人目录或个人凭据。用独立受限账号的 Hub 模型服务 httpx.AsyncClient（base_url 为 Hub 模型源，服务端设置运行时 Bearer，trust_env=False）创建 assistant_model.PublicModel(client, model_id)。在 Channel 构造时将其作为 model，省略 personal 参数。只在加入的公开和私有频道响应独立的 @用户名，回复对应线程。每次模型请求仅含当前文字，不传工具或会话。退出上下文后关闭 client。
 
 ## 查证和停用
 
