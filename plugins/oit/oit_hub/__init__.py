@@ -48,6 +48,7 @@ def install(hub, socket: Path, contracts: Path, transport=None, *, runtime_trans
         lifespan=hub.router.lifespan_context, docs_url=None, redoc_url=None, openapi_url=None
     )
     control = Control(hub.state.runtime_service.root_dir, contracts, transport)
+    app.state.oit_control = control
     admins = hub.state.plugin_admins
     admins.register(management(control, admins.users))
     caller = personal_caller(hub, socket, "oit", "OIT_BRIDGE", runtime_transport)

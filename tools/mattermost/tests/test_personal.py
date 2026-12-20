@@ -1,0 +1,91 @@
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import httpx
+import pytest
+from oit_hub.catalog import Refused
+from oit_hub.control import Control
+from personal import Personal
+from test_native import OIT, READ
+
+
+def test_two_ledgers(tmp_path):
+    (tmp_path / "secrets").mkdir()
+    contracts = Path(os.environ["OIT_SOURCE"]) / "contracts"
+    remote = OIT()
+    mappings = [
+        dict(ledgerId=l, operatorId=o, chatUserId="mm", state="active")
+        for l, o in [("east", "one"), ("east", "other"), ("west", "two")]
+    ]
+
+    def network(request):
+        if request.url.path.endswith("/chat/bindings"):
+            assert request.headers["X-OIT-Model-Version"] == control.model
+            return httpx.Response(200, json={"data": {"bindings": mappings}})
+        return remote(request)
+
+    control = Control(tmp_path, contracts, httpx.MockTransport(network))
+    control.configure(
+        dict(
+            ledgers=["east", "west"],
+            url="https://oit.invalid",
+            default="east",
+            version=json.loads((contracts / "manifest.json").read_text())["version"],
+            client="sync",
+            secret="sensitive-key",
+        )
+    )
+    session = dict(token="sensitive-admin", csrfToken="csrf")
+
+    def manage(action, ledger, operator):
+        control.manage(
+            dict(
+                action=action,
+                ledger=ledger,
+                session=session,
+                pairs=[dict(user="hub", operator=operator)],
+            ),
+            "admin",
+            {"hub": "tester"},
+        )
+
+    for ledger, op in [("east", "one"), ("west", "two")]:
+        manage("bind", ledger, op)
+        manage("issue", ledger, op)
+
+    owners = {("hub", "agent", "mm")}
+    person = Personal(
+        "mm", "hub", "agent", control, lambda: ("east", session), lambda: owners
+    )
+
+    async def model(text, context, tool):
+        assert text == "read"
+        assert context[:2] == ("hub", "agent")
+        with pytest.raises(Refused):
+            tool("oit_call", dict(READ, ledger="bad"))
+        assert tool("oit_apis", dict(keyword="by-number"))
+        return tool("oit_call", READ)
+
+    def run(selection):
+        return asyncio.run(person.respond(model, selection + " read"))
+
+    east, west = "/oit east one", "/oit west two"
+    assert run(east) == dict(operator="one", ledger="east")
+    assert run(west) == dict(operator="two", ledger="west")
+    assert remote.renewals == 1
+    for invalid in ["", "/oit east", "/oit east other", "/oit missing two"]:
+        with pytest.raises(Refused):
+            run(invalid)
+    mappings[0]["chatUserId"] = "another"
+    with pytest.raises(Refused):
+        run(east)
+    mappings[0]["chatUserId"] = "mm"
+    manage("revoke", "east", "one")
+    with pytest.raises(Refused):
+        run(east)
+    assert run(west)["operator"] == "two"
+    owners.add(("other", "agent", "mm"))
+    with pytest.raises(Refused):
+        run(west)

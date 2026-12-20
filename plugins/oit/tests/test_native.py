@@ -115,7 +115,8 @@ class OIT:
             for g in self.active.values()
             if r.headers["Authorization"] == "Bearer " + g["token"] and g["ledger"]["id"] == ledger
         )
-        assert r.headers["X-OIT-Model-Version"] == "oit-application-model-32"
+        manifest = Path(os.environ["OIT_SOURCE"]) / "contracts" / "manifest.json"
+        assert r.headers["X-OIT-Model-Version"] == json.loads(manifest.read_bytes())["browserModelVersion"]
         if path in ("sup/v_ab", "sup/v_ab/sources"):
             return ok(items=[])
         if path == BILLS["path"][1:]:
