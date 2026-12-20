@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
-from admin_api import endpoint
+from admin_api import admin_urls
 from native import native
 
 
@@ -137,9 +137,11 @@ def run(root, oit, package):
         httpx.Client(base_url=url, trust_env=False) as client,
     ):
 
+        admin_url, _ = admin_urls(admin.client, admin.headers)
+
         def manage(action, **data):
             res = admin.client.post(
-                endpoint(admin.client, admin.headers), json=dict(action=action, **data), headers=admin.headers
+                admin_url, json=dict(action=action, **data), headers=admin.headers
             )
             if not res.is_success:
                 print("admin", action, res.status_code, res.text[:120])

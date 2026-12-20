@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from admin_api import endpoint, publish
+from admin_api import admin_urls, publish
 from qwenpaw.hub.control_app import create_hub_app
 from fastapi.testclient import TestClient
 from qwenpaw.hub.models import RuntimeState
@@ -97,7 +97,7 @@ def test_concurrent_rotation_and_restart(tmp_path):
         default="east",
     )
     with client:
-        url = endpoint(client)
+        url, _ = admin_urls(client)
         for payload in (
             config,
             dict(action="bind", **auth, pairs=[dict(user=account.user_id, operator="one")]),

@@ -15,10 +15,11 @@ def publish(root):
             add_plugin(db, "plugin/oit", package(source))
 
 
-def endpoint(client, headers=None, *, page=False):
+def admin_urls(client, headers=None):
     base = "/api/hub/admin/resources"
     rows = client.get(base, headers=headers).raise_for_status().json()
     row = next(r for r in rows if r["key"] == "plugin/oit")
     assert row["admin_page"]
-    path = "/page" if page else ""
-    return f"{base}/{row['id']}/admin{path}?revision={row['revision']}"
+    path = f"{base}/{row['id']}/admin"
+    query = f"?revision={row['revision']}"
+    return path + query, path + "/page" + query

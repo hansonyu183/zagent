@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from qwenpaw.hub.control_app import create_hub_app
 
-from admin_api import endpoint, publish
+from admin_api import admin_urls, publish
 from oit_hub import install
 
 
@@ -29,8 +29,8 @@ def host(tmp_path):
 
 def test_isolation(host):
     client, uid, member = host
-    url = endpoint(client)
-    assert client.get(endpoint(client, page=True), headers=member).status_code == 403
+    url, page_url = admin_urls(client)
+    assert client.get(page_url, headers=member).status_code == 403
     assert client.get(url, headers=member).status_code == 403
     assert (
         client.post(url, headers=member, json={"action": "configure"}).status_code == 403
@@ -59,8 +59,9 @@ def test_bad_contract(host, tmp_path):
     with (contracts / "oit.openapi.json").open("ab") as f:
         f.write(b" ")
     client, _, _ = host
+    url, _ = admin_urls(client)
     r = client.post(
-        endpoint(client),
+        url,
         json=dict(
             action="configure",
             url="https://oit.invalid",
@@ -101,6 +102,7 @@ def test_deployed_extension(tmp_path, monkeypatch):
         admin = Member(client, "owner")
         client.headers.update(admin.headers)
         publish(tmp_path)
-        page = client.get(endpoint(client, page=True)).raise_for_status().json()
+        url, page_url = admin_urls(client)
+        page = client.get(page_url).raise_for_status().json()
         assert "OIT 授权管理" in page["html"]
-        assert client.get(endpoint(client)).json()["configured"] is False
+        assert client.get(url).json()["configured"] is False
