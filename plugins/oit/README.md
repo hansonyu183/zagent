@@ -21,6 +21,8 @@ export OIT_CONTRACTS=/private/var/oit-lab/contracts
 python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --workers 1
 ```
 
+供受信 Mattermost 扩展组合时，install 返回的 app.state.oit_control 是本进程共享的 Control。用其 chat_scope(uid, ledger, operator, owner, directory_session) 上下文核对有效授权和聊天映射，作用域内同步调用同一实例的 tool，禁止跨 await 持锁。owner 为聊天用户 ID，directory_session 返回主账套 ID 和管理员直接登录会话。此接口不通过 HTTP 暴露。
+
 ## 管理与使用
 
 在「服务与契约」填写受信服务地址（如 `https://oit.example.org`）、客户端 ID、客户端密钥、manifest 的 version、账套（如 `east,west`）及可选的默认账套。仅隔离测试允许 HTTP 127.0.0.1。服务和客户端变更前先解绑。禁用代理对认证头和正文的采集。
