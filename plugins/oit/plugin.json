@@ -1,7 +1,14 @@
 {
   "id": "oit",
   "name": "OIT",
-  "version": "0.3.0",
+  "version": "0.4.0",
+  "type": "tool",
+  "meta": {
+    "tools": [
+      {"name": "oit_apis", "description": "查找本人可用的 OIT 接口"},
+      {"name": "oit_call", "description": "调用已授权的 OIT 接口"}
+    ]
+  },
   "entry": {"backend": "main.py"},
   "sdk": {"version": "1.0.0", "capabilities": ["tools"]}
 }

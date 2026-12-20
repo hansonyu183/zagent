@@ -1,7 +1,6 @@
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from copy import copy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -142,10 +141,12 @@ def test_installed(caplog):
     remote = OIT()
     root = Path(os.environ["PLUGIN_LAB"]) / "mock"
     root.mkdir()
-    with native(
-        root, Path(os.environ["OIT_PACKAGE"]), contracts, httpx.MockTransport(remote)
-    ) as (admin, a, b, model):
-
+    with native(root, Path(os.environ["OIT_PACKAGE"]), contracts, httpx.MockTransport(remote)) as (
+        admin,
+        a,
+        b,
+        model,
+    ):
         admin_url, _ = admin_urls(admin.client, admin.headers)
 
         def manage(action, ledger="east", **kw):
@@ -174,13 +175,13 @@ def test_installed(caplog):
 
         from page import setup
 
+        denied = a.client.post("/api/hub/runtimes", headers=a.headers, json={"runtime_id": "lab-a"})
+        assert denied.status_code == 403
         setup(admin, a, b, version)
         pair = dict(user=a.uid, operator="one")
 
         def concurrent_read(agent):
-            member = copy(a)
-            member.headers = a.headers.copy()
-            return invoke(member, agent, **READ)
+            return invoke(a, agent, **READ)
 
         with ThreadPoolExecutor(2) as pool:
             assert [r["operator"] for r in pool.map(concurrent_read, ["default", "second"])] == [
@@ -252,6 +253,8 @@ def test_installed(caplog):
         assert invoke(b, **READ)["operator"] == "two"
         assert "sensitive-" not in caplog.text
         assert "unbound" in caplog.text and "unknown" in caplog.text
-        a.call("plugins/oit/enabled", {"enabled": False})
-        a.chat(model, "oit_apis", {}, a.uid)
+        path = "hub/admin/templates"
+        base = next(t for t in admin.call(path) if t["is_default"])
+        admin.call(path + "/" + base["id"], dict(base, grants={}), "PUT")
+        assert a.chat(model, "oit_apis", {}, a.uid) == "unavailable"
         assert not {"oit_apis", "oit_call"} & model.tools

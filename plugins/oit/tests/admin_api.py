@@ -8,11 +8,12 @@ from qwenpaw.hub.database import connect_hub_database
 from qwenpaw.hub.resource_plugins import add_plugin
 
 
-def publish(root):
-    source = Path(os.environ["OIT_PACKAGE"]) / "oit"
+def publish(root, source=None):
+    source = source or Path(os.environ["OIT_PACKAGE"]) / "oit"
+    key = "plugin/" + source.name
     with connect_hub_database(root / "control.db") as db:
-        if not db.execute("SELECT 1 FROM hub_resources WHERE key='plugin/oit'").fetchone():
-            add_plugin(db, "plugin/oit", package(source))
+        if not db.execute("SELECT 1 FROM hub_resources WHERE key=?", (key,)).fetchone():
+            add_plugin(db, key, package(source))
 
 
 def admin_urls(client, headers=None):
