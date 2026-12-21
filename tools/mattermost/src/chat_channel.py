@@ -2,9 +2,11 @@
 
 import asyncio
 import fcntl
+import hashlib
 import re
 import sqlite3
 
+import anyio
 import httpx
 from qwenpaw_channel_mattermost.platform import MattermostPlatform
 
@@ -67,13 +69,14 @@ class Channel:
             raise
 
     async def __aexit__(self, *exc):
-        try:
-            await self.platform.stop()
-        finally:
-            await self.api.aclose()
-            if self.db:
-                self.db.close()
-            self.lock.close()
+        with anyio.CancelScope(shield=True):
+            try:
+                await self.platform.stop()
+            finally:
+                await self.api.aclose()
+                if self.db:
+                    self.db.close()
+                self.lock.close()
 
     async def receive(self, event):
         assert self.db is not None
@@ -110,7 +113,9 @@ class Channel:
         if self.personal is None:
             answer = await self.model(text)
         else:
-            answer = await self.personal.respond(self.model, text)
+            answer = await self.personal.respond(
+                self.model, text, hashlib.sha256(source.encode()).hexdigest()[:16]
+            )
         if answer:
             receipt = await self.platform.send_parts(
                 channel, root, [{"type": "text", "text": answer}]
