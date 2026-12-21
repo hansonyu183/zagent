@@ -143,7 +143,8 @@ async def smoke():
         assistant, key = await create_bot("personal")
         private = (await post("channels/direct", [owner, assistant]))["id"]
 
-        async def respond(model, text):
+        async def respond(model, text, trace):
+            assert len(trace) == 16
             seen.append(text)
             return "personal reply"
 

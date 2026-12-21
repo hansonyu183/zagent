@@ -2,7 +2,11 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from secrets import compare_digest
+from fastapi import HTTPException, Request
+from fastapi.responses import StreamingResponse
+from qwenpaw.hub.agent_channels import account
+from qwenpaw.hub.resources import project
 
 import httpx
 from qwenpaw.hub.personal_access import native_agent_id
@@ -27,7 +31,9 @@ def validate(configs):
 
 
 class Employee:
-    def __init__(self, path, config, models, control, directory, credentials):
+    def __init__(
+        self, path, config, models, control, directory, credentials, require_channel
+    ):
         self.path = path
         self.config = config
         self.owner = config["owner"]
@@ -37,10 +43,12 @@ class Employee:
         self.control = control
         self.directory = directory
         self.credentials = credentials
+        self.require_channel = require_channel
 
     def check(self):
         if json.loads(self.path.read_bytes()) != self.config:
             raise PermissionError
+        self.require_channel()
         self.models[self.agent].authorize(self.uid, self.agent)
         return self.config
 
@@ -69,7 +77,7 @@ class Employee:
                 .json()
             )
 
-    async def respond(self, exchange, text):
+    async def respond(self, exchange, text, trace):
         self.check()
         workers = self.config["workers"]
         parts = text.split(maxsplit=1)
@@ -83,6 +91,7 @@ class Employee:
             return "请指定任务，支持的入口为 " + "、".join(workers)
         worker = workers[key]
         model = self.models[worker]
+        print("Employee dispatch", trace, key, flush=True)
 
         async def review(result):
             self.check()
@@ -96,6 +105,7 @@ class Employee:
             self.check()
             model.authorize(self.uid, worker)
             if verdict.strip() == "PASS":
+                print("Employee accepted", trace, flush=True)
                 return result
             return "验收未通过，未自动重试。请核实执行状态。"
 
@@ -108,7 +118,7 @@ class Employee:
         return await review(result)
 
 
-def attach(hub, control, site, directory):
+def attach(hub, control, site, directory, private):
     from chat_channel import Channel
     from nextcloud.main import plugin as cloud
     from oit.main import plugin as oit
@@ -129,7 +139,28 @@ def attach(hub, control, site, directory):
     users = {c["user"] for c in files.values()}
     service.credential_provider = provision
 
-    async def run(path, c):
+    def authorize(c, bearer):
+        record, _ = credentials[c["user"]]
+        fields = account(
+            record, native_agent_id(record.runtime_id, c["agent"]), "mattermost"
+        )
+        token = fields.get("bot_token")
+        if not (
+            token
+            and fields.get("enabled")
+            and not fields.get("dm_disabled")
+            and not fields.get("access_control_dm")
+            and fields.get("dm_policy") != "allowlist"
+            and fields.get("url") == site
+            and compare_digest(bearer, ("Bearer " + token).encode())
+        ):
+            return None
+        with hub.state.model_gateway.catalog.store.connect() as db:
+            if "channel/mattermost" not in project(db, c["agent"], versions=True):
+                raise HTTPException(403)
+        return token
+
+    async def run(path, c, bearer, token):
         uid = c["user"]
 
         def capability(agent):
@@ -149,36 +180,42 @@ def attach(hub, control, site, directory):
             )
             for key, agent in [("", c["agent"]), *c["workers"].items()]
         }
-        policy = Employee(path, c, models, control, directory, credentials)
+
+        def require_channel():
+            if not authorize(c, bearer):
+                raise PermissionError
+
+        policy = Employee(
+            path,
+            c,
+            models,
+            control,
+            directory,
+            credentials,
+            require_channel,
+        )
         state = root / c["bot"]
         state.mkdir(mode=0o700, exist_ok=True)
-        while True:
-            try:
-                async with Channel(
-                    site,
-                    c["token"],
-                    c["bot"],
-                    state,
-                    models[c["agent"]],
-                    personal=policy,
-                ):
-                    print("Employee channel connected", flush=True)
-                    await asyncio.Future()
-            except Exception as error:
-                print("Employee channel unavailable", type(error).__name__, flush=True)
-                await asyncio.sleep(30)
+        async with Channel(
+            site, token, c["bot"], state, models[c["agent"]], personal=policy
+        ) as channel:
+            print("Employee channel connected", flush=True)
+            while True:
+                yield "connected\n" if channel.ready.is_set() else "disconnected\n"
+                await asyncio.sleep(5)
 
-    lifespan = hub.router.lifespan_context
-
-    @asynccontextmanager
-    async def connected(app):
-        async with lifespan(app) as value:
-            tasks = [asyncio.create_task(run(p, c)) for p, c in files.items()]
-            try:
-                yield value
-            finally:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-
-    hub.router.lifespan_context = connected
+    @private.post("/mattermost/connect")
+    async def connect(request: Request, data: dict):
+        if data.get("url") != site:
+            raise HTTPException(403)
+        bearer = request.headers.get("authorization", "").encode()
+        for path, c in files.items():
+            if c["user"] not in credentials:
+                continue
+            token = authorize(c, bearer)
+            if not token:
+                continue
+            return StreamingResponse(
+                run(path, c, bearer, token), media_type="text/plain"
+            )
+        raise HTTPException(403)
