@@ -52,7 +52,7 @@ DENIED_TEXT = '{"error": "access_denied"}'
 TOKEN = "tok-synth-9f8e7d6c5b"  # 合成测试令牌，非真实凭证
 TOOLS = ("wecom_sync", "wecom_sync_status", "wecom_search", "wecom_get_messages")
 T0 = 1_700_000_000_000
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.2.0"
 
 
 # ---------------- 通用辅助 ----------------
@@ -1002,7 +1002,7 @@ async def main():
         "data_source": "mock HTTP source (synthetic data, controlled pages/errors)",
         "database": "SQLite (WAL), verified via independent sqlite3 mode=ro connection",
         "tier1_real_qwenpaw_host_with_mock_source": "PASS (all scenarios below)",
-        "tier2_real_wecom_enterprise": "BLOCKED (未提供获准测试企业/会话内容接口授权/正文落库确认)",
+        "tier2_real_wecom_enterprise": "由 tests/live_wecom.py 独立运行并写出 dist/live-wecom-evidence.json（第一级通过不代替真实接入通过）",
     }
 
     scenarios = [

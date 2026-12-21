@@ -58,6 +58,14 @@ class _Runtime:
         })
 
     def resolve_token(self, ds):
+        if getattr(ds, "source_type", "http") == "sdk":
+            try:
+                secret = self.context.config.secret("archive_secret")
+            except Exception:
+                secret = None
+            if secret:
+                return secret
+            return os.environ.get(ds.secret_env or "WECOM_ARCHIVE_SECRET")
         try:
             secret = self.context.config.secret("source_token")
         except Exception:

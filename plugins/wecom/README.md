@@ -2,10 +2,12 @@
 
 QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增量同步到本地数据库，并向**有阅读授权**的用户提供只读搜索和会话上下文读取。同步入库与授权查询在同一个插件内交付，不额外部署独立工具、MCP 服务或定时平台。
 
-- 插件版本：`0.1.0`
-- 清单声明：`type: "tool"`，`sdk.version: "1.0.0"`，`sdk.capabilities: ["tools"]`，`sdk.secrets: ["source_token"]`
+- 插件版本：`0.2.0`
+- 清单声明：`type: "tool"`，`sdk.version: "1.0.0"`，`sdk.capabilities: ["tools"]`，`sdk.secrets: ["source_token", "archive_secret"]`
 - 适用宿主：兼容 QwenPaw 公开插件 SDK `1.0.0` 的版本；已在 **QwenPaw Desktop 2.3.1**（宿主自带 Python 3.11）实测安装、调用、停用、重启与配置更新
-- 第三方依赖：**无**（运行时代码只用 Python 标准库与 `qwenpaw.plugins.tools`），`plugin.json` 的 `dependencies` 为空
+- 第三方依赖：`plugin.json` 的 `dependencies` 为空（**无需 pip 安装任何包**）。
+  - `source.type="http"`（默认网关模式）只使用 Python 标准库。
+  - `source.type="sdk"`（官方 Windows SDK 直连模式）在插件进程内用 `ctypes` 加载本地官方 `WeWorkFinanceSdk.dll`（v4），用宿主运行时自带的 `cryptography` 做 RSA PKCS#1 v1.5 私钥解密（宿主 `channel-runtime/site` 已内置；若无该库则回退 PATH 上的 `openssl pkeyutl`）。DLL 不进仓库、不进插件 zip，也不额外部署网关、容器或 MCP 服务。
 
 ## 权限与角色模型
 
@@ -70,12 +72,64 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
 - `corpid` 与 `scopes`：必填且 `scopes` 非空（**禁止默认全企业拉取**）。`wecom_sync` 拉取后还会再次按 `roomid ∈ scopes`（以及消息自带 `corpid` 时须等于数据集 `corpid`）过滤后才写库。
 - `persist_body` 与 `persist_fields`：必须显式设置 `persist_body: true` 且 `persist_fields` 包含 `"text"`。否则判定为未落实正文持久化授权，该数据集同步返回 `status: "blocked"`、`error_code: "body_persistence_unconfirmed"`，**不请求来源、不写库**。
 - `visible_fields`：可选，默认 `["text"]`；决定 `wecom_get_messages` 返回 `fields` 中允许包含的落库字段键。
-- 凭证读取顺序：优先 `context.config.secret("source_token")`（由 `sdk.secrets` 声明托管），其次数据集 `source.token_env` 指向的环境变量。不要把真实令牌写进代码库或验收证据。
+- 凭证读取顺序：
+  - HTTP 网关模式：优先 `context.config.secret("source_token")`（由 `sdk.secrets` 声明托管），其次数据集 `source.token_env` 指向的环境变量。
+  - SDK 直连模式：优先 `context.config.secret("archive_secret")`（由 `sdk.secrets` 声明托管），其次数据集 `source.secret_env` 指向的环境变量（默认 `WECOM_ARCHIVE_SECRET`）。
+  - 不要把真实令牌、Secret 或私钥内容写进代码库、插件普通配置项或验收证据。
 - 进度隔离：`scope_key` 由 `(id, corpid, 排序后的 scopes)` 哈希生成，与数据库进度行绑定。变更 `scopes` 或 `corpid` 会产生新的进度键，从 `start_cursor` 重新开始，不会误用旧范围游标。
 
-## 数据源 HTTP 契约（网关适配层）
+### SDK 直连模式配置示例（`source.type="sdk"`）
 
-官方企微会话内容存档接口（`GetChatData`）依赖企业专用加密 SDK 与密钥对解密，且有会话窗口限制（常见为最近 5 天）。本插件通过 `source.base_url` 对接已完成官方鉴权与解密的来源网关，协议采用与 `GetChatData` 分页语义对齐的 JSON 契约：
+```json
+{
+  "archive_secret": "在宿主插件密钥设置中填写会话内容存档 Secret（或直接走环境变量，不要写普通配置）",
+  "datasets": [
+    {
+      "id": "ds-wecom-real",
+      "corpid": "填企业ID（后台 我的企业 -> 企业信息）",
+      "scopes": ["wr填测试群roomid"],
+      "start_cursor": "0",
+      "page_limit": 100,
+      "persist_body": true,
+      "persist_fields": ["text"],
+      "visible_fields": ["text"],
+      "source": {
+        "type": "sdk",
+        "library_path": "C:\\path\\to\\WeWorkFinanceSdk.dll",
+        "private_key_path": "D:\\path\\to\\wecom_archive_private_key.pem",
+        "private_keys": {"1": "D:\\path\\to\\wecom_archive_private_key_v1.pem"},
+        "secret_env": "WECOM_ARCHIVE_SECRET",
+        "cert_path": "",
+        "timeout_seconds": 15
+      }
+    }
+  ],
+  "sync_grants": {"wecom-admin": ["ds-wecom-real"]},
+  "read_grants": {
+    "wecom-reader": [{"dataset_id": "ds-wecom-real", "corpid": "与数据集一致", "rooms": ["wr填测试群roomid"]}]
+  }
+}
+```
+
+`sdk` 模式专用字段：
+
+- `source.library_path`（必填）：本地官方 **Windows SDK v4** 的 `WeWorkFinanceSdk.dll` 绝对路径。本插件只绑定 v4 的 `Init(sdk, corpid, secret, cert_path)` 四参数签名，**不要混用 v2/v3 的 DLL**（官方说明见 [获取会话内容](https://developer.work.weixin.qq.com/document/path/91774)，Windows v4 压缩包官方地址 `https://wwcdn.weixin.qq.com/node/wwcomm/sdk_win_v4.c01a82f8.zip`，解压后取 `C_sdk/FinanceSdkDemo/WeWorkFinanceSdk.dll`）。运行 Python 必须为 **64 位**（与 DLL 架构一致）。
+- `source.cert_path`（可选，默认 `""`）：HTTPS CA 证书路径，空字符串表示使用 Windows 系统证书库（官方要求传空字符串而非 NULL，并非关闭证书校验）。
+- `source.private_keys`（推荐）：对象映射 `{ "<publickey_ver版本号>": "对应版本私钥PEM绝对路径" }`。按消息外层 `publickey_ver` 精确选私钥；后台换过公钥后旧版本私钥文件也必须保留在磁盘上，不能覆盖删除。
+- `source.private_key_path`（可选）：单版本快捷方式。当 `private_keys` 未命中该版本号且配置了 `private_key_path` 时使用它解密（例如首次上传公钥只有一个版本）。`private_keys` 与 `private_key_path` 至少配置一项。
+- `source.secret_env`（可选，默认 `WECOM_ARCHIVE_SECRET`）：环境变量名，用于在未配置 `sdk.secrets` 的 `archive_secret` 时读取 Secret。
+- `source.proxy`（可选，默认 `""`）：HTTP/SOCKS5 代理 URL（如 `http://127.0.0.1:8080`），留空直连。
+
+直连模式与后台设置的对应关系：
+
+- 企业微信后台「会话内容存档 → 开启范围」决定**接口能拉到哪些员工的会话**（成员维度）；插件 `dataset.scopes` 决定**哪些群允许落库**（群 `roomid` 维度）。两者同时生效，缺一不可。
+- 官方会话存档返回的**单聊消息 `roomid` 为空字符串 `""`**；插件 `scopes` 不支持空串，因此单聊消息会被过滤不落库，但其占用的 `seq` 游标仍会正常推进（不会卡住重复拉取）。测试请使用**专用群聊**。
+
+## 数据源协议
+
+### HTTP 网关模式（`source.type="http"`，默认）
+
+官方企微会话内容存档接口（`GetChatData`）依赖企业专用加密 SDK 与密钥对解密，且有会话窗口限制（常见为最近 5 天）。当选择网关适配层时，本插件通过 `source.base_url` 对接已完成官方鉴权与解密的来源网关，协议采用与 `GetChatData` 分页语义对齐的 JSON 契约：
 
 - 请求：`GET {base_url}/messages?cursor=<游标>&limit=<page_limit>&scope=<会话1>&scope=<会话2>`
   - 当令牌非空时携带请求头 `Authorization: Bearer <token>`。
@@ -111,6 +165,29 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
   - HTTP 401/403 或 `errcode ∈ {40001, 40014, 41001, 42001}`：来源撤权/凭证失效，立即停止拉取，返回 `error_code: "source_auth_failed"`（本批前已提交批次保留，已提交数为 0 时状态 `failed`，否则 `partial`）。恢复授权后重试可从已提交游标继续。
   - HTTP 409 或 `errcode ∈ {40901, 85001}`：旧同步位置不可用，返回 `status: "failed"`、`failed_stage: "source_cursor"`、`error_code: "cursor_unavailable"`，**绝不静默跳到最新位置**。
   - 其他网络、超时、非 200/非零 errcode、报文非 JSON 或缺 `chatdata`：返回 `source_fetch_failed`（`failed_stage: "source_fetch"`），已提交批次与游标保留，重试 `wecom_sync` 从断点续拉。
+
+### 官方 SDK 直连模式（`source.type="sdk"`，会话存档原生接口）
+
+插件在进程内通过 `ctypes` 直接调用官方 Windows C SDK v4（函数签名严格对应官方 `WeWorkFinanceSdk_C.h`）：
+
+1. `NewSdk()` → `Init(sdk, corpid, secret, cert_path)`（每次同步任务创建独立实例，任务结束 `DestroySdk` 释放，不在任务间共享句柄）。
+2. 按数字游标 `seq`（`start_cursor` 首次默认 `"0"`；`""` 也按 `0` 处理；非非负整数或超出 uint64 的游标报 `cursor_unavailable`，绝不跳最新）调用 `GetChatData(sdk, seq, limit, proxy, NULL, timeout, &slice)`，`limit` 限制在 1–1000。返回页按最大 `seq` 生成 `next_cursor`，满页且 `max_seq` 前进时继续拉下一页。
+3. 每条密文按官方流程解密：先对 `encrypt_random_key` 做 base64 解码并用对应版本 RSA 2048 私钥按 **PKCS#1 v1.5** 解密出 random key（OpenSSL `cryptography` 的隐式拒绝特性下，拿错私钥可能返回伪随机字节并在下一步失败），再调官方 `DecryptData(random_key, encrypt_chat_msg, &msg_slice)` 得到明文 JSON。任一条密文解密失败、缺对应版本私钥或格式非法，**整页失败且不提交、游标不越过该消息**。
+4. 每条记录带上外层 `seq` 写库；进度游标 `cursors.position` 存字符串形式的数字 `seq`。同步运行结束时通过 `finally` 调用 `close()`（内部 `DestroySdk`），保证句柄释放。
+
+直连模式脱敏错误码（`error_code` 与 `failed_stage`，报文绝不包含 corpid、Secret、IP 数值、密钥或正文）：
+
+| 场景 | 官方信号 | `failed_stage` | `error_code` | 处理建议 |
+| --- | --- | --- | --- | --- |
+| Secret / corpid 鉴权失败、许可未授权 | `errcode` ∈ `{40001,40013,40014,41001,41004,42001,48001,48002,48004,48006}` | `source_auth` | `source_auth_failed` | 核对 corpid 与 `archive_secret` 后重试 |
+| 调用 IP 不在白名单 | `rc=10009` 或 `errcode=301042` | `source_auth` | `source_ip_not_allowed` | 在后台「可信 IP 地址」更新当前公网出口 IP，等约 1 分钟生效后重试 |
+| 会话存档未开启或试用/许可过期 | `errcode` ∈ `{301052,301053,710652}` | `source_auth` | `source_service_inactive` | 在后台确认已点「立即开启」且许可未过期 |
+| 同步位置数据过期（超出 5 天可拉窗口） | `rc=10010` | `source_cursor` | `cursor_unavailable` | 不会自动跳到最新；需管理员确认起点并清理对应进度 |
+| 私钥未找到 / 私钥文件损坏 | 本地校验失败 | `source_fetch` | `private_key_not_found` / `private_key_invalid` / `private_key_missing` | 核对 `private_key_path` / `private_keys` 路径与版本映射 |
+| 密文解密失败（含错私钥触发 OpenSSL 隐式拒绝后 `DecryptData` 拒绝） | `DecryptData` 非零 / `RsaDecryptError` | `source_fetch` | `source_decrypt_failed` / `private_key_mismatch` | 核对后台上传的公钥与本地私钥是否同一版本配对 |
+| 底层凭证/网络失败（SDK 内部 gettoken 失败仅给通用 rc） | `rc=10001` 且输出切片为空，或 JSON `errcode=45009/45033/301058` | `source_fetch` | `source_fetch_failed` / `source_rate_limited` | 若为限流稍后重试；若持续失败且 `WeWorkFinanceSdk:access:` 日志报 4xxxx，优先核对 Secret/corpid |
+
+> 注意：官方 `WeWorkFinanceSdk.dll` 自身会向进程 stdout/stderr 打印形如 `WeWorkFinanceSdk:access:{...}` 的原生诊断行（含返回的 errcode/errmsg 片段与出口 IP）。本插件不会把这些内容写入数据库、工具返回值或证据 JSON，但**本地控制台/宿主原生日志文件不要直接贴到 GitHub 工单或 PR**（截图/日志请留在本地脱敏核对）。
 
 ## 持久化与数据库初始化
 
@@ -214,15 +291,52 @@ await host.install(plugin_dir, config=config_dict)   # 复制到宿主 plugins/ 
 
 测试通过后，`plugins/wecom/dist/e2e-evidence.json` 会写出脱敏计数与布尔核对结论（仅合成计数/状态码，无正文与真实身份），可直接摘入 PR 与工单证据。
 
-## 临时选型与第二级真实企微验证（当前阻塞）
+## SDK 直连离线/受控测试与 Testing 4 真实企微验证
+
+### 1. 离线单元测试 + 官方真实 DLL 冒烟（无需真实凭证）
+
+`tests/unit_sdk_source.py` 使用 `cryptography` 临时生成的合成 RSA 密钥对和内存假密文源测试 `SdkWeComSource` 规则，并用本地官方 v4 `WeWorkFinanceSdk.dll` 做真实加载/绑定测试，以及在真实 `PluginTestHost` 安装发布 zip 后通过 `source.type="sdk"` 调真实 DLL 发起拉取（合成无效 corpid/Secret，预期受控失败、0 记录落库、游标不动、状态可查）：
+
+```bash
+PY="/d/Program Files/QwenPaw Desktop/binaries/python-runtime/python/python.exe"
+PYTHONUTF8=1 "$PY" -B plugins/wecom/tests/unit_sdk_source.py
+```
+
+默认从 `sdk-local/v4/C_sdk/FinanceSdkDemo/WeWorkFinanceSdk.dll`（主工作区或当前检出根目录下）查找 DLL，也可用环境变量 `WECOM_SDK_LIBRARY` 指定路径。测试通过会向标准输出打印 `result: PASS` 及各项布尔结论（不写文件、不含任何真实凭证）。
+
+### 2. Testing 4 真实企微端到端验证脚本（`tests/live_wecom.py`）
+
+凭证与后台开通完成后，使用宿主 Python 3.11 运行：
+
+```bash
+PY="/d/Program Files/QwenPaw Desktop/binaries/python-runtime/python/python.exe"
+PYTHONUTF8=1 "$PY" -B plugins/wecom/tests/live_wecom.py \
+  --marker SYNTH-REAL- --incremental-marker SYNTH-REAL-002
+```
+
+脚本行为与验收口径：
+
+1. 从本地 `.env`（可用 `--env` 指定）读取 `WECOM_CORPID`、`WECOM_ARCHIVE_SECRET`、`WECOM_PRIVATE_KEY`（已预填私钥路径）。若 corpid/Secret 为空或私钥文件不存在，写出 `overall: "BLOCKED"` 与具体阻塞码并以非零退出，**绝不打印任何凭证值**。
+2. 未传 `--roomid` 时先在**内存中**按 `--marker`（默认 `SYNTH-REAL-`）定位包含合成标记的非空 `roomid` 测试群（不写盘、不打印消息正文）；也可直接用 `--roomid` 指定测试群。
+3. 走与第一级完全相同的公开入口：构建发布 zip → 宿主 `safe_extract_zip` 解包 → `PluginTestHost.install`（隔离临时目录）→ `host.call_tool` 调四个工具 → 独立 `sqlite3` `mode=ro` + `PRAGMA query_only=ON` 回读数据库。临时落库最小化为 `persist_fields: ["text"]`、`visible_fields: ["text"]`（不落员工 `from` 列表）。
+4. 核对顺序：
+   - 安装后未自动拉取；
+   - 首次 `wecom_sync` 由仅同步权账号 `live-sync-admin-synth` 触发并 `inserted >= 1`，独立只读回读行数与库中标记消息一致；`wecom_sync_status` 按 `run_id` 一致；
+   - 重跑 `wecom_sync` `inserted=0, updated=0`，记录与已提交游标 `position` 不变；
+   - 角色隔离：仅同步权不能读、仅阅读权不能同步/查状态、无授权旁观者四个入口统一返回 `{"error":"access_denied"}`，被拒调用前后业务库不变；
+   - 授权阅读账号 `wecom_search` 命中合成标记消息、空关键词组合结果为空，`wecom_get_messages` 以命中 `msgid` 为锚点取前后文（前 2 后 2），与独立 SQL 切片逐条比对 `(msgid, text, msgtime)` 完全一致且 `fields` 不超过 `visible_fields`；
+   - 增量核对：提示管理员/测试号在测试群发送包含 `--incremental-marker`（默认 `SYNTH-REAL-002`）的新消息，脚本在 `--wait-seconds`（默认 300）内轮询 `wecom_sync` 直到独立只读库中出现**不在基线 `msgid` 集合中**且含该标记的新行，并确认游标前进、新消息可被授权账号搜索到、再重跑一次 `inserted=0`。
+5. 全部通过时向 `plugins/wecom/dist/live-wecom-evidence.json` 写出 `overall: "PASS"`（退出码 0）及脱敏计数/布尔核对表（不含 corpid、Secret、roomid 原文、员工身份或消息正文；roomid 只记 SHA256 前 12 位指纹）。若增量等待超时则写 `overall: "INCOMPLETE"`、`error_code: "incremental_marker_timeout"`（退出码 2）。
+
+## 临时选型与第二级真实企微验证（当前状态）
 
 按 #188 Further Notes 与 Testing Decisions 4，**第一级（真实宿主 + 模拟来源 + 隔离测试库）通过不能替代真实企微接入通过**。当前状态明确如下：
 
 1. **临时数据库选型（非生产定案）**：本版使用 Python 自带 SQLite（WAL）作为链路验证与本地持久化基线选型，满足插件隔离测试与零外部服务依赖；最终生产数据库选型（例如 PostgreSQL/MySQL 或宿主统一数据层）尚未确认，需项目负责人与管理员确认后再定，不能把 SQLite 当作生产强制要求。
-2. **真实企微端到端验证（Testing 4）：阻塞，未执行**。本机没有获准的测试企业与接口环境，模拟结果不计为真实接入通过。解除阻塞需要管理员/企业提供并确认：
-   - **获准测试企业与认证状态**：可用于联调的企业微信测试主体（非生产全员历史数据），企业认证/会话内容存档许可范围明确；
-   - **接口权限与许可席位**：会话内容存档 API 开通及覆盖测试成员的许可席位，测试群与测试成员白名单；
-   - **接口凭证与解密链路**：企业 `corpid`、会话存档 `secret`（或网关令牌）与加密私钥的安全注入方式；官方 `libWeWorkFinanceSdk` 解密网关（因为官方返回的是加密数据，需网关或受控适配层完成 `GetChatData` 拉取与解密后对接本插件 `/messages` 契约）；
-   - **正文与字段落库授权确认**：明确允许持久化的字段清单、允许向授权 Agent 用户展示正文的字段范围（对应配置 `persist_body` / `persist_fields` / `visible_fields`），若来源协议或制度不允许保存正文，则按工单规则记录阻塞，不能以元数据搜索冒充会话读取验收；
-   - **首次起点与回溯窗口确认**：官方会话存档接口的位置游标/时间窗口约束（常见最近 5 天）以及 `start_cursor` 与网关游标的映射关系，防止误拉历史或游标失效后被静默跳最新；
-   - **隔离测试目标库**：获准的测试数据库位置与核对账号（不能指向生产库）。
+2. **真实企微端到端验证（Testing 4）：接入代码与验证脚本已就绪，待后台许可审核通过后执行**。当前真实企业联调进度：
+   - 企业微信管理后台已走「企业数据存档 → 会话内容」入口提交**服务版**开通确认函（页面显示免费试用中，确认函审核期最长 3 个工作日，通过后需点击「立即开启」）。
+   - 本地已生成 RSA 2048 PKCS#1 密钥对（私钥隔离保存在本地 Git 忽略目录，绝不外传）；后台需上传对应公钥、配置可信 IP 白名单与开启范围（仅测试成员）。
+   - 本地 `.env` 交接 `WECOM_CORPID` / `WECOM_ARCHIVE_SECRET` / `WECOM_PRIVATE_KEY`（`.env` 已被 `.gitignore` 忽略）。
+   - **插件内已完成 `source.type="sdk"` 原生 SDK 拉取解密实现**（不依赖外部独立网关/容器，符合首版单插件交付边界）；离线测试、官方真实 DLL 加载测试及真实宿主受控失败冒烟均已通过。
+   - **尚未完成的真实验证项**：后台确认函审核通过并开启后，还需真实完成「拉取合成测试群消息 → 独立核对首次入库、重跑、增量 → 授权账号搜索与上下文比对」，以 `tests/live_wecom.py` 跑出的 `dist/live-wecom-evidence.json`（`overall: PASS`）作为 Testing 4 通过证据。
+   - **其他待确认项**：企业认证主体与确认函公章主体一致；正文落库字段与展示字段白名单（首测建议仅 `text`）；官方接口 5 天窗口内数据及时拉取（超窗游标报 `cursor_unavailable` 不会静默跳最新）；生产数据库最终选型另行确认。

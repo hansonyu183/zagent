@@ -18,11 +18,15 @@ CURSOR_ERRCODES = {40901, 85001}
 
 
 class SourceAuthError(Exception):
-    pass
+    def __init__(self, code: str = "source_auth_failed"):
+        super().__init__(code)
+        self.code = code
 
 
 class SourceCursorError(Exception):
-    pass
+    def __init__(self, code: str = "cursor_unavailable"):
+        super().__init__(code)
+        self.code = code
 
 
 class SourceFetchError(Exception):

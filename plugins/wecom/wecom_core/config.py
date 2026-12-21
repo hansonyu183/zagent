@@ -22,6 +22,13 @@ class Dataset:
     token_env: str
     timeout_seconds: float
     page_limit: int
+    source_type: str = "http"
+    library_path: str = ""
+    secret_env: str = ""
+    private_key_path: str = ""
+    private_keys: tuple[tuple[str, str], ...] = ()
+    cert_path: str = ""
+    proxy: str = ""
     raw_error: Optional[str] = None  # 配置非法时的错误码（不含敏感内容）
 
 
@@ -60,8 +67,26 @@ def parse_settings(raw: dict[str, Any]) -> Settings:
             persist_fields = _str_list(item.get("persist_fields"))
             visible_fields = _str_list(item.get("visible_fields")) or ("text",)
             source = item.get("source") if isinstance(item.get("source"), dict) else {}
+            source_type = source.get("type", "http")
             base_url = source.get("base_url") if isinstance(source.get("base_url"), str) else ""
             token_env = source.get("token_env") if isinstance(source.get("token_env"), str) else ""
+            library_path = source.get("library_path") if isinstance(source.get("library_path"), str) else ""
+            secret_env = source.get("secret_env") if isinstance(source.get("secret_env"), str) else ""
+            if not secret_env and source_type == "sdk":
+                secret_env = "WECOM_ARCHIVE_SECRET"
+            private_key_path = (
+                source.get("private_key_path")
+                if isinstance(source.get("private_key_path"), str) else ""
+            )
+            raw_keys = source.get("private_keys")
+            private_keys = ()
+            if isinstance(raw_keys, dict):
+                private_keys = tuple(sorted(
+                    (str(k), v) for k, v in raw_keys.items()
+                    if str(k) and isinstance(v, str) and v
+                ))
+            cert_path = source.get("cert_path") if isinstance(source.get("cert_path"), str) else ""
+            proxy = source.get("proxy") if isinstance(source.get("proxy"), str) else ""
             timeout = source.get("timeout_seconds", 15)
             page_limit = item.get("page_limit", 100)
             error = None
@@ -75,8 +100,14 @@ def parse_settings(raw: dict[str, Any]) -> Settings:
                 error = "body_persistence_unconfirmed"  # 未获准保存正文则不接入
             elif not persist_fields:
                 error = "persist_fields_missing"
-            elif not base_url.startswith(("http://", "https://")):
+            elif source_type not in ("http", "sdk"):
+                error = "source_type_invalid"
+            elif source_type == "http" and not base_url.startswith(("http://", "https://")):
                 error = "source_url_missing"
+            elif source_type == "sdk" and not library_path:
+                error = "source_library_missing"
+            elif source_type == "sdk" and not (private_keys or private_key_path):
+                error = "private_key_missing"
             if not isinstance(timeout, (int, float)) or timeout <= 0 or timeout > 120:
                 timeout = 15
             if not isinstance(page_limit, int) or page_limit < 1:
@@ -96,6 +127,13 @@ def parse_settings(raw: dict[str, Any]) -> Settings:
                     token_env=token_env,
                     timeout_seconds=float(timeout),
                     page_limit=page_limit,
+                    source_type=source_type if isinstance(source_type, str) else "",
+                    library_path=library_path,
+                    secret_env=secret_env,
+                    private_key_path=private_key_path,
+                    private_keys=private_keys,
+                    cert_path=cert_path,
+                    proxy=proxy,
                     raw_error=error,
                 ))
 
