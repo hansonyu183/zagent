@@ -149,11 +149,15 @@ def attach(hub, control, site, directory, private):
             token
             and fields.get("enabled")
             and not fields.get("dm_disabled")
-            and fields.get("allow_from") == [c["owner"]]
+            and not fields.get("access_control_dm")
+            and (
+                fields.get("dm_policy") != "allowlist"
+                or c["owner"] in fields.get("allow_from", [])
+            )
             and fields.get("url") == site
             and compare_digest(bearer, ("Bearer " + token).encode())
         ):
-            raise HTTPException(403)
+            return None
         with hub.state.model_gateway.catalog.store.connect() as db:
             if "channel/mattermost" not in project(db, c["agent"], versions=True):
                 raise HTTPException(403)
@@ -179,6 +183,11 @@ def attach(hub, control, site, directory, private):
             )
             for key, agent in [("", c["agent"]), *c["workers"].items()]
         }
+
+        def require_channel():
+            if not authorize(c, bearer):
+                raise PermissionError
+
         policy = Employee(
             path,
             c,
@@ -186,7 +195,7 @@ def attach(hub, control, site, directory, private):
             control,
             directory,
             credentials,
-            lambda: authorize(c, bearer),
+            require_channel,
         )
         state = root / c["bot"]
         state.mkdir(mode=0o700, exist_ok=True)
@@ -200,13 +209,15 @@ def attach(hub, control, site, directory, private):
 
     @private.post("/mattermost/connect")
     async def connect(request: Request, data: dict):
+        if data.get("url") != site:
+            raise HTTPException(403)
+        bearer = request.headers.get("authorization", "").encode()
         for path, c in files.items():
-            if c["owner"] != data.get("owner") or c["user"] not in credentials:
+            if c["user"] not in credentials:
                 continue
-            if data.get("url") != site:
-                break
-            bearer = request.headers.get("authorization", "").encode()
             token = authorize(c, bearer)
+            if not token:
+                continue
             return StreamingResponse(
                 run(path, c, bearer, token), media_type="text/plain"
             )

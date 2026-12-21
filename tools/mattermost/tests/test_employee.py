@@ -98,7 +98,7 @@ def test_native_channel(tmp_path, monkeypatch):
     def account(record, agent, name):
         return dict(
             enabled=True,
-            allow_from=[record.owner_user_id],
+            allow_from=[],
             bot_token="t" + record.owner_user_id,
             url=site,
         )
@@ -110,7 +110,7 @@ def test_native_channel(tmp_path, monkeypatch):
             hub.state.runtime_service.credential_provider(
                 SimpleNamespace(owner_user_id=i, runtime_id="r" + i)
             )
-            data = dict(owner=i, url=site)
+            data = dict(url=site)
             request = SimpleNamespace(headers={"authorization": "Bearer t" + i})
             with pytest.raises(HTTPException):
                 await connect(request, dict(data, url="https://other.invalid"))
@@ -121,7 +121,7 @@ def test_native_channel(tmp_path, monkeypatch):
             await stream.aclose()
         assert channel.return_value.__aexit__.await_count == 2
         with pytest.raises(HTTPException):
-            await connect(request, dict(data, owner="1"))
+            await connect(SimpleNamespace(headers={}), data)
         grants.clear()
         with pytest.raises(HTTPException):
             await connect(request, data)

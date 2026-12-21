@@ -13,10 +13,9 @@ class EmployeeDriver:
         self.context = context
 
     async def start(self, config):
-        (owner,) = config["allow_from"]
-        self.task = asyncio.create_task(self.watch(owner, config))
+        self.task = asyncio.create_task(self.watch(config))
 
-    async def watch(self, owner, config):
+    async def watch(self, config):
         async with httpx.AsyncClient(
             transport=httpx.AsyncHTTPTransport(uds=SOCKET), trust_env=False, timeout=30
         ) as client:
@@ -26,7 +25,7 @@ class EmployeeDriver:
                         "POST",
                         "http://localhost/mattermost/connect",
                         headers={"Authorization": "Bearer " + config["bot_token"]},
-                        json={"owner": owner, "url": config["url"]},
+                        json={"url": config["url"]},
                     ) as response:
                         response.raise_for_status()
                         async for state in response.aiter_lines():

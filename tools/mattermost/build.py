@@ -10,9 +10,8 @@ with ZipFile(source) as official, ZipFile(output, "w") as package:
     manifest = json.loads(official.read("mattermost/plugin.json"))
     if (manifest["id"], manifest["version"]) != ("mattermost", "0.1.2"):
         raise ValueError("Expected Mattermost 0.1.2")
-    manifest.update(
-        version="0.2.0", name="Mattermost", description="ZAgent 员工交流频道"
-    )
+    manifest.update(version="0.2.0", description="ZAgent 员工交流频道")
+    manifest["optional_dependencies"]["transport"] = ["httpx>=0.27.0"]
     descriptor = json.loads(official.read("mattermost/channel.json"))
     descriptor["entrypoint"].update(module="employee_driver", qualname="EmployeeDriver")
     descriptor["capabilities"] = ["channel.generic.v1"]
