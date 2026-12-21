@@ -98,7 +98,6 @@ def test_native_channel(tmp_path, monkeypatch):
     def account(record, agent, name):
         return dict(
             enabled=True,
-            allow_from=[],
             bot_token="t" + record.owner_user_id,
             url=site,
         )

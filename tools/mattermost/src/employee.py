@@ -150,10 +150,7 @@ def attach(hub, control, site, directory, private):
             and fields.get("enabled")
             and not fields.get("dm_disabled")
             and not fields.get("access_control_dm")
-            and (
-                fields.get("dm_policy") != "allowlist"
-                or c["owner"] in fields.get("allow_from", [])
-            )
+            and fields.get("dm_policy") != "allowlist"
             and fields.get("url") == site
             and compare_digest(bearer, ("Bearer " + token).encode())
         ):
