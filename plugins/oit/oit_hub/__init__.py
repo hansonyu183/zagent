@@ -50,12 +50,15 @@ def management(control, users, directory_session=None):
                 raise HTTPException(400, "仅支持个人授权操作")
             if action == "directory":
                 if directory_session and not data.get("session"):
+                    selected = data.get("ledger")
+                    if not isinstance(selected, str) or not selected:
+                        raise HTTPException(400, "请选择账套")
                     try:
-                        service, ledger, session = directory_session()
+                        service, ledger, session = directory_session(selected)
                     except (OSError, ValueError):
                         raise HTTPException(503, "账套目录会话不可用") from None
                     with control.lock:
-                        if control.config.get("url") != service or data.get("ledger") != ledger:
+                        if control.config.get("url") != service or selected != ledger:
                             raise HTTPException(400, "请提供当前账套的管理员临时凭据")
                         return dispatch(actor, dict(data, session=session), {})
                 return dispatch(actor, data, {})

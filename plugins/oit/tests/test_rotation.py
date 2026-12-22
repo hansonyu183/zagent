@@ -76,7 +76,7 @@ def test_concurrent_rotation_and_restart(tmp_path):
                 contracts,
                 httpx.MockTransport(network),
                 runtime_transport=httpx.MockTransport(runtime),
-                directory_session=lambda: ("https://oit.invalid", "east", auth["session"]),
+                directory_session=lambda ledger: ("https://oit.invalid", "north" if ledger == "north" else "east", auth["session"]),
             )
         )
         client.headers["Authorization"] = "Bearer " + token
@@ -116,6 +116,8 @@ def test_concurrent_rotation_and_restart(tmp_path):
         assert client.post(personal, json=dict(action="issue", ledger="west", session=auth["session"])).status_code == 400
         directory = dict(action="directory", ledger="east")
         assert client.post(personal, json=directory).json() == {"people": [{"operator": "one"}]}
+        assert client.post(personal, json=dict(directory, ledger="north")).is_success
+        assert client.post(personal, json=dict(directory, ledger=[])).status_code == 400
         assert client.post(personal, json=dict(directory, ledger="west")).status_code == 400
         assert client.post(personal, json=dict(action="issue", ledger="east")).status_code == 400
         for payload in (
