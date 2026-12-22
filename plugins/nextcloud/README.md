@@ -1,6 +1,6 @@
 # Nextcloud 0.2.0
 
-适配 hansonyu183/QwenPaw 2.3.2b1（9c2703f0d），macOS Local 隔离，Python 3.12，SDK 1.0 tools。使用宿主环境的 httpx、FastAPI、uvicorn 和 defusedxml。组合 Hub 依赖此版本的 Python 接口，升级前重新联验。个人插件只处理工具和本人工作区文件。Hub 按每次调用核验运行时、个人租户、启用状态和绑定，以本人应用密码请求 HTTPS WebDAV。
+适配 hansonyu183/QwenPaw 2.3.2b1（500726a15），macOS Local 隔离，Python 3.12，SDK 1.0 tools。使用宿主环境的 httpx、FastAPI、uvicorn 和 defusedxml。组合 Hub 依赖此版本的 Python 接口，升级前重新联验。个人插件只处理工具和本人工作区文件。Hub 按每次调用核验运行时、个人租户、启用状态和绑定，以本人应用密码请求 HTTPS WebDAV。
 
 ## 安装
 
@@ -21,11 +21,13 @@ python -m uvicorn nextcloud_hub:create_app --factory --uds "$NC_SOCKET" --worker
 
 ## 个人管理与最小验证
 
-管理员在「用户管理 → 选择用户 → 个人凭证 → plugin/nextcloud」核对同名账号和服务，输入应用密码完成首次配对。此入口要求平台已启用插件并加载新版中心组件。绑定历史阻止再次配对，换绑、解绑和审批由本人处理。
+管理员在「用户管理 → 选择用户 → 个人凭证 → plugin/nextcloud」选择 Nextcloud 账号并核对服务，允许与 Hub 用户异名，输入应用密码完成首次配对。此入口要求平台已启用插件并加载新版中心组件。绑定历史阻止再次配对，换绑、解绑和审批由本人处理。
+
+组合部署向 install 传入 accounts 回调，返回启用账号 ID 到显示名的字典。个人凭证页列出可选账号，代配提交时重新核对目录并验证应用密码。独立部署未提供目录时手工输入账号。
 
 本人在受信客户端以 Hub 登录 Bearer 调用同源 POST /nextcloud/manage，JSON 的 action 取以下值。凭证只在此加密连接上提交，不发给 Agent，不写入工作区。Hub 使用加密凭证库的独立 nextcloud 作用域，个人环境不注入应用密码。
 
-- 管理员首次配对用 `enroll`，传 user（目标 Hub 用户 ID）、account（与目标 Hub 用户名完全相同，适用于所有启用用户，包括管理员）及 password（应用密码）。已有绑定或解绑记录均拒绝。解绑后仅保留空对象标记，凭证移除；本人仍可自行绑定。
+- 管理员首次配对用 `enroll`，传 user（目标 Hub 用户 ID）、account（选中的 Nextcloud 用户 ID，目标 Hub 用户可为启用的管理员或普通用户）及 password（应用密码）。已有绑定或解绑记录均拒绝。解绑后仅保留空对象标记，凭证移除；本人仍可自行绑定。
 - `bind` 传 account（Nextcloud 用户 ID）和 password（本人应用密码），验证根目录后绑定或换绑。用 `show` 核对 service、account 和 pending。用 `unbind` 解除绑定。换绑和解绑清除待办，在已经执行的操作结束后生效。
 - `approve` 或 `reject` 传 approval。请先在 show 核对操作、源路径或文本摘要（字节数和 SHA-256）、目标、版本及覆盖影响。批准后让 Agent 使用相同参数附加 approval 再调用一次。待办只驻留本次 Hub 进程，拒绝、消费或重启后失效。版本冲突返回最新待办时须重新确认。
 

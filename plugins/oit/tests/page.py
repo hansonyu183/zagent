@@ -47,7 +47,6 @@ def setup(admin, a, b, version):
                 url="https://oit.invalid",
                 client="sync",
                 secret="sensitive-key",
-                ledgers="east,west",
                 default="east",
                 version=version,
             ).items():
@@ -71,15 +70,22 @@ def setup(admin, a, b, version):
             assert "sensitive-" not in page.locator("body").inner_text()
             console.get_by_role("dialog").get_by_role("button", name="Close").click()
             console.get_by_text("Users", exact=True).first.click()
-            console.get_by_text("alice", exact=True).first.click()
             console.get_by_text("Personal credentials", exact=True).click()
+            console.get_by_role("combobox").click()
+            console.get_by_text("alice · " + a.uid, exact=True).click()
             console.get_by_text("plugin/oit", exact=True).click()
             expect(page.locator("tbody tr")).to_have_count(1)
             expect(page.locator("tbody")).to_contain_text(a.uid)
             expect(page.locator("#url")).to_be_hidden()
             expect(page.locator("[data-action=all]")).to_be_hidden()
-            page.get_by_text("绑定用户或更换操作员").press("Enter")
             expect(page.locator("#operator")).to_be_visible()
             expect(page.locator("#pairs")).to_be_hidden()
+            page.locator("#token").fill("synthetic")
+            page.locator("#csrf").fill("synthetic")
+            page.locator("#operator").fill("one")
+            page.locator("#ledger").select_option("west")
+            for key in ("token", "csrf", "operator"):
+                expect(page.locator("#" + key)).to_have_value("")
+            expect(page.locator("tbody tr")).to_have_count(0)
         finally:
             browser.close()

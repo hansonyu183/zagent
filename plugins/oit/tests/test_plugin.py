@@ -68,7 +68,6 @@ def test_bad_contract(host, tmp_path):
             client="sync",
             secret="synthetic",
             version=version,
-            ledgers=["east"],
             default="east",
         ),
     )

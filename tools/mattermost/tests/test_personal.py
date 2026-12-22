@@ -38,7 +38,6 @@ def test_two_ledgers(tmp_path):
     control = app.state.oit_control
     control.configure(
         dict(
-            ledgers=["east", "west"],
             url="https://oit.invalid",
             default="east",
             version=remote.manifest["version"],

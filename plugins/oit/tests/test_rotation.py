@@ -51,6 +51,8 @@ def test_concurrent_rotation_and_restart(tmp_path):
             raise httpx.ReadTimeout("lost reply")
         if mismatch:
             return httpx.Response(409, headers={"X-OIT-Model-Version": "other"})
+        if request.url.path.endswith("/_admin/organization"):
+            return httpx.Response(200, json={"people": [{"operator": "one", "private": "hidden"}]})
         return remote(request)
 
     def start():
@@ -74,6 +76,7 @@ def test_concurrent_rotation_and_restart(tmp_path):
                 contracts,
                 httpx.MockTransport(network),
                 runtime_transport=httpx.MockTransport(runtime),
+                directory_session=lambda: ("https://oit.invalid", "east", auth["session"]),
             )
         )
         client.headers["Authorization"] = "Bearer " + token
@@ -93,7 +96,6 @@ def test_concurrent_rotation_and_restart(tmp_path):
         client="sync",
         secret="sensitive-key",
         version=version,
-        ledgers=["east"],
         default="east",
     )
     with client:
@@ -101,7 +103,14 @@ def test_concurrent_rotation_and_restart(tmp_path):
         client.post(url, json=config).raise_for_status()
         personal = url + "&user_id=" + account.user_id
         assert client.post(personal, json=config).status_code == 400
-        assert client.post(personal, json=dict(action="directory", **auth)).status_code == 400
+        assert client.get(personal).json()["config"]["ledgers"] == ["east", "west"]
+        remote.ledgers = ["east", "north"]
+        assert client.get(personal).json()["config"]["ledgers"] == ["east", "north"]
+        assert client.post(personal, json=dict(action="issue", ledger="west", session=auth["session"])).status_code == 400
+        directory = dict(action="directory", ledger="east")
+        assert client.post(personal, json=directory).json() == {"people": [{"operator": "one"}]}
+        assert client.post(personal, json=dict(directory, ledger="west")).status_code == 400
+        assert client.post(personal, json=dict(action="issue", ledger="east")).status_code == 400
         for payload in (
             dict(action="bind", **auth, operator="one", pairs=[dict(user="other", operator="two")]),
             dict(action="issue", **auth, users=["other"]),

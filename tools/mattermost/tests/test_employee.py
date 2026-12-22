@@ -126,3 +126,52 @@ def test_native_channel(tmp_path, monkeypatch):
             await connect(request, data)
 
     asyncio.run(run())
+
+
+def test_mapping(tmp_path):
+    from fastapi import HTTPException
+    from employee import mapping_admin
+
+    files = {}
+    for uid in ("a", "b"):
+        path = tmp_path / (uid + ".json")
+        files[path] = dict(user=uid, owner=uid, bot="bot-" + uid)
+        path.write_text(json.dumps(files[path]))
+        path.chmod(0o600)
+    roster = {"a": "alice", "b": "bob", "c": "carol"}
+    manage = mapping_admin(files, lambda: {"a": "alice"}, lambda: roster).credentials
+    assert manage("actor", "a", None)["accounts"] == roster
+    for owner in ("b", "missing"):
+        with pytest.raises(HTTPException):
+            manage("actor", "a", dict(previous="a", owner=owner))
+    path = tmp_path / "a.json"
+    old = files[path]
+    assert manage("actor", "a", dict(previous="a", owner="c"))["owner"] == "c"
+    assert files[path] == json.loads(path.read_bytes()) == dict(old, owner="c")
+    assert old["owner"] == "a" and path.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(HTTPException):
+        manage("actor", "a", dict(previous="a", owner="b"))
+    path.write_text("{}")
+    with pytest.raises(HTTPException):
+        manage("actor", "a", dict(previous="c", owner="a"))
+    assert path.read_text() == "{}"
+
+
+def test_account_directory(monkeypatch, tmp_path):
+    import export_accounts
+    import account_directory
+    from fastapi import HTTPException
+
+    replies = iter([{"disabled": "D"}, {"x": "X", "disabled": "D"}, [
+        {"id": "u", "username": "U", "email": "private"},
+        {"id": "b", "username": "B", "is_bot": True},
+    ]])
+    monkeypatch.setattr(export_accounts, "read", lambda *args: next(replies))
+    data = export_accounts.export("nc", "test", "chat", "test")
+    assert data["nextcloud"] == {"x": "X"} and data["mattermost"] == {"u": "U"}
+    path = tmp_path / "accounts.json"
+    path.write_text(json.dumps(data))
+    assert account_directory.accounts(path, "mattermost") == {"u": "U"}
+    path.write_text(json.dumps(dict(data, updated=0)))
+    with pytest.raises(HTTPException):
+        account_directory.accounts(path, "nextcloud")

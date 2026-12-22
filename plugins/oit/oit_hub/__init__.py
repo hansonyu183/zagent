@@ -16,13 +16,13 @@ def create_admin(root, users):
     return management(Control(root, Path(os.environ["OIT_CONTRACTS"])), users)
 
 
-def management(control, users):
-    def handle(actor, data):
+def management(control, users, directory_session=None):
+    def dispatch(actor, data, members):
         if data is None:
-            return {"users": users(), **control.overview()}
+            return {"users": members, **control.overview(refresh=True)}
         result = "failed"
         try:
-            response = control.manage(data, actor, users())
+            response = control.manage(data, actor, members)
             result = "ok"
             return response
         except Refused as exc:
@@ -33,27 +33,45 @@ def management(control, users):
             audit(
                 actor,
                 data.get("ledger")
-                if data.get("ledger") in control.config.get("ledgers", [])
+                if data.get("ledger") in control.ledgers
                 else None,
                 None,
                 data.get("action") if data.get("action") in ACTIONS else "invalid",
                 result,
             )
 
+    def handle(actor, data):
+        return dispatch(actor, data, users())
+
     def credentials(actor, uid, data):
+        members = users()
         if data is not None:
             action = data.get("action")
-            if action not in ACTIONS or action in ("configure", "directory"):
+            if action not in ACTIONS or action == "configure":
                 raise HTTPException(400, "仅支持个人授权操作")
+            if action == "directory":
+                if directory_session and not data.get("session"):
+                    try:
+                        service, ledger, session = directory_session()
+                    except (OSError, ValueError):
+                        raise HTTPException(503, "账套目录会话不可用") from None
+                    with control.lock:
+                        if control.config.get("url") != service or data.get("ledger") != ledger:
+                            raise HTTPException(400, "请提供当前账套的管理员临时凭据")
+                        return dispatch(actor, dict(data, session=session), members)
+                return dispatch(actor, data, members)
             if action == "bind":
                 data = dict(data, pairs=[{"user": uid, "operator": data.get("operator")}])
             else:
                 data = dict(data, users=[uid])
-        result = control.overview() if data is None else handle(actor, data)
+        result = control.overview(refresh=True) if data is None else dispatch(actor, data, members)
         return {
             "target": uid,
+            "username": members.get(uid),
             "configured": result["configured"],
-            "config": {"ledgers": result["config"].get("ledgers", [])},
+            "config": {"ledgers": result["config"]["ledgers"]},
+            "ledgerNames": result["ledgerNames"],
+            "ledgerError": result["ledgerError"],
             "bindings": [r for r in result["bindings"] if r["user"] == uid],
         }
 
@@ -62,14 +80,14 @@ def management(control, users):
     )
 
 
-def install(hub, socket: Path, contracts: Path, transport=None, *, runtime_transport=None):
+def install(hub, socket: Path, contracts: Path, transport=None, *, runtime_transport=None, directory_session=None):
     app = FastAPI(
         lifespan=hub.router.lifespan_context, docs_url=None, redoc_url=None, openapi_url=None
     )
     control = Control(hub.state.runtime_service.root_dir, contracts, transport)
     app.state.oit_control = control
     admins = hub.state.plugin_admins
-    admins.register(management(control, admins.users))
+    admins.register(management(control, admins.users, directory_session))
     caller = personal_caller(hub, socket, "oit", "OIT_BRIDGE", runtime_transport)
 
     @app.post("/oit/tool")

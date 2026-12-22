@@ -2,7 +2,7 @@
 
 ## 安装与启停
 
-工具联验宿主为 hansonyu183/QwenPaw（`9c2703f0d`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
+工具联验宿主为 hansonyu183/QwenPaw（`500726a15`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
 
 1. 在 `plugins/oit` 运行 `sh build.sh`，将 `dist/oit.zip` 上传到平台插件管理，保存并启用。上传只安装个人插件。中心组件只部署在受信 Hub 端。
 2. 将同一交付包中的 `oit_hub` 和 `personal_bridge` 安装到 Hub 专用 Python 搜索路径，禁止普通用户写入。配置 `OIT_CONTRACTS` 指向与目标 oit-go 服务匹配的只读 contracts 目录，含格式 3 的 manifest.json 和同版 oit.openapi.json。
@@ -25,9 +25,11 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 
 ## 管理与使用
 
-单人操作从「用户管理 → 选择用户 → 个人凭证 → plugin/oit」进入。选择账套，填写下述管理员临时凭据，输入操作员编号绑定，再签发或更新。查证、重试、撤销和解绑均限定当前用户。服务配置、组织目录和批量操作仍从插件管理进入。
+单人操作从「用户管理 → 选择用户 → 个人凭证 → plugin/oit」进入。选择账套，点击「读取组织目录」，选择或输入操作员编号。使用该账套的管理员临时凭据绑定、签发或更新。每个账套独立展示操作员和授权状态，切换时清空临时凭据和候选列表。查证、重试、撤销和解绑均限定当前用户。服务配置和批量操作仍从插件管理进入。
 
-在「服务与契约」填写受信服务地址（如 `https://oit.example.org`）、客户端 ID、客户端密钥、manifest 的 version、账套（如 `east,west`）及可选的默认账套。仅隔离测试允许 HTTP 127.0.0.1。服务和客户端变更前先解绑。禁用代理对认证头和正文的采集。
+组合部署可向 install 传入 directory_session 回调，返回受信服务根地址、账套 ID、管理员直接会话。仅个人页读取匹配服务及账套的组织目录时使用。其他账套须手动填写临时凭据。
+
+在「服务与契约」填写受信服务地址（如 `https://oit.example.org`）、客户端 ID、客户端密钥、manifest 的 version及可选的默认账套。插件在配置、刷新管理页和执行账套管理操作时自动从 `GET /api/v1/_session/ledgers` 读取全部可用账套。读取失败不采用旧清单，不删除绑定或自动签发。仅隔离测试允许 HTTP 127.0.0.1。服务和客户端变更前先解绑。禁用代理对认证头和正文的采集。
 
 从 0.1 升级时同步替换 Hub 组件、个人插件和契约目录。旧版本与新清单不匹配，或服务返回的模型版本与当前契约不符时，Hub 保留绑定和加密凭证，暂停目录检索和业务调用。模型版本失配会清除已保存的契约版本，重启后仍须重新配置。管理员在原服务、客户端和账套下重新填写密钥并保存新清单的 version，重启个人运行时。
 
@@ -52,7 +54,7 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 
 使用宿主插件管理通道。传 `null` 读取启用用户、配置和绑定，传 JSON 对象执行操作。按 `action` 提供以下字段。
 
-- `configure` 传 `url`（不含路径的服务地址）、`client`、`secret`、`version`、`ledgers`（非空且不重复的账套 ID 数组），可选 `default` 指定其中一个账套。
+- `configure` 传 `url`（不含路径的服务地址）、`client`、`secret`、`version`，可选 `default` 指定服务返回的可用账套。
 - 其余操作都传 `ledger` 和 `session`（含 `token`、`csrfToken`）。`directory` 返回组织人员，`bind` 另传 `pairs` 数组，每项含 `user`、`operator`。
 - `issue`、`retry`、`check`、`revoke`、`unbind` 可用 `users` 数组限定 Hub 用户 ID。省略时选中该账套全部绑定，空数组不选中任何人。响应中的 `bindings` 列出所有账套的现有绑定。按账套和用户核对结果。解绑成功的记录不再返回，撤销结果待确认的记录保留为 `revoke_pending`。
 
