@@ -2,7 +2,7 @@
 
 ## 安装与启停
 
-工具联验宿主为 hansonyu183/QwenPaw（`0ba5923f6`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
+工具联验宿主为 hansonyu183/QwenPaw（`7cdc418f7`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
 
 1. 在 `plugins/oit` 运行 `sh build.sh`，将 `dist/oit.zip` 上传到平台插件管理，保存并启用。上传只安装个人插件。中心组件只部署在受信 Hub 端。
 2. 将同一交付包中的 `oit_hub` 和 `personal_bridge` 安装到 Hub 专用 Python 搜索路径，禁止普通用户写入。配置 `OIT_CONTRACTS` 指向与目标 oit-go 服务匹配的只读 contracts 目录，含格式 3 的 manifest.json 和同版 oit.openapi.json。
@@ -24,6 +24,8 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 供受信 Mattermost 扩展组合时，install 返回的 app.state.oit_control 是本进程共享的 Control。用其 chat_scope(uid, ledger, operator, owner, directory_session) 上下文核对有效授权和聊天映射，作用域内同步调用同一实例的 tool，禁止跨 await 持锁。owner 为聊天用户 ID，directory_session 返回主账套 ID 和管理员直接登录会话。此接口不通过 HTTP 暴露。
 
 ## 管理与使用
+
+单人操作从「用户管理 → 选择用户 → 个人凭证 → plugin/oit」进入。选择账套，填写下述管理员临时凭据，输入操作员编号绑定，再签发或更新。查证、重试、撤销和解绑均限定当前用户。服务配置、组织目录和批量操作仍从插件管理进入。
 
 在「服务与契约」填写受信服务地址（如 `https://oit.example.org`）、客户端 ID、客户端密钥、manifest 的 version、账套（如 `east,west`）及可选的默认账套。仅隔离测试允许 HTTP 127.0.0.1。服务和客户端变更前先解绑。禁用代理对认证头和正文的采集。
 

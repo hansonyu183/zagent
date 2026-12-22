@@ -9,6 +9,7 @@ import nextcloud_hub
 
 def test_enrollment(monkeypatch, tmp_path):
     hub = FastAPI()
+    hub.state.plugin_admins = Mock()
     auth = hub.state.auth_service = Mock()
     vault = auth.credential_vault
     records = {}
@@ -38,9 +39,16 @@ def test_enrollment(monkeypatch, tmp_path):
     staff.disabled = True
     assert send().json()["status"] == "denied"
     staff.disabled = False
-    assert send().json()["account"] == "staff"
+    page = hub.state.plugin_admins.register.call_args.args[0]
+    assert page.handle is None
+    assert page.credentials("admin", "u", None)["available"]
+    assert page.credentials("admin", "u", {"password": "test"}) == {"available": False}
+    assert page.credentials("admin", "u", None) == {
+        "account": "staff", "service": "https://cloud.invalid", "available": False,
+    }
     assert send().json()["status"] == "denied"
     assert send("s", action="unbind").json()["status"] == "unbound"
     assert send().json()["status"] == "denied"
+    assert not page.credentials("admin", "u", None)["available"]
     assert send("s", action="bind").json()["account"] == "staff"
     assert set(records) == {"personal-u"}

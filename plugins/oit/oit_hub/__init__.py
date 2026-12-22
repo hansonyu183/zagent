@@ -40,7 +40,26 @@ def management(control, users):
                 result,
             )
 
-    return PluginAdmin("oit", Path(__file__).with_name("admin.html").read_text("utf-8"), handle)
+    def credentials(actor, uid, data):
+        if data is not None:
+            action = data.get("action")
+            if action not in ACTIONS or action in ("configure", "directory"):
+                raise HTTPException(400, "仅支持个人授权操作")
+            if action == "bind":
+                data = dict(data, pairs=[{"user": uid, "operator": data.get("operator")}])
+            else:
+                data = dict(data, users=[uid])
+        result = control.overview() if data is None else handle(actor, data)
+        return {
+            "target": uid,
+            "configured": result["configured"],
+            "config": {"ledgers": result["config"].get("ledgers", [])},
+            "bindings": [r for r in result["bindings"] if r["user"] == uid],
+        }
+
+    return PluginAdmin(
+        "oit", Path(__file__).with_name("admin.html").read_text("utf-8"), handle, credentials
+    )
 
 
 def install(hub, socket: Path, contracts: Path, transport=None, *, runtime_transport=None):

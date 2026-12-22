@@ -5,11 +5,13 @@ import logging
 import os
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from personal_bridge import personal_caller
+from qwenpaw.hub.plugin_admin import PluginAdmin
 from qwenpaw.hub.control_app import create_hub_app
 
 from .dav import Dav, Stop
@@ -45,6 +47,8 @@ def install(
         key = {"tenant_id": "personal-" + uid, "scope": "nextcloud", "name": "BINDING"}
         with lock:
             raw = vault.get(**key)
+            if action == "enrollment":
+                return {"available": raw is None}
             binding = json.loads(raw) if raw else {}
             if action == "unbind":
                 if raw:
@@ -102,6 +106,27 @@ def install(
         )
         return result
 
+    def enroll(actor, uid, args):
+        audit.info("enroll actor=%s", actor)
+        return dispatch(uid, "enroll", args)
+
+    def credentials(actor, uid, data):
+        target = auth.get_user(uid)
+        if not target or target.disabled or target.is_admin:
+            raise HTTPException(400, "需要启用的普通用户")
+        if data is None:
+            return dict(dispatch(uid, "enrollment", {}), account=target.username, service=url)
+        if set(data) != {"password"} or not isinstance(data["password"], str) or not data["password"]:
+            raise HTTPException(400, "请填写应用密码")
+        result = enroll(actor, uid, dict(account=target.username, password=data["password"]))
+        if "reason" in result:
+            raise HTTPException(400, result["reason"])
+        return {"available": False}
+
+    hub.state.plugin_admins.register(
+        PluginAdmin("nextcloud", Path(__file__).with_name("admin.html").read_text("utf-8"), None, credentials)
+    )
+
     @app.post("/nextcloud/manage")
     def manage(request: Request, data: dict):
         user = auth.verify_token(request.headers.get("authorization", "").removeprefix("Bearer "))
@@ -111,8 +136,7 @@ def install(
         if action == "enroll":
             if not user.is_admin or not isinstance(data.get("user"), str):
                 raise HTTPException(403)
-            audit.info("enroll actor=%s", user.user_id)
-            return dispatch(data["user"], action, data)
+            return enroll(user.user_id, data["user"], data)
         if action not in ("show", "bind", "unbind", "approve", "reject"):
             raise HTTPException(400)
         if action in ("approve", "reject"):
