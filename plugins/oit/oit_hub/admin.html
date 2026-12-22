@@ -128,6 +128,7 @@ async function run(action){
       const ledger=line.dataset.ledger
       const [token,csrfToken]=line.querySelectorAll('input')
       try{
+        if(!token.value.trim()||!csrfToken.value.trim())throw Error('请填写管理员 Bearer 和 CSRF')
         const out=await request({action:'issue',ledger,session:{token:token.value,csrfToken:csrfToken.value}})
         Object.assign(state,out)
         results.push(ledger+' · '+out.bindings.filter(r=>r.ledger===ledger).map(r=>r.operator+' '+r.status).join('，'))
@@ -186,7 +187,7 @@ async function run(action){
   if(state.configured&&!state.config.ledgers.length)el('notice').textContent=state.ledgerError||'没有可用账套'
   document.querySelector('main').hidden=false
   if(state.target){
-    document.querySelectorAll('.batch,#users,#pairs').forEach(x=>x.hidden=true)
+    document.querySelectorAll('.batch').forEach(x=>x.hidden=true)
     el('personal').hidden=false
     document.querySelector('h1').textContent='OIT 授权 · '+(state.username||state.target)
     el('auth').open=el('maintenance').open=false

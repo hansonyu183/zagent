@@ -49,7 +49,9 @@ def management(control, users, directory_session=None):
             if action not in ACTIONS or action == "configure":
                 raise HTTPException(400, "仅支持个人授权操作")
             if action == "directory":
-                if directory_session and not data.get("session"):
+                if not data.get("session"):
+                    if not directory_session:
+                        raise HTTPException(400, "请展开管理员临时凭据，填写当前账套的 Bearer 和 CSRF")
                     selected = data.get("ledger")
                     if not isinstance(selected, str) or not selected:
                         raise HTTPException(400, "请选择账套")
