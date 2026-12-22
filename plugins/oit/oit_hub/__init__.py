@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from personal_bridge import personal_caller
+from personal_bridge import admin_page, personal_caller
 from qwenpaw.hub.control_app import create_hub_app
 from qwenpaw.hub.plugin_admin import PluginAdmin
 
@@ -49,13 +49,18 @@ def management(control, users, directory_session=None):
             if action not in ACTIONS or action == "configure":
                 raise HTTPException(400, "仅支持个人授权操作")
             if action == "directory":
-                if directory_session and not data.get("session"):
+                if not data.get("session"):
+                    if not directory_session:
+                        raise HTTPException(400, "请展开管理员临时凭据，填写当前账套的 Bearer 和 CSRF")
+                    selected = data.get("ledger")
+                    if not isinstance(selected, str) or not selected:
+                        raise HTTPException(400, "请选择账套")
                     try:
-                        service, ledger, session = directory_session()
+                        service, ledger, session = directory_session(selected)
                     except (OSError, ValueError):
                         raise HTTPException(503, "账套目录会话不可用") from None
                     with control.lock:
-                        if control.config.get("url") != service or data.get("ledger") != ledger:
+                        if control.config.get("url") != service or selected != ledger:
                             raise HTTPException(400, "请提供当前账套的管理员临时凭据")
                         return dispatch(actor, dict(data, session=session), {})
                 return dispatch(actor, data, {})
@@ -76,7 +81,7 @@ def management(control, users, directory_session=None):
         }
 
     return PluginAdmin(
-        "oit", Path(__file__).with_name("admin.html").read_text("utf-8"), handle, credentials
+        "oit", admin_page(__file__), handle, credentials
     )
 
 

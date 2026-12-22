@@ -325,7 +325,7 @@ class Control:
             self.ledgers = self.catalogue(self.config["url"], self.model)
             require(ledger in self.ledgers, "账套不可用，请刷新目录")
             session = data["session"]
-            require(session["token"] and session["csrfToken"])
+            require(session["token"] and session["csrfToken"], "请填写当前账套的管理员 Bearer 和 CSRF")
             identity = self.send(ledger, "/_session", session)
             require(
                 identity["ledger"] == ledger

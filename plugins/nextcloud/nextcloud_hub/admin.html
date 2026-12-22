@@ -3,18 +3,13 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <title>Nextcloud 首次配对</title>
-<style>
-:root{color-scheme:light dark}
-body{max-width:36rem;margin:6vh auto;padding:0 1rem;font:16px/1.6 system-ui;overflow-wrap:anywhere}
-input,select,button{font:inherit;padding:.5rem;border:1px solid #87989a;border-radius:6px}
-button{background:#086965;color:white;cursor:pointer}button:disabled{opacity:.5}
-</style>
+<style></style>
 <h2>Nextcloud 首次配对</h2>
 <p id="account"></p>
 <label>Nextcloud 账号 <select disabled></select></label>
 <div hidden>
 <label>应用密码 <input required type="password" autocomplete="new-password"></label>
-<button type="button">验证并配对</button>
+<button class="primary" type="button">验证并配对</button>
 </div>
 <p role="status"></p>
 <script>

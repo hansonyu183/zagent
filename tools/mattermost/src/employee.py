@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-from pathlib import Path
 from threading import Lock
 from secrets import compare_digest
 from fastapi import HTTPException, Request
@@ -16,6 +15,7 @@ from qwenpaw.utils.io_utils import write_json_atomic
 import httpx
 from qwenpaw.hub.personal_access import native_agent_id
 
+from personal_bridge import admin_page
 from assistant_model import HubModel
 from personal import Personal
 
@@ -157,7 +157,7 @@ def mapping_admin(files, users, accounts):
             return dict(username=username, owner=row["owner"], accounts=roster)
 
     return PluginAdmin(
-        "mattermost", Path(__file__).with_name("admin.html").read_text("utf-8"),
+        "mattermost", admin_page(__file__),
         None, credentials,
     )
 

@@ -3,18 +3,13 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <title>Mattermost 员工映射</title>
-<style>
-:root{color-scheme:light dark}
-body{max-width:38rem;margin:6vh auto;padding:0 1rem;font:16px/1.6 system-ui;overflow-wrap:anywhere}
-select,button{font:inherit;padding:.5rem;border:1px solid #87989a;border-radius:6px}
-select{width:100%}button{background:#086965;color:white;cursor:pointer}button:disabled{opacity:.5}
-</style>
+<style></style>
 <h2>Mattermost 员工映射</h2>
 <p id="target"></p>
 <label>员工账号<select disabled></select></label>
 <p>更换后，原账号将失去私聊访问权。新账号能使用该用户的助手及已授权工具。机器人和 OIT 聊天映射保持不变。</p>
-<button disabled>更新映射</button>
-<dialog><p></p><button value="cancel">取消</button> <button value="save">确认保存</button></dialog>
+<button class="primary" disabled>更新映射</button>
+<dialog><p></p><button value="cancel">取消</button> <button class="primary" value="save">确认保存</button></dialog>
 <p role="status"></p>
 <script>
 const select=document.querySelector('select'), save=document.querySelector('button')
