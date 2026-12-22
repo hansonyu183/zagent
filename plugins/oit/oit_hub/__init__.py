@@ -41,10 +41,9 @@ def management(control, users, directory_session=None):
             )
 
     def handle(actor, data):
-        return dispatch(actor, data, users())
+        return dispatch(actor, data, {} if data and data.get("action") == "directory" else users())
 
     def credentials(actor, uid, data):
-        members = users()
         if data is not None:
             action = data.get("action")
             if action not in ACTIONS or action == "configure":
@@ -58,12 +57,13 @@ def management(control, users, directory_session=None):
                     with control.lock:
                         if control.config.get("url") != service or data.get("ledger") != ledger:
                             raise HTTPException(400, "请提供当前账套的管理员临时凭据")
-                        return dispatch(actor, dict(data, session=session), members)
-                return dispatch(actor, data, members)
+                        return dispatch(actor, dict(data, session=session), {})
+                return dispatch(actor, data, {})
             if action == "bind":
                 data = dict(data, pairs=[{"user": uid, "operator": data.get("operator")}])
             else:
                 data = dict(data, users=[uid])
+        members = users()
         result = control.overview(refresh=True) if data is None else dispatch(actor, data, members)
         return {
             "target": uid,

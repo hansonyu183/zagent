@@ -144,9 +144,9 @@ def mapping_admin(files, users, accounts):
                     json.loads(p.read_bytes()) != config for p, config in files.items()
                 ):
                     raise HTTPException(409, "映射已变化，请重新加载")
-                if any(c["owner"] == owner and c["user"] != uid for c in files.values()):
-                    raise HTTPException(409, "员工账号已绑定其他用户")
                 if owner != row["owner"]:
+                    if any(c["owner"] == owner for c in files.values()):
+                        raise HTTPException(409, "员工账号已绑定其他用户")
                     updated = dict(row, owner=owner)
                     write_json_atomic(path, updated)
                     files[path] = updated

@@ -104,6 +104,13 @@ def test_concurrent_rotation_and_restart(tmp_path):
         personal = url + "&user_id=" + account.user_id
         assert client.post(personal, json=config).status_code == 400
         assert client.get(personal).json()["config"]["ledgers"] == ["east", "west"]
+        mismatch = True
+        stale = client.get(personal).json()
+        assert not stale["configured"] and stale["config"]["ledgers"] == []
+        assert "模型版本" in stale["ledgerError"]
+        mismatch = False
+        assert not client.get(url).json()["configured"]
+        client.post(url, json=config).raise_for_status()
         remote.ledgers = ["east", "north"]
         assert client.get(personal).json()["config"]["ledgers"] == ["east", "north"]
         assert client.post(personal, json=dict(action="issue", ledger="west", session=auth["session"])).status_code == 400

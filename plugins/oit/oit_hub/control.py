@@ -88,6 +88,17 @@ class Control:
                 # Keep the admin page available to pin a new release. Never use a stale contract.
                 log.warning("OIT 契约与已保存版本不符，等待管理员重新配置")
 
+    def check_version(self, response, url, model):
+        echoed = response.headers.get("X-OIT-Model-Version")
+        if echoed and echoed != model:
+            if url == self.config.get("url") and model == self.model:
+                self.sessions.clear()
+                self.ledgers = {}
+                self.doc, self.model = {}, None
+                self.config["version"] = ""
+                self.vault.save(self.config, self.rows)
+            raise Refused("OIT 模型版本不符，请联系管理员更新契约")
+
     def catalogue(self, url, model):
         try:
             with httpx.Client(transport=self.transport, trust_env=False, timeout=10) as client:
@@ -95,6 +106,7 @@ class Control:
                     url + "/api/v1/_session/ledgers",
                     headers={"X-OIT-Model-Version": model},
                 )
+            self.check_version(response, url, model)
             response.raise_for_status()
             rows = response.json()["data"]
             ledgers = {}
@@ -176,13 +188,7 @@ class Control:
                     json=body,
                     params=query,
                 )
-            echoed = response.headers.get("X-OIT-Model-Version")
-            if echoed and echoed != self.model:
-                self.sessions.clear()
-                self.doc, self.model = {}, None
-                self.config["version"] = ""
-                self.vault.save(self.config, self.rows)
-                raise Refused("OIT 模型版本不符，请联系管理员更新契约")
+            self.check_version(response, self.config["url"], self.model)
             if not response.is_success:
                 raise RemoteError(response.status_code)
             return response.json()
