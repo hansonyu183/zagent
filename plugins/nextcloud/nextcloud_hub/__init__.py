@@ -22,7 +22,7 @@ audit.setLevel(logging.INFO)
 
 
 def install(
-    hub, socket, url, *, outer=None, transport_factory=httpx.HTTPTransport, capabilities=()
+    hub, socket, url, *, outer=None, transport_factory=httpx.HTTPTransport, capabilities=(), accounts=None
 ):
     parsed = urlsplit(url)
     if (
@@ -47,9 +47,9 @@ def install(
         key = {"tenant_id": "personal-" + uid, "scope": "nextcloud", "name": "BINDING"}
         with lock:
             raw = vault.get(**key)
-            if action == "enrollment":
-                return {"available": raw is None}
             binding = json.loads(raw) if raw else {}
+            if action == "enrollment":
+                return {"available": raw is None, "account": binding.get("account")}
             if action == "unbind":
                 if raw:
                     vault.put(**key, value="{}", trusted=True)
@@ -59,8 +59,10 @@ def install(
                 if raw is not None:
                     raise Stop("已有绑定历史，请由本人操作", "denied")
                 target = auth.get_user(uid)
-                if not target or target.disabled or target.username != args["account"]:
-                    raise Stop("需要启用的同名账号", "denied")
+                if not target or target.disabled:
+                    raise Stop("需要启用的用户", "denied")
+                if accounts and args["account"] not in accounts():
+                    raise Stop("请选择启用的 Nextcloud 账号", "denied")
                 action = "bind"
             if action == "bind":
                 binding = {"service": url, "account": args["account"], "password": args["password"]}
@@ -115,10 +117,15 @@ def install(
         if not target or target.disabled:
             raise HTTPException(400, "需要启用的用户")
         if data is None:
-            return dict(dispatch(uid, "enrollment", {}), account=target.username, service=url)
-        if set(data) != {"password"} or not isinstance(data["password"], str) or not data["password"]:
-            raise HTTPException(400, "请填写应用密码")
-        result = enroll(actor, uid, dict(account=target.username, password=data["password"]))
+            return dict(
+                dispatch(uid, "enrollment", {}), username=target.username,
+                service=url, accounts=accounts() if accounts else None,
+            )
+        if set(data) != {"account", "password"} or not all(
+            isinstance(v, str) and v for v in data.values()
+        ):
+            raise HTTPException(400, "请填写账号和应用密码")
+        result = enroll(actor, uid, data)
         if "reason" in result:
             raise HTTPException(400, result["reason"])
         return {"available": False}

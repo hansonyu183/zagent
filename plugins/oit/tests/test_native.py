@@ -24,6 +24,7 @@ class OIT:
         manifest = Path(os.environ["OIT_SOURCE"]) / "contracts" / "manifest.json"
         self.manifest = json.loads(manifest.read_bytes())
         self.calls = []
+        self.ledgers = ["east", "west"]
         self.targets = []
         self.active = {}
         self.renewals = 0
@@ -58,6 +59,12 @@ class OIT:
 
     def __call__(self, r):
         path = r.url.path.removeprefix("/api/v1/")
+        if path == "_session/ledgers":
+            assert "Authorization" not in r.headers and "X-OIT-Ledger" not in r.headers
+            assert r.headers["X-OIT-Model-Version"] == self.manifest["browserModelVersion"]
+            return httpx.Response(200, json={"data": [
+                dict(id=k, name=k.title(), available=True) for k in self.ledgers
+            ] + [dict(id="disabled", name="Disabled", available=False)]})
         ledger = r.headers["X-OIT-Ledger"]
         assert "X-OIT-Client" not in r.headers and r.url.host == "oit.invalid"
         data = json.loads(r.content) if r.content else {}

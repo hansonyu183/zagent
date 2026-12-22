@@ -76,6 +76,8 @@ class Control:
         self.vault = Vault(root)
         state = self.vault.read()
         self.config = state.get("config", {})
+        self.config.pop("ledgers", None)
+        self.ledgers = {}
         self.rows = state.get("rows", [])
         self.sessions = {}
         self.doc, self.model = {}, None
@@ -86,11 +88,53 @@ class Control:
                 # Keep the admin page available to pin a new release. Never use a stale contract.
                 log.warning("OIT 契约与已保存版本不符，等待管理员重新配置")
 
-    def overview(self):
+    def check_version(self, response, url, model):
+        echoed = response.headers.get("X-OIT-Model-Version")
+        if echoed and echoed != model:
+            if url == self.config.get("url") and model == self.model:
+                self.sessions.clear()
+                self.ledgers = {}
+                self.doc, self.model = {}, None
+                self.config["version"] = ""
+                self.vault.save(self.config, self.rows)
+            raise Refused("OIT 模型版本不符，请联系管理员更新契约")
+
+    def catalogue(self, url, model):
+        try:
+            with httpx.Client(transport=self.transport, trust_env=False, timeout=10) as client:
+                response = client.get(
+                    url + "/api/v1/_session/ledgers",
+                    headers={"X-OIT-Model-Version": model},
+                )
+            self.check_version(response, url, model)
+            response.raise_for_status()
+            rows = response.json()["data"]
+            ledgers = {}
+            for row in rows:
+                if row["available"] is True:
+                    key = row["id"]
+                    require(isinstance(key, str) and key.strip() == key and key and key not in ledgers)
+                    ledgers[key] = row["name"]
+            return ledgers
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            raise Refused("无法获取 OIT 账套，请检查服务与契约版本") from None
+
+    def overview(self, *, refresh=False):
         with self.lock:
+            error = None
+            if refresh:
+                self.ledgers = {}
+                if self.model:
+                    try:
+                        self.ledgers = self.catalogue(self.config["url"], self.model)
+                    except Refused as exc:
+                        error = str(exc)
             return dict(
                 configured=bool(self.doc),
-                config={k: v for k, v in self.config.items() if k != "secret"},
+                config={k: v for k, v in self.config.items() if k != "secret"}
+                | {"ledgers": list(self.ledgers)},
+                ledgerNames=self.ledgers,
+                ledgerError=error,
                 bindings=[{k: v for k, v in row.items() if k != "grantToken"} for row in self.rows],
             )
 
@@ -102,29 +146,22 @@ class Control:
             and not (u.username or u.password or u.path or u.query or u.fragment or "\\" in url)
             and (u.scheme == "https" or (u.scheme == "http" and u.hostname == "127.0.0.1"))
         )
-        ledgers = data["ledgers"]
-        require(
-            isinstance(ledgers, list)
-            and ledgers
-            and all(isinstance(x, str) and x.strip() == x and x for x in ledgers)
-            and len(set(ledgers)) == len(ledgers)
-            and (not data.get("default") or data["default"] in ledgers)
-        )
         require(all(isinstance(data[k], str) and data[k].strip() for k in ("client", "secret")))
         if self.rows:
             require(
                 url == self.config["url"]
-                and self.config["client"] == data["client"]
-                and all(r["ledger"] in ledgers for r in self.rows),
+                and self.config["client"] == data["client"],
                 "请先解绑受影响的操作员",
             )
-        self.doc, self.model = load(self.contracts, data["version"])
+        doc, model = load(self.contracts, data["version"])
+        ledgers = self.catalogue(url, model)
+        require(not data.get("default") or data["default"] in ledgers, "默认账套不可用")
+        self.doc, self.model, self.ledgers = doc, model, ledgers
         self.config = dict(
             url=url,
             client=data["client"],
             secret=data["secret"],
             version=data["version"],
-            ledgers=ledgers,
             default=data.get("default"),
         )
         self.sessions.clear()
@@ -151,13 +188,7 @@ class Control:
                     json=body,
                     params=query,
                 )
-            echoed = response.headers.get("X-OIT-Model-Version")
-            if echoed and echoed != self.model:
-                self.sessions.clear()
-                self.doc, self.model = {}, None
-                self.config["version"] = ""
-                self.vault.save(self.config, self.rows)
-                raise Refused("OIT 模型版本不符，请联系管理员更新契约")
+            self.check_version(response, self.config["url"], self.model)
             if not response.is_success:
                 raise RemoteError(response.status_code)
             return response.json()
@@ -290,7 +321,9 @@ class Control:
                 self.configure(data)
                 return self.overview()
             ledger = data["ledger"]
-            require(ledger in self.config["ledgers"])
+            require(self.model, "请联系管理员核对 OIT 契约版本")
+            self.ledgers = self.catalogue(self.config["url"], self.model)
+            require(ledger in self.ledgers, "账套不可用，请刷新目录")
             session = data["session"]
             require(session["token"] and session["csrfToken"])
             identity = self.send(ledger, "/_session", session)
@@ -424,7 +457,7 @@ class Control:
             if not row:
                 audit(
                     uid,
-                    ledger if ledger in self.config.get("ledgers", []) else None,
+                    ledger if ledger in self.ledgers else None,
                     None,
                     name,
                     "unbound",

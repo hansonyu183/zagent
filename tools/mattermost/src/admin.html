@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Mattermost 员工映射</title>
+<style>
+:root{color-scheme:light dark}
+body{max-width:38rem;margin:6vh auto;padding:0 1rem;font:16px/1.6 system-ui;overflow-wrap:anywhere}
+select,button{font:inherit;padding:.5rem;border:1px solid #87989a;border-radius:6px}
+select{width:100%}button{background:#086965;color:white;cursor:pointer}button:disabled{opacity:.5}
+</style>
+<h2>Mattermost 员工映射</h2>
+<p id="target"></p>
+<label>员工账号<select disabled></select></label>
+<p>更换后，原账号将失去私聊访问权。新账号能使用该用户的助手及已授权工具。机器人和 OIT 聊天映射保持不变。</p>
+<button disabled>更新映射</button>
+<dialog><p></p><button value="cancel">取消</button> <button value="save">确认保存</button></dialog>
+<p role="status"></p>
+<script>
+const select=document.querySelector('select'), save=document.querySelector('button')
+const statusLine=document.querySelector('[role=status]'), dialog=document.querySelector('dialog')
+let host,current
+function request(data){
+  const {port1,port2}=new MessageChannel()
+  save.disabled=select.disabled=true
+  port1.onmessage=({data:{result,error}})=>{
+    port1.close()
+    if(error){statusLine.textContent=error+'，请关闭后重新打开';return}
+    current=result
+    document.getElementById('target').textContent='Hub · '+result.username
+    const entries=Object.entries(result.accounts)
+    if(!entries.some(([id])=>id===result.owner))entries.unshift([result.owner,'目录中不可用'])
+    select.replaceChildren(...entries.map(([id,name])=>new Option(name+' · '+id,id)))
+    select.value=result.owner
+    select.disabled=false
+    statusLine.textContent=data?'已保存，频道正在重新连接。':''
+  }
+  host.postMessage(data,[port2])
+}
+window.addEventListener('message',event=>{
+  if(event.source!==parent||event.data!=='hub.pluginAdmin'||!event.ports[0]||host)return
+  host=event.ports[0]
+  request(null)
+})
+select.onchange=()=>{save.disabled=select.value===current.owner}
+save.onclick=()=>{
+  dialog.querySelector('p').textContent='确认将 '+current.username+' 的私聊权限转给 '+select.selectedOptions[0].text+'？'
+  dialog.showModal()
+}
+dialog.onclick=event=>{
+  if(!(event.target instanceof HTMLButtonElement))return
+  dialog.close()
+  if(event.target.value==='save')request({previous:current.owner,owner:select.value})
+}
+</script></html>

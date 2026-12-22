@@ -6,11 +6,12 @@
 <style>
 :root{color-scheme:light dark}
 body{max-width:36rem;margin:6vh auto;padding:0 1rem;font:16px/1.6 system-ui;overflow-wrap:anywhere}
-input,button{font:inherit;padding:.5rem;border:1px solid #87989a;border-radius:6px}
+input,select,button{font:inherit;padding:.5rem;border:1px solid #87989a;border-radius:6px}
 button{background:#086965;color:white;cursor:pointer}button:disabled{opacity:.5}
 </style>
 <h2>Nextcloud 首次配对</h2>
 <p id="account"></p>
+<label>Nextcloud 账号 <select disabled></select></label>
 <div hidden>
 <label>应用密码 <input required type="password" autocomplete="new-password"></label>
 <button type="button">验证并配对</button>
@@ -18,16 +19,33 @@ button{background:#086965;color:white;cursor:pointer}button:disabled{opacity:.5}
 <p role="status"></p>
 <script>
 const editor=document.querySelector('div'), password=document.querySelector('input')
+let account=document.querySelector('select')
 const statusLine=document.querySelector('[role=status]'), button=document.querySelector('button')
 let host
 function request(data){
   const {port1,port2}=new MessageChannel()
   button.disabled=true
+  account.disabled=true
   port1.onmessage=({data:{result,error}})=>{
     port1.close()
     button.disabled=false
-    if(error){statusLine.textContent=error;return}
-    if(!data)document.getElementById('account').textContent=result.service+' · '+result.account
+    if(error){account.disabled=false;statusLine.textContent=error;return}
+    if(!data){
+      document.getElementById('account').textContent='Hub · '+result.username+'  →  '+result.service
+      if(result.accounts){
+        account.add(new Option('请选择账号',''))
+        for(const [id,name] of Object.entries(result.accounts))
+          account.add(new Option(name&&name!==id?id+' · '+name:id,id))
+        if(result.account&&!(result.account in result.accounts))account.add(new Option(result.account,result.account))
+        account.value=result.account||result.username
+      }else{
+        const input=document.createElement('input')
+        account.replaceWith(input)
+        account=input
+        account.value=result.account||result.username
+      }
+    }
+    account.disabled=!result.available
     editor.hidden=!result.available
     statusLine.textContent=data?'配对成功':result.available?'仅限首次配对。':'已有配对记录，换绑或解绑请由本人操作。'
   }
@@ -43,7 +61,8 @@ password.onkeydown=event=>{
 }
 button.onclick=()=>{
   if(!password.reportValidity())return
-  request({password:password.value})
+  if(!account.value){statusLine.textContent='请选择账号';return}
+  request({account:account.value,password:password.value})
   password.value=''
 }
 </script></html>

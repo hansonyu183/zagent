@@ -2,11 +2,16 @@
 
 import asyncio
 import json
+import logging
+from pathlib import Path
+from threading import Lock
 from secrets import compare_digest
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from qwenpaw.hub.agent_channels import account
 from qwenpaw.hub.resources import project
+from qwenpaw.hub.plugin_admin import PluginAdmin
+from qwenpaw.utils.io_utils import write_json_atomic
 
 import httpx
 from qwenpaw.hub.personal_access import native_agent_id
@@ -118,7 +123,46 @@ class Employee:
         return await review(result)
 
 
-def attach(hub, control, site, directory, private):
+def mapping_admin(files, users, accounts):
+    lock = Lock()
+
+    def credentials(actor, uid, data):
+        username = users().get(uid)
+        if not username:
+            raise HTTPException(400, "需要启用的 Hub 用户")
+        with lock:
+            path = next((p for p, row in files.items() if row["user"] == uid), None)
+            if not path:
+                raise HTTPException(400, "请先配置员工交流 Agent 和专属机器人")
+            row = files[path]
+            roster = accounts()
+            if data is not None:
+                owner = data.get("owner")
+                if not isinstance(owner, str) or owner not in roster:
+                    raise HTTPException(400, "请选择启用的员工账号")
+                if data.get("previous") != row["owner"] or any(
+                    json.loads(p.read_bytes()) != config for p, config in files.items()
+                ):
+                    raise HTTPException(409, "映射已变化，请重新加载")
+                if owner != row["owner"]:
+                    if any(c["owner"] == owner for c in files.values()):
+                        raise HTTPException(409, "员工账号已绑定其他用户")
+                    updated = dict(row, owner=owner)
+                    write_json_atomic(path, updated)
+                    files[path] = updated
+                    logging.getLogger(__name__).info(
+                        "Mattermost owner changed actor=%s user=%s", actor, uid
+                    )
+                    row = updated
+            return dict(username=username, owner=row["owner"], accounts=roster)
+
+    return PluginAdmin(
+        "mattermost", Path(__file__).with_name("admin.html").read_text("utf-8"),
+        None, credentials,
+    )
+
+
+def attach(hub, control, site, directory, private, *, accounts=None):
     from chat_channel import Channel
     from nextcloud.main import plugin as cloud
     from oit.main import plugin as oit
@@ -127,6 +171,9 @@ def attach(hub, control, site, directory, private):
     root = service.root_dir / "oit-chat"
     files = {p: json.loads(p.read_bytes()) for p in (root / "employees").glob("*.json")}
     validate(list(files.values()))
+    if accounts:
+        admins = hub.state.plugin_admins
+        admins.register(mapping_admin(files, admins.users, accounts))
     original = service.credential_provider
     credentials = {}
 
@@ -200,7 +247,7 @@ def attach(hub, control, site, directory, private):
             site, token, c["bot"], state, models[c["agent"]], personal=policy
         ) as channel:
             print("Employee channel connected", flush=True)
-            while True:
+            while files[path] is c:
                 yield "connected\n" if channel.ready.is_set() else "disconnected\n"
                 await asyncio.sleep(5)
 

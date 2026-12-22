@@ -27,7 +27,10 @@ def test_enrollment(monkeypatch, tmp_path, target_admin):
     dav = Mock()
     dav.return_value.props.return_value = (True, [])
     monkeypatch.setattr(nextcloud_hub, "Dav", dav)
-    client = TestClient(nextcloud_hub.install(hub, tmp_path, "https://cloud.invalid"))
+    accounts = {"staff": "员工", "alias": "异名"}
+    client = TestClient(nextcloud_hub.install(
+        hub, tmp_path, "https://cloud.invalid", accounts=lambda: accounts
+    ))
 
     def send(token="a", account="staff", action="enroll"):
         return client.post(
@@ -47,9 +50,10 @@ def test_enrollment(monkeypatch, tmp_path, target_admin):
     staff.disabled = False
     assert page.handle is None
     assert page.credentials("admin", "u", None)["available"]
-    assert page.credentials("admin", "u", {"password": "test"}) == {"available": False}
+    assert page.credentials("admin", "u", {"account": "alias", "password": "test"}) == {"available": False}
+    assert dav.call_args.args[2] == "alias"
     assert page.credentials("admin", "u", None) == {
-        "account": "staff", "service": "https://cloud.invalid", "available": False,
+        "account": "alias", "accounts": accounts, "username": "staff", "service": "https://cloud.invalid", "available": False,
     }
     assert send().json()["status"] == "denied"
     assert send("s", action="unbind").json()["status"] == "unbound"

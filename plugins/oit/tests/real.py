@@ -177,7 +177,6 @@ def run(root, oit, package):
                 url=url,
                 client="sync",
                 secret=secret,
-                ledgers=["east", "west"],
                 default="east",
                 version=version,
             )
