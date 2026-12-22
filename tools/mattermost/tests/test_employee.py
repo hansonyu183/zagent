@@ -167,11 +167,22 @@ def test_account_directory(monkeypatch, tmp_path):
         {"id": "b", "username": "B", "is_bot": True},
     ]])
     monkeypatch.setattr(export_accounts, "read", lambda *args: next(replies))
-    data = export_accounts.export("nc", "test", "chat", "test")
-    assert data["nextcloud"] == {"x": "X"} and data["mattermost"] == {"u": "U"}
-    path = tmp_path / "accounts.json"
-    path.write_text(json.dumps(data))
-    assert account_directory.accounts(path, "mattermost") == {"u": "U"}
-    path.write_text(json.dumps(dict(data, updated=0)))
+    from socketserver import UnixStreamServer
+    from threading import Thread
+
+    path = tmp_path / "accounts.sock"
+    with UnixStreamServer(str(path), export_accounts.Directory) as server:
+        server.nextcloud = ("nc", "test")
+        server.mattermost = ("chat", "test")
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            assert account_directory.accounts(path, "nextcloud") == {"x": "X"}
+            assert account_directory.accounts(path, "mattermost") == {"u": "U"}
+            with pytest.raises(HTTPException):
+                account_directory.accounts(path, "unknown")
+        finally:
+            server.shutdown()
+            thread.join()
     with pytest.raises(HTTPException):
-        account_directory.accounts(path, "nextcloud")
+        account_directory.accounts(path, "mattermost")
