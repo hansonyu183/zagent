@@ -59,8 +59,8 @@ def install(
                 if raw is not None:
                     raise Stop("已有绑定历史，请由本人操作", "denied")
                 target = auth.get_user(uid)
-                if not target or target.disabled or target.is_admin or target.username != args["account"]:
-                    raise Stop("需要启用的同名员工账号", "denied")
+                if not target or target.disabled or target.username != args["account"]:
+                    raise Stop("需要启用的同名账号", "denied")
                 action = "bind"
             if action == "bind":
                 binding = {"service": url, "account": args["account"], "password": args["password"]}
@@ -112,8 +112,8 @@ def install(
 
     def credentials(actor, uid, data):
         target = auth.get_user(uid)
-        if not target or target.disabled or target.is_admin:
-            raise HTTPException(400, "需要启用的普通用户")
+        if not target or target.disabled:
+            raise HTTPException(400, "需要启用的用户")
         if data is None:
             return dict(dispatch(uid, "enrollment", {}), account=target.username, service=url)
         if set(data) != {"password"} or not isinstance(data["password"], str) or not data["password"]:
