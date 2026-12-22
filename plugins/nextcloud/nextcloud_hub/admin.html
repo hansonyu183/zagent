@@ -11,13 +11,13 @@ button{background:#086965;color:white;cursor:pointer}button:disabled{opacity:.5}
 </style>
 <h2>Nextcloud 首次配对</h2>
 <p id="account"></p>
-<form hidden>
+<div hidden>
 <label>应用密码 <input required type="password" autocomplete="new-password"></label>
-<button>验证并配对</button>
-</form>
+<button type="button">验证并配对</button>
+</div>
 <p role="status"></p>
 <script>
-const form=document.querySelector('form'), password=document.querySelector('input')
+const editor=document.querySelector('div'), password=document.querySelector('input')
 const statusLine=document.querySelector('[role=status]'), button=document.querySelector('button')
 let host
 function request(data){
@@ -28,7 +28,7 @@ function request(data){
     button.disabled=false
     if(error){statusLine.textContent=error;return}
     if(!data)document.getElementById('account').textContent=result.service+' · '+result.account
-    form.hidden=!result.available
+    editor.hidden=!result.available
     statusLine.textContent=data?'配对成功':result.available?'仅限首次配对。':'已有配对记录，换绑或解绑请由本人操作。'
   }
   host.postMessage(data,[port2])
@@ -38,8 +38,11 @@ window.addEventListener('message',event=>{
   host=event.ports[0]
   request(null)
 })
-form.onsubmit=event=>{
-  event.preventDefault()
+password.onkeydown=event=>{
+  if(event.key==='Enter')button.click()
+}
+button.onclick=()=>{
+  if(!password.reportValidity())return
   request({password:password.value})
   password.value=''
 }
