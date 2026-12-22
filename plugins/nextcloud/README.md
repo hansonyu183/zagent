@@ -25,7 +25,7 @@ python -m uvicorn nextcloud_hub:create_app --factory --uds "$NC_SOCKET" --worker
 
 本人在受信客户端以 Hub 登录 Bearer 调用同源 POST /nextcloud/manage，JSON 的 action 取以下值。凭证只在此加密连接上提交，不发给 Agent，不写入工作区。Hub 使用加密凭证库的独立 nextcloud 作用域，个人环境不注入应用密码。
 
-- 管理员首次配对用 `enroll`，传 user（目标 Hub 用户 ID）、account（与启用的普通用户用户名完全相同）及 password（应用密码）。已有绑定或解绑记录均拒绝。解绑后仅保留空对象标记，凭证移除；本人仍可自行绑定。
+- 管理员首次配对用 `enroll`，传 user（目标 Hub 用户 ID）、account（与目标 Hub 用户名完全相同，适用于所有启用用户，包括管理员）及 password（应用密码）。已有绑定或解绑记录均拒绝。解绑后仅保留空对象标记，凭证移除；本人仍可自行绑定。
 - `bind` 传 account（Nextcloud 用户 ID）和 password（本人应用密码），验证根目录后绑定或换绑。用 `show` 核对 service、account 和 pending。用 `unbind` 解除绑定。换绑和解绑清除待办，在已经执行的操作结束后生效。
 - `approve` 或 `reject` 传 approval。请先在 show 核对操作、源路径或文本摘要（字节数和 SHA-256）、目标、版本及覆盖影响。批准后让 Agent 使用相同参数附加 approval 再调用一次。待办只驻留本次 Hub 进程，拒绝、消费或重启后失效。版本冲突返回最新待办时须重新确认。
 

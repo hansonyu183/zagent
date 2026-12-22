@@ -1,13 +1,15 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from fastapi import FastAPI
+import pytest
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 import nextcloud_hub
 
 
-def test_enrollment(monkeypatch, tmp_path):
+@pytest.mark.parametrize("target_admin", [False, True])
+def test_enrollment(monkeypatch, tmp_path, target_admin):
     hub = FastAPI()
     hub.state.plugin_admins = Mock()
     auth = hub.state.auth_service = Mock()
@@ -16,11 +18,11 @@ def test_enrollment(monkeypatch, tmp_path):
     vault.get.side_effect = lambda **k: records.get(k["tenant_id"])
     vault.put.side_effect = lambda **k: records.update({k["tenant_id"]: k["value"]})
     staff = SimpleNamespace(
-        username="staff", user_id="u", disabled=False, is_admin=False
+        username="staff", user_id="u", disabled=False, is_admin=target_admin
     )
     admin = SimpleNamespace(user_id="admin", is_admin=True)
     auth.get_user.return_value = staff
-    auth.verify_token.side_effect = {"a": admin, "s": staff}.get
+    auth.verify_token.side_effect = {"a": admin, "s": staff, "other": SimpleNamespace(is_admin=False)}.get
     monkeypatch.setattr(nextcloud_hub, "personal_caller", Mock())
     dav = Mock()
     dav.return_value.props.return_value = (True, [])
@@ -34,12 +36,15 @@ def test_enrollment(monkeypatch, tmp_path):
             json=dict(action=action, user="u", account=account, password="test"),
         )
 
-    assert send("s").status_code == 403
+    assert send("other").status_code == 403
     assert send(account="other").json()["status"] == "denied"
     staff.disabled = True
     assert send().json()["status"] == "denied"
-    staff.disabled = False
     page = hub.state.plugin_admins.register.call_args.args[0]
+    with pytest.raises(HTTPException) as denied:
+        page.credentials("admin", "u", None)
+    assert denied.value.status_code == 400
+    staff.disabled = False
     assert page.handle is None
     assert page.credentials("admin", "u", None)["available"]
     assert page.credentials("admin", "u", {"password": "test"}) == {"available": False}
