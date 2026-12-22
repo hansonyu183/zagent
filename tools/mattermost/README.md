@@ -1,6 +1,6 @@
 # Mattermost 0.2.0
 
-供受信 Python 进程组合的扩展，默认不启动。适配 QwenPaw 2.3.2b1（7cdc418f7）、官方 Mattermost 渠道 0.1.2、Team Edition 11.6.0 和 [OIT 0.4.0](../../plugins/oit/README.md) 组合部署。启用聊天的 oit-go 需要包含 04c4826 的授权修复。使用宿主 Python 环境，解包官方渠道 ZIP，把含 qwenpaw_channel_mattermost 的目录和本工具 src 加到 PYTHONPATH。个人进程另加本次 OIT 安装包的解包根目录。
+供受信 Python 进程组合的扩展，默认不启动。适配 QwenPaw 2.3.2b1（9c2703f0d）、官方 Mattermost 渠道 0.1.2、Team Edition 11.6.0 和 [OIT 0.4.0](../../plugins/oit/README.md) 组合部署。启用聊天的 oit-go 需要包含 04c4826 的授权修复。使用宿主 Python 环境，解包官方渠道 ZIP，把含 qwenpaw_channel_mattermost 的目录和本工具 src 加到 PYTHONPATH。个人进程另加本次 OIT 安装包的解包根目录。
 
 ## 接入
 

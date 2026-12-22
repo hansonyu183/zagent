@@ -1,6 +1,6 @@
 # Nextcloud 0.2.0
 
-适配 hansonyu183/QwenPaw 2.3.2b1（7cdc418f7），macOS Local 隔离，Python 3.12，SDK 1.0 tools。使用宿主环境的 httpx、FastAPI、uvicorn 和 defusedxml。组合 Hub 依赖此版本的 Python 接口，升级前重新联验。个人插件只处理工具和本人工作区文件。Hub 按每次调用核验运行时、个人租户、启用状态和绑定，以本人应用密码请求 HTTPS WebDAV。
+适配 hansonyu183/QwenPaw 2.3.2b1（9c2703f0d），macOS Local 隔离，Python 3.12，SDK 1.0 tools。使用宿主环境的 httpx、FastAPI、uvicorn 和 defusedxml。组合 Hub 依赖此版本的 Python 接口，升级前重新联验。个人插件只处理工具和本人工作区文件。Hub 按每次调用核验运行时、个人租户、启用状态和绑定，以本人应用密码请求 HTTPS WebDAV。
 
 ## 安装
 

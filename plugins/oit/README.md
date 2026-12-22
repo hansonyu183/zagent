@@ -2,7 +2,7 @@
 
 ## 安装与启停
 
-工具联验宿主为 hansonyu183/QwenPaw（`7cdc418f7`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
+工具联验宿主为 hansonyu183/QwenPaw（`9c2703f0d`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
 
 1. 在 `plugins/oit` 运行 `sh build.sh`，将 `dist/oit.zip` 上传到平台插件管理，保存并启用。上传只安装个人插件。中心组件只部署在受信 Hub 端。
 2. 将同一交付包中的 `oit_hub` 和 `personal_bridge` 安装到 Hub 专用 Python 搜索路径，禁止普通用户写入。配置 `OIT_CONTRACTS` 指向与目标 oit-go 服务匹配的只读 contracts 目录，含格式 3 的 manifest.json 和同版 oit.openapi.json。
