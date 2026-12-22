@@ -7,7 +7,7 @@ stage=$PLUGIN_LAB
 mkdir "$stage/nextcloud"
 cp main.py plugin.json "$stage/nextcloud/"
 mkdir "$stage/nextcloud_hub"
-cp nextcloud_hub/*.py "$stage/nextcloud_hub/"
+cp nextcloud_hub/*.py nextcloud_hub/admin.html "$stage/nextcloud_hub/"
 mkdir "$stage/personal_bridge"
 cp ../../packages/personal_bridge/__init__.py "$stage/personal_bridge/"
 cp README.md "$stage/"

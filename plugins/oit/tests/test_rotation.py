@@ -98,12 +98,18 @@ def test_concurrent_rotation_and_restart(tmp_path):
     )
     with client:
         url, _ = admin_urls(client)
+        client.post(url, json=config).raise_for_status()
+        personal = url + "&user_id=" + account.user_id
+        assert client.post(personal, json=config).status_code == 400
+        assert client.post(personal, json=dict(action="directory", **auth)).status_code == 400
         for payload in (
-            config,
-            dict(action="bind", **auth, pairs=[dict(user=account.user_id, operator="one")]),
-            dict(action="issue", **auth),
+            dict(action="bind", **auth, operator="one", pairs=[dict(user="other", operator="two")]),
+            dict(action="issue", **auth, users=["other"]),
         ):
-            client.post(url, json=payload).raise_for_status()
+            response = client.post(personal, json=payload).raise_for_status()
+            assert [r["user"] for r in response.json()["bindings"]] == [account.user_id]
+            assert "sensitive" not in response.text
+        assert client.get(url + "&user_id=other").json()["bindings"] == []
         assert (
             client.post(
                 "/oit/tool", headers=headers, json=dict(req, tenant="personal-b")

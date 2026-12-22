@@ -1,6 +1,6 @@
 # Mattermost 0.2.0
 
-供受信 Python 进程组合的扩展，默认不启动。适配 QwenPaw 2.3.2b1（1911458dd）、官方 Mattermost 渠道 0.1.2、Team Edition 11.6.0 和 [OIT 0.4.0](../../plugins/oit/README.md) 组合部署。启用聊天的 oit-go 需要包含 04c4826 的授权修复。使用宿主 Python 环境，解包官方渠道 ZIP，把含 qwenpaw_channel_mattermost 的目录和本工具 src 加到 PYTHONPATH。个人进程另加本次 OIT 安装包的解包根目录。
+供受信 Python 进程组合的扩展，默认不启动。适配 QwenPaw 2.3.2b1（9c2703f0d）、官方 Mattermost 渠道 0.1.2、Team Edition 11.6.0 和 [OIT 0.4.0](../../plugins/oit/README.md) 组合部署。启用聊天的 oit-go 需要包含 04c4826 的授权修复。使用宿主 Python 环境，解包官方渠道 ZIP，把含 qwenpaw_channel_mattermost 的目录和本工具 src 加到 PYTHONPATH。个人进程另加本次 OIT 安装包的解包根目录。
 
 ## 接入
 
@@ -18,7 +18,7 @@
 {"user":"Hub用户ID","agent":"交流AgentID","owner":"员工聊天ID","bot":"机器人ID","model":"授权模型ID","workers":{"通用":"通用AgentID","oit":"业务AgentID","nextcloud":"文档AgentID"},"selections":[]}
 ```
 
-在本目录运行 `python3 build.py 原版频道.zip mattermost.zip 私有套接字绝对路径`。平台插件管理上传并启用生成的员工频道包，保持全局授权关闭。只在交流 Agent 模板启用 Mattermost。在「用户管理 → Agent 管理 → 频道」填写与 site 完全相同的 HTTPS 地址和专属机器人令牌，启用频道。本人私聊限制和群聊禁用由受信绑定强制执行。工具不处理通用私聊审批队列，额外开启 access_control_dm 会拒绝连接。私聊设置保持默认值，勿配置宿主已废弃的白名单字段。账号按 Agent 保存，模板不保存令牌。
+在本目录运行 `python3 build.py 原版频道.zip mattermost.zip 私有套接字绝对路径`。平台插件管理上传并启用生成的员工频道包，保持全局授权关闭。只在交流 Agent 模板启用 Mattermost。在「用户管理 → 选择用户 → 个人凭证」打开对应交流 Agent 的 mattermost 频道，填写与 site 完全相同的 HTTPS 地址和专属机器人令牌，启用频道。本人私聊限制和群聊禁用由受信绑定强制执行。工具不处理通用私聊审批队列，额外开启 access_control_dm 会拒绝连接。私聊设置保持默认值，勿配置宿主已废弃的白名单字段。账号按 Agent 保存，模板不保存令牌。
 
 原生频道进程通过私有套接字订阅连接状态，通道关闭即释放连接。Hub 用官方通信组件维护唯一 WebSocket，连接时核对机器人 ID，执行时复核当前账号和频道授权。只接收本人私聊文字，不启用原生群聊、主动推送或通用消息展示选项。轮换同一机器人令牌可直接保存。更换机器人或所有者还需同步受信绑定。迁移前停旧服务、备份数据及密钥，通过账号管理接口保存并验证脱敏回读，移除旧 JSON 的 token 后启动。不可同时启用官方独立驱动。
 

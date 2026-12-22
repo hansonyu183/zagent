@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Nextcloud 首次配对</title>
+<style>
+:root{color-scheme:light dark}
+body{max-width:36rem;margin:6vh auto;padding:0 1rem;font:16px/1.6 system-ui;overflow-wrap:anywhere}
+input,button{font:inherit;padding:.5rem;border:1px solid #87989a;border-radius:6px}
+button{background:#086965;color:white;cursor:pointer}button:disabled{opacity:.5}
+</style>
+<h2>Nextcloud 首次配对</h2>
+<p id="account"></p>
+<div hidden>
+<label>应用密码 <input required type="password" autocomplete="new-password"></label>
+<button type="button">验证并配对</button>
+</div>
+<p role="status"></p>
+<script>
+const editor=document.querySelector('div'), password=document.querySelector('input')
+const statusLine=document.querySelector('[role=status]'), button=document.querySelector('button')
+let host
+function request(data){
+  const {port1,port2}=new MessageChannel()
+  button.disabled=true
+  port1.onmessage=({data:{result,error}})=>{
+    port1.close()
+    button.disabled=false
+    if(error){statusLine.textContent=error;return}
+    if(!data)document.getElementById('account').textContent=result.service+' · '+result.account
+    editor.hidden=!result.available
+    statusLine.textContent=data?'配对成功':result.available?'仅限首次配对。':'已有配对记录，换绑或解绑请由本人操作。'
+  }
+  host.postMessage(data,[port2])
+}
+window.addEventListener('message',event=>{
+  if(event.source!==parent||event.data!=='hub.pluginAdmin'||!event.ports[0]||host)return
+  host=event.ports[0]
+  request(null)
+})
+password.onkeydown=event=>{
+  if(event.key==='Enter')button.click()
+}
+button.onclick=()=>{
+  if(!password.reportValidity())return
+  request({password:password.value})
+  password.value=''
+}
+</script></html>
