@@ -24,11 +24,11 @@
 
 ### 账号目录和员工映射
 
-组合部署在受信宿主运行 `python3 export_accounts.py <Nextcloud Docker 上下文> <Nextcloud 容器> <Mattermost Docker 上下文> <Mattermost 容器>`。将标准输出原子写入仅 Hub 可读的受保护目录，不记录正文。每十分钟内刷新，过期拒绝使用。仅列启用的 Nextcloud 用户和活跃非机器人聊天账号。在 Hub 端通过 `account_directory.accounts(path, system)` 读取，分别给 nextcloud_hub.install 和 employee.attach 传入无参 accounts 回调，system 对应 nextcloud 和 mattermost。随 employee.py 部署同目录的 admin.html。
+组合部署在受信宿主使用 `UnixStreamServer` 和 `export_accounts.Directory`，为 server.nextcloud、server.mattermost 分别指定固定的 (Docker 上下文, 容器名称)。通过仅 Hub 可访问的 Unix 套接字提供服务。打开管理页和保存时仅查询对应服务，不定时同步或落盘。仅列启用的 Nextcloud 用户和活跃非机器人聊天账号。在 Hub 端通过 `account_directory.accounts(path, system)` 读取，分别给 nextcloud_hub.install 和 employee.attach 传入无参 accounts 回调，system 对应 nextcloud 和 mattermost。随 employee.py 部署同目录的 admin.html。
 
 「用户管理 → 个人凭证」搜索 Hub 用户，打开 plugin/mattermost，核对原账号并选择新员工。仅能更新已配置专属机器人和交流 Agent 的员工。保存前确认私聊权限转移，原子更新员工文件并重连。保留机器人、执行者和工具授权。OIT 服务端聊天映射独立校验，变更后须确保其与所选账号一致。手工编辑文件时先停止 Hub。
 
-每个用户、员工聊天 ID 和机器人只能出现一次。workers 按授权选配。所有执行者、交流 Agent 都须属于该用户并可使用指定模型。交流模板要求核对 JSON 中的 request 和 result，仅验收通过时回复 PASS。未通过时提示核实，不自动重做。受信 JSON 变化后暂停处理直到重启。
+每个用户、员工聊天 ID 和机器人只能出现一次。workers 按授权选配。所有执行者、交流 Agent 都须属于该用户并可使用指定模型。交流模板要求核对 JSON 中的 request 和 result，仅验收通过时回复 PASS。未通过时提示核实，不自动重做。手工修改受信 JSON 后需重启，个人凭证页保存的员工映射自动重连。
 
 - 本人 DM 以 `oit east worker 查 AB-1` 指定账套和操作员。selections 逐端列出 [账套,操作员]，仅在 DM 是唯一选择入口时用空列表。仍须逐账套签发、核验聊天映射和工具授权。
 - `nextcloud 列出根目录` 转交文档 Agent，按模板授予文件工具。工作区上传下载在个人工作区操作，覆盖须本人另行批准。
