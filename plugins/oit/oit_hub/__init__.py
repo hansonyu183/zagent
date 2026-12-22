@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from personal_bridge import personal_caller
+from personal_bridge import admin_page, personal_caller
 from qwenpaw.hub.control_app import create_hub_app
 from qwenpaw.hub.plugin_admin import PluginAdmin
 
@@ -79,7 +79,7 @@ def management(control, users, directory_session=None):
         }
 
     return PluginAdmin(
-        "oit", Path(__file__).with_name("admin.html").read_text("utf-8"), handle, credentials
+        "oit", admin_page(__file__), handle, credentials
     )
 
 

@@ -85,7 +85,19 @@ def test_console(tmp_path):
     contracts = Path(os.environ["OIT_SOURCE"]) / "contracts"
     version = json.loads((contracts / "manifest.json").read_text())["version"]
     hub = create_hub_app(root_dir=tmp_path)
-    app = install(hub, tmp_path / "oit.sock", contracts, httpx.MockTransport(OIT()))
+    remote = OIT()
+
+    def network(request):
+        if request.url.path.endswith("/_admin/organization"):
+            return httpx.Response(200, json={"people": [{"operator": request.headers["X-OIT-Ledger"]}]})
+        return remote(request)
+
+    app = install(
+        hub, tmp_path / "oit.sock", contracts, httpx.MockTransport(network),
+        directory_session=lambda ledger: (
+            "https://oit.invalid", ledger, dict(token="sensitive-admin", csrfToken="sensitive-csrf")
+        ),
+    )
     with TestClient(app, client=("127.0.0.1", 1234)) as client:
         admin = Member(client, "owner")
         publish(tmp_path)

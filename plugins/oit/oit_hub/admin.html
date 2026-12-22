@@ -6,25 +6,19 @@
 <meta name="referrer" content="no-referrer">
 <title>OIT · 授权管理</title>
 <style>
-[hidden]{display:none!important}
-body{max-width:1000px;margin:4vh auto;padding:0 20px;color:#163336;background:#f4f7f7;font:15px/1.65 system-ui}
-section,details{background:white;padding:20px;border:1px solid #d8e3e3;border-radius:12px;margin:16px 0}
-input,textarea,select,button{font:inherit;padding:7px;margin:4px;border:1px solid #adc5c6;border-radius:6px;max-width:90%}
-button{color:white;background:#086965;cursor:pointer}button.danger{background:#a33328}textarea{display:block;width:95%}
-pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}th,td{text-align:left;padding:6px;border-bottom:1px solid #d8e3e3;overflow-wrap:anywhere}
-table{width:100%;table-layout:fixed}output{color:#a33328}h2{font-size:17px}
-.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr));gap:14px;margin:16px 0}
-.fields input{display:block;box-sizing:border-box;width:100%;max-width:100%;margin:4px 0}
-summary,label{font-weight:600}input,textarea,select{font-weight:400}button:disabled{cursor:wait;opacity:.55}
-dialog{border:1px solid #adc5c6;border-radius:12px;color:inherit}dialog::backdrop{background:#0006}
-@media(prefers-color-scheme:dark){
-  :root{color-scheme:dark}body{background:#141414;color:#eee}
-  section,details,dialog{background:#202020;border-color:#454545}
-  input,textarea,select,th,td{border-color:#606060}output{color:#f7ba79}
-}
+section,details{margin:16px 0}
+details{border-top:1px solid var(--line);padding-top:14px}
+summary{font-weight:600}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}
+.scroll{overflow:auto}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}
+#load{float:right}
 </style>
+<button id="load" disabled>刷新</button>
 <h1>OIT 授权管理</h1>
-<section><button id="load" disabled>刷新账套和绑定</button><output id="notice" role="status"></output></section>
+<output id="notice" role="status"></output>
 <dialog><p></p><button value="cancel">取消</button><button value="ok">确认</button></dialog>
 <main hidden>
 <details class="batch"><summary>服务与契约</summary>
@@ -37,23 +31,30 @@ dialog{border:1px solid #adc5c6;border-radius:12px;color:inherit}dialog::backdro
 <label>默认账套（可选）<input id="default"></label>
 </div><button data-action="configure">保存设置</button></details>
 <section>
-<h2>当前账套</h2>
-<select id="ledger"></select><input type="password" id="token" placeholder="OIT 管理员 Bearer" autocomplete="off">
-<input id="csrf" type="password" placeholder="CSRF" autocomplete="off"><button data-action="directory">读取组织目录</button>
+<label>账套<select id="ledger"></select></label>
+<label id="personal" hidden>操作员<input id="operator" list="operators" placeholder="选择或输入操作员编号"></label>
+<datalist id="operators"></datalist>
+<details id="auth" open><summary>管理员临时凭据</summary>
+<div class="fields"><label>Bearer<input type="password" id="token" autocomplete="off"></label>
+<label>CSRF<input id="csrf" type="password" autocomplete="off"></label></div>
+<button data-action="directory">读取组织目录</button>
 <pre id="people"></pre>
-<details><summary>绑定用户或更换操作员</summary>
-<input hidden id="operator" list="operators" placeholder="选择或输入操作员编号"><datalist id="operators"></datalist><pre id="users"></pre>
-<textarea id="pairs" rows="4" placeholder="每行填写 Hub 用户 ID 和操作员编号，以空格分隔"></textarea>
-<button data-action="bind">更新绑定</button>
 </details>
+<details class="batch"><summary>绑定用户或更换操作员</summary>
+<pre id="users"></pre>
+<textarea id="pairs" rows="4" placeholder="每行填写 Hub 用户 ID 和操作员编号，以空格分隔"></textarea>
+</details>
+<button class="primary" data-action="bind">更新绑定</button>
 <details class="batch"><summary>全部账套批量签发</summary>
 <p>为每个已绑定账套分别输入直接登录凭据。凭据只用于本次操作。</p>
 <div id="sessions"></div><button data-action="all">为所有已绑定用户签发或更新</button>
 </details>
 <p class="batch">未勾选时处理本账套全部绑定。更换操作员会先撤销旧授权。</p>
+<details id="maintenance" open><summary>授权维护</summary>
 <button data-action="issue">签发或更新</button><button data-action="retry">仅重试失败项</button><button data-action="check">查证授权</button>
 <button class="danger" data-action="revoke">撤销</button><button class="danger" data-action="unbind">解绑</button>
-<table><thead><tr><th>用户</th><th>操作员</th><th>状态</th><th>长期授权到期</th><th>短会话到期</th></tr></thead><tbody></tbody></table>
+</details>
+<div class="scroll"><table><thead><tr><th>用户</th><th>操作员</th><th>状态</th><th>长期授权到期</th><th>短会话到期</th></tr></thead><tbody></tbody></table></div>
 </section></main>
 <script>
 const el=id=>document.getElementById(id), val=id=>el(id).value.trim()
@@ -74,11 +75,13 @@ function renderSessions(){
   }
 }
 function render(){
+  const rows=state.bindings.filter(r=>r.ledger===val('ledger'))
+  if(state.target)el('operator').value=rows[0]?.operator||''
   const table=document.querySelector('tbody')
   table.replaceChildren()
-  for(const row of state.bindings.filter(r=>r.ledger===val('ledger'))){
+  for(const row of rows){
     const tr=table.insertRow()
-    if(state.target)tr.insertCell().textContent=state.target
+    if(state.target)tr.insertCell().textContent=state.username||state.target
     else{
       const box=document.createElement('input')
       box.type='checkbox';box.value=row.user
@@ -136,6 +139,12 @@ async function run(action){
     return
   }
   const data={action,ledger:val('ledger')}
+  const trusted=action==='directory'&&state.target&&!val('token')&&!val('csrf')
+  if(action&&action!=='configure'&&!trusted&&(!val('token')||!val('csrf'))){
+    el('auth').open=true
+    el(val('token')?'csrf':'token').focus()
+    throw Error('请填写当前账套的管理员 Bearer 和 CSRF')
+  }
   const selected=Array.from(document.querySelectorAll('tbody :checked'),x=>x.value)
   if(selected.length)data.users=selected
   if(['issue','revoke','unbind','bind'].includes(action)&&!await ask('确认执行 '+action+' · '+data.ledger+' · '+(state.target||(action==='bind'?'输入的绑定':selected.length||'全部绑定'))+'？'))return
@@ -143,7 +152,7 @@ async function run(action){
     for(const k of ['url','client','secret','default','version'])data[k]=val(k)
     el('secret').value=''
   }else if(action){
-    if(action!=='directory'||val('token')||val('csrf'))
+    if(!trusted)
       data.session={token:val('token'),csrfToken:val('csrf')}
     if(action==='bind'&&state.target){
       data.operator=val('operator')
@@ -161,8 +170,6 @@ async function run(action){
       el('operators').replaceChildren(...out.people.map(p=>new Option(
         [p.employeeId,p.department,p.state].filter(Boolean).join(' · '),p.operator)))
       el('notice').textContent=data.ledger+' · '+out.people.length+' 位操作员'
-      el('operator').parentElement.open=true
-      el('operator').focus()
     }
     return
   }
@@ -180,9 +187,9 @@ async function run(action){
   document.querySelector('main').hidden=false
   if(state.target){
     document.querySelectorAll('.batch,#users,#pairs').forEach(x=>x.hidden=true)
-    el('operator').hidden=false
+    el('personal').hidden=false
     document.querySelector('h1').textContent='OIT 授权 · '+(state.username||state.target)
-    el('operator').parentElement.open=true
+    el('auth').open=el('maintenance').open=false
   }else el('users').textContent=Object.entries(state.users).map(([id,name])=>id+'  '+name).join('\n')
   for(const [k,v] of Object.entries(state.config))el(k).value=v||''
   if(action==='configure'||!action)clearLedger()
@@ -194,13 +201,14 @@ async function run(action){
   }))
   if(!state.target)renderSessions()
   render()
+  if(!action&&state.target&&val('ledger'))await run('directory')
 }
 function clearLedger(){
   for(const id of ['token','csrf','pairs','operator'])el(id).value=''
   el('operators').replaceChildren()
   el('people').textContent=''
 }
-el('ledger').onchange=()=>{clearLedger();el('notice').textContent='';render()}
+el('ledger').onchange=()=>{clearLedger();el('notice').textContent='';render();if(state.target)document.querySelector('[data-action=directory]').click()}
 document.querySelectorAll('#load,[data-action]').forEach(b=>b.onclick=async()=>{
   const buttons=document.querySelectorAll('#load,[data-action]')
   el('ledger').disabled=true

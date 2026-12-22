@@ -1,10 +1,17 @@
 """Issue plugin-specific runtime tokens and resolve an enabled personal caller."""
 import secrets
+from pathlib import Path
 
 import httpx
 from fastapi import HTTPException
 from qwenpaw.hub.models import RuntimeState
 from qwenpaw.utils.http import is_loopback_host
+
+
+def admin_page(module):
+    html = Path(module).with_name("admin.html").read_text("utf-8")
+    css = Path(__file__).with_name("admin.css").read_text("utf-8")
+    return html.replace("<style>", "<style>" + css, 1)
 
 
 def personal_caller(hub, socket, plugin, prefix, runtime_transport=None):

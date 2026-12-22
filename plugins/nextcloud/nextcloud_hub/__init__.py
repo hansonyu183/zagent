@@ -5,12 +5,11 @@ import logging
 import os
 import threading
 import time
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from personal_bridge import personal_caller
+from personal_bridge import admin_page, personal_caller
 from qwenpaw.hub.plugin_admin import PluginAdmin
 from qwenpaw.hub.control_app import create_hub_app
 
@@ -131,7 +130,7 @@ def install(
         return {"available": False}
 
     hub.state.plugin_admins.register(
-        PluginAdmin("nextcloud", Path(__file__).with_name("admin.html").read_text("utf-8"), None, credentials)
+        PluginAdmin("nextcloud", admin_page(__file__), None, credentials)
     )
 
     @app.post("/nextcloud/manage")
