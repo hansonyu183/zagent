@@ -1,7 +1,7 @@
 {
   "id": "wecom",
   "name": "WeCom",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "企业微信授权数据增量同步入库、授权搜索与会话上下文读取",
   "type": "tool",
   "entry": {"backend": "main.py"},

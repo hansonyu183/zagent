@@ -2,7 +2,7 @@
 
 QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增量同步到本地数据库，并向**有阅读授权**的用户提供只读搜索和会话上下文读取。同步入库与授权查询在同一个插件内交付，不额外部署独立工具、MCP 服务或定时平台。
 
-- 插件版本：`0.2.0`
+- 插件版本：`0.3.0`
 - 清单声明：`type: "tool"`，`sdk.version: "1.0.0"`，`sdk.capabilities: ["tools"]`，`sdk.secrets: ["source_token", "archive_secret"]`
 - 适用宿主：兼容 QwenPaw 公开插件 SDK `1.0.0` 的版本；已在 **QwenPaw Desktop 2.3.1**（宿主自带 Python 3.11）实测安装、调用、停用、重启与配置更新
 - 第三方依赖：`plugin.json` 的 `dependencies` 为空（**无需 pip 安装任何包**）。
@@ -17,8 +17,8 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
 | --- | --- | --- | --- |
 | `wecom_sync` | 同步管理权 `sync_grants` | 按已配置授权范围触发一次增量同步，不开放任意连接串/SQL/凭证入参 | `dataset_id`（可选；省略时同步当前账号有权的全部数据集） |
 | `wecom_sync_status` | 同步管理权 `sync_grants` | 按运行标识查进度与结果；省略时查当前管理范围内最近一次运行。**绝不触发拉取** | `run_id`（可选） |
-| `wecom_search` | 阅读权 `read_grants` | 授权范围内按关键词、时间段、会话组合筛选，返回摘要与续页游标 | `keyword`、`roomid`、`corpid`、`start`、`end`（毫秒时间戳）、`page_size`（1–50，默认 20）、`cursor` |
-| `wecom_get_messages` | 阅读权 `read_grants` | 指定会话按时间顺序分页返回允许查看的字段及正文；支持同一会话内锚点定位前后文 | `roomid`（必填）、`anchor_msgid`、`context_before`（默认 2，0–20）、`context_after`（默认 2，0–20）、`start`、`end`、`page_size`、`cursor` |
+| `wecom_search` | 阅读权 `read_grants` | 授权范围内按关键词、时间段、会话与发送人分类组合筛选，返回摘要与续页游标 | `keyword`、`roomid`、`corpid`、`sender_group`、`start`、`end`（毫秒时间戳）、`page_size`（1–50，默认 20）、`cursor` |
+| `wecom_get_messages` | 阅读权 `read_grants` | 指定会话按时间顺序分页返回允许查看的字段及正文；支持同一会话内锚点定位前后文与发送人分类筛选 | `roomid`（必填）、`anchor_msgid`、`sender_group`、`context_before`（默认 2，0–20）、`context_after`（默认 2，0–20）、`start`、`end`、`page_size`、`cursor` |
 
 权限规则：
 
@@ -40,6 +40,7 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
       "id": "ds-c1",
       "corpid": "corp-synth-1",
       "scopes": ["room-synth-1", "room-synth-2"],
+      "sender_ids": ["userid-synth-1"],
       "start_cursor": "",
       "page_limit": 100,
       "persist_body": true,
@@ -78,6 +79,28 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
   - 不要把真实令牌、Secret 或私钥内容写进代码库、插件普通配置项或验收证据。
 - 进度隔离：`scope_key` 由 `(id, corpid, 排序后的 scopes)` 哈希生成，与数据库进度行绑定。变更 `scopes` 或 `corpid` 会产生新的进度键，从 `start_cursor` 重新开始，不会误用旧范围游标。
 
+### 指定用户消息分类
+
+`sender_ids` 是可选的企业微信 `userid` 字符串列表，用于给新入库消息添加分类，**不是收录过滤条件**：授权范围内的指定用户和其他用户消息都会照常入库。
+
+- `selected`：发送人 `from` 精确匹配 `sender_ids` 中的企业微信 `userid`；不要使用昵称或姓名。
+- `other`：发送人不在名单中，或新消息缺少有效 `from`。
+- `unknown`：从旧版数据库非破坏迁移而来的历史记录。升级只新增分类列，不清库、不重建消息。
+- 分类在消息**首次入库时固定**。旧消息重放、内容更新或修改 `sender_ids` 都不会改变已有记录分类；名单变更只影响之后首次入库的消息，不重置同步游标，也不补算历史记录。
+- 缺省或配置 `sender_ids: []` 表示没有指定用户，新消息均归为 `other`。字段不是数组，或包含非字符串、空白字符串时，该数据集同步返回 `status: "blocked"`、`error_code: "sender_ids_invalid"`，不请求来源、不写业务记录。
+- 分类在同步过程中使用 `from` 计算，**无需把 `from` 加入 `persist_fields` 或 `visible_fields`**；可以只保存正文和分类，不保存员工发送人标识。
+- `wecom_search` 与 `wecom_get_messages` 均可传 `sender_group: "selected" | "other" | "unknown"`；省略时返回授权范围内的全部分类。结果包含每条记录的 `sender_group`，分类条件同时约束分页、锚点和前后文，旧游标不能跨分类复用。
+
+查询示例：
+
+```json
+{"keyword":"项目","sender_group":"selected","page_size":20}
+```
+
+```json
+{"roomid":"room-synth-1","sender_group":"other","context_before":2,"context_after":2}
+```
+
 ### SDK 直连模式配置示例（`source.type="sdk"`）
 
 ```json
@@ -88,6 +111,7 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
       "id": "ds-wecom-real",
       "corpid": "填企业ID（后台 我的企业 -> 企业信息）",
       "scopes": ["wr填测试群roomid"],
+      "sender_ids": ["填需要标记为指定用户的企业微信userid"],
       "start_cursor": "0",
       "page_limit": 100,
       "persist_body": true,
@@ -194,7 +218,7 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
 - 存储位置：`PluginContext.storage.path("wecom.db")`（即宿主工作目录下 `plugin-data/wecom/wecom.db`）。使用插件级共享路径而非按工作区哈希隔离的 `ToolContext.storage`，确保不同工作区触发的同步共享同一进度与记录库。
 - 初始化：首次激活时自动建库建表，无需手工执行 SQL；启用 SQLite WAL 与 5 秒 `busy_timeout`。
 - 逻辑表：
-  - `records`：唯一主键 `(dataset_id, corpid, msgid)` 保证跨企业、跨数据集同名消息键互不覆盖；`payload` 仅存 `persist_fields` 允许字段；`source_version` 用于版本去重与更新。
+  - `records`：唯一主键 `(dataset_id, corpid, msgid)` 保证跨企业、跨数据集同名消息键互不覆盖；`sender_group` 保存首次入库时确定的 `selected / other / unknown` 分类；`payload` 仅存 `persist_fields` 允许字段；`source_version` 用于版本去重与更新。
   - `cursors`：按 `(dataset_id, scope_key)` 保存已提交进度位置。
   - `runs`：每次同步运行的状态、提交计数（`inserted / updated / duplicate`）、`failed_stage`、`error_code`、`hint` 与时间戳（不含正文）。
   - `meta`：本地自动生成的分页游标签名密钥（不来自外部、不导出）。
@@ -283,10 +307,10 @@ await host.install(plugin_dir, config=config_dict)   # 复制到宿主 plugins/ 
 
 | 用例组 | 主要输入与操作 | 预期结果（实测结论见 `dist/e2e-evidence.json`） |
 | --- | --- | --- |
-| Testing 1 增量去重与范围 | 页 1 `[A, B, 范围外X]`，页 2 `[B, C]`；再重放 `[B, C]`、追加同键新版本 B、跨企业同名 `msgid`、未确认正文落库数据集；随后查状态 | DB 首次仅 A、B、C（`inserted=3, duplicate=1`），X 为 0；重放 `inserted=0`；版本更新计 `updated` 不增行；跨企业同 `msgid` 两行共存；正文落库未确认的数据集 `blocked` 且 0 请求；安装后 0 请求；同步/状态输出无正文、身份、令牌、URL |
+| Testing 1 增量去重与范围 | 页 1 `[A, B, 范围外X]`，页 2 `[B, C]`；再重放 `[B, C]`、追加同键新版本 B、跨企业同名 `msgid`、未确认正文落库数据集、非法 `sender_ids` 数据集；随后查状态 | DB 首次仅 A、B、C（`inserted=3, duplicate=1`），X 为 0；重放 `inserted=0`；版本更新计 `updated` 不增行；跨企业同 `msgid` 两行共存；正文落库未确认及非法名单的数据集分别 `blocked` 且 0 请求；安装后 0 请求；同步/状态输出无正文、身份、令牌、URL |
 | Testing 2 故障与重启续拉 | 空库页 1 `[A, B]`，页 2 首行 C 后跟一条 `msgid=None` 触发写库失败；关闭宿主用同一 root 重启恢复页 2 再同步；再补 D | 页 2 整批回滚（DB 只有 A、B，C 也不落库），状态 `partial` / `persist_failed`，游标停在首批；重启后只新增 C（`inserted=1`）且来源收到的起始游标等于首批游标；再同步新增 D |
 | Testing 3 权限与生命周期 | `config={}` 后无 datasets 同步；挂起首请求并发触发第二次；来源中途按页 401 与持续 401；游标 409；停用后再调四个工具；重新启用 | 缺配置返回 `datasets_not_configured` 且不写库；并发第二次 `busy`；中途撤权 `partial`/`source_auth_failed` 保留已提交 m-2、持续撤权只发 1 次请求即停；409 返回 `cursor_unavailable` 不跳最新；停用后四工具均不可用、0 新请求、独立回读数据完好；重启/重启用后续拉新增 1 |
-| Testing 5 搜索与上下文 | 两个企业四个会话含同关键词 `SYNTH-ALPHA` 与同时间戳消息；组合筛选、空关键词结果、page_size=3 翻页、命中消息锚点前后文与分页；关闭模拟源后再查并比对全库快照 | 组合筛选命中精确、空结果 `items=[]`；8 条分页结果与不分页结果完全一致且无重漏、按 `(msgtime, msgid)` 有序；上下文窗口与同会话 DB 顺序切片一致、正文与库一致、仅返回 `visible_fields`；断源后查询正常；查询前后全库（含游标与记录）逐行快照不变 |
+| Testing 5 搜索与上下文 | 两个企业四个会话含同关键词 `SYNTH-ALPHA` 与同时间戳消息；配置指定用户名单，按 `selected / other / unknown` 查询并检查分类上下文和跨分类游标；组合筛选、空关键词结果、page_size=3 翻页、命中消息锚点前后文与分页；关闭模拟源后再查并比对全库快照 | 全部消息仍入库，指定/非指定用户分类准确，`unknown` 为空且不持久化 `from`；分类筛选、上下文与游标隔离正确；组合筛选命中精确、空结果 `items=[]`；8 条分页结果与不分页结果完全一致且无重漏、按 `(msgtime, msgid)` 有序；上下文窗口与同会话 DB 顺序切片一致、正文与库一致、仅返回 `visible_fields`；断源后查询正常；查询前后全库（含游标与记录）逐行快照不变 |
 | Testing 6 角色隔离与游标安全 | 仅管理权、仅阅读权、单房间阅读权账号；空 `user_id`；越界 room/corp/跨会话锚点/不存在房间；参数伪造 `user_id`/`source_token`/`base_url`；复用他人游标、改筛选条件用旧游标；`update_config` 撤权与缩范围后用旧游标；停用插件 | 管理权不能读、阅读权不能同步/查状态且不产生任何写库；四类拒绝报文逐字节相同；伪造参数 4/4 被拒且不触发来源请求；跨用户游标、改条件游标、撤权/缩范围旧游标均拒绝；停用后四个入口全不可用 |
 
 测试通过后，`plugins/wecom/dist/e2e-evidence.json` 会写出脱敏计数与布尔核对结论（仅合成计数/状态码，无正文与真实身份），可直接摘入 PR 与工单证据。
