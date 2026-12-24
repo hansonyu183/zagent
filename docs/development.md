@@ -2,7 +2,7 @@
 
 ## 选择目录
 
-按[扩展类型](../README.md)选择顶层目录，每个扩展独占一个子目录。目录名使用小写英文单词，以连字符分隔。同一业务的扩展使用相同前缀，便于检索。
+按[扩展类型](../README.md)选择顶层目录，每个扩展独占一个子目录。在根目录运行 [`python3 -B -m unittest scripts.test_extensions`](../scripts/test_extensions.py) 检查已纳入 Git 的目录名称、入口及插件声明。同一业务的扩展使用相同前缀，便于检索。
 
 以客户对账为例，`skills/oit-reconciliation/` 描述核对步骤，`mcp/oit/` 提供查询。如果只需在 QwenPaw 内注册查询操作，可以直接开发插件。按实际接入方式选择，无需同时实现两套入口。
 
@@ -10,9 +10,9 @@
 
 | 类型 | 文件布局 |
 | --- | --- |
-| [技能](../skills/) | 以 `SKILL.md` 为入口。按需将专用脚本、参考资料和模板分别放入 `scripts/`、`references/` 和 `assets/`。 |
+| [技能](../skills/) | 按需将专用脚本、参考资料和模板分别放入 `scripts/`、`references/` 和 `assets/`。 |
 | [独立工具](../tools/) | 在 `README.md` 说明调用方式，源码放入 `src/`。 |
-| [插件](../plugins/) | 以 `plugin.json` 声明入口。后端可使用 `main.py`，前端代码按需放入 `frontend/`。 |
+| [插件](../plugins/) | 后端可使用 `main.py`，前端代码按需放入 `frontend/`。 |
 | [MCP 服务](../mcp/) | 在 `README.md` 说明连接方式，源码放入 `src/`，脱敏配置示例放入 `config.example.json`。 |
 
 专用代码和资源随扩展维护。多个扩展确实需要同一段实现时，再提取到根目录的 `packages/<name>/`，由使用方声明依赖。根目录的 `scripts/` 只存放仓库级检查、构建或打包脚本。目录随实际文件创建。
