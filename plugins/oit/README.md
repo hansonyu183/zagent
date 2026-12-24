@@ -75,7 +75,7 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 
 - 单据按 `voucher:<类型>` 和 `voucher-type-<类型>` 匹配，主数据按 `master:<名称>` 和 `resource:<名称>` 匹配。列表、详情、新建、修改、删除分别检查 `query`、`get`、`create`、`update`、`delete`。必须可读，写操作还须可写。单据办理按路径末尾的同名动作检查，编辑初始化和计算分别检查 `initialize` 和 `calculate`。
 - 例如 KY 账套返回 `voucher:BB → eba/v_bb` 且用户有新建权限时，`oit_apis(path="/eba/v_bb")` 会列出 `POST /eba/v_bb`。仅有查询权限的用户不能直接调用该方法。
-- 报表按 `report:<编号>` 和 `reports:report:<编号>` 的查询权匹配。账簿按 `域:视图` 路由与 `域:ledger:域:视图` 查询权匹配，请求体限定同一域和视图。
+- 报表按 `report:<编号>` 和 `reports:report:<编号>` 匹配，执行查询需要 `query`，初始化、候选、下钻和结果读取需要 `get`。账簿按 `域:视图` 路由与 `域:ledger:域:视图` 查询权匹配，请求体限定同一域和视图。
 - 仅限本机直连、路由冲突或无法确定操作权限的接口不开放。升级影响包括原先单独映射的应付账簿 bills、parties、brands。当前 oit-go 登录未提供请求类别与对应权限资源的路由关联，这三项不再开放。
 
 中心组件以单进程串行处理授予、轮换和业务请求，慢请求会使其他调用等待。撤销及换绑在正在执行的请求结束后生效。短会话过期按需续签，读取请求（含报表和账簿 POST 查询）遇 401 最多续签后重试一次，写入不会重放。

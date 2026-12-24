@@ -92,6 +92,26 @@ def test_session_route_and_master_ids(contract):
     assert not catalog(contract, routes, permissions).entries
 
 
+def test_master_write_identity(contract):
+    right = {
+        "read": True,
+        "write": True,
+        "operations": {"create": True, "update": True, "delete": True},
+    }
+    c = catalog(contract, {"master:products": "res/file_res"}, {"resource:products": right})
+    body = {"operationId": "test", "snapshot": None, "dependencies": "", "changes": {}, "id": None}
+    create = {"method": "POST", "path": "/res/file_res", "body": body}
+    update = {"method": "PUT", "path": "/res/file_res/P-1", "body": dict(body, id="P-1")}
+    delete = dict(update, method="DELETE", body=dict(update["body"], action="delete"))
+    for request in (create, update, delete):
+        assert not c.resolve(request)[2]
+        with pytest.raises(Refused):
+            c.resolve(dict(request, body=dict(request["body"], id="P-2")))
+    for request in (dict(update, body=delete["body"]), dict(delete, body=update["body"])):
+        with pytest.raises(Refused):
+            c.resolve(request)
+
+
 def test_ledger(contract):
     c = catalog(
         contract,
@@ -110,7 +130,11 @@ def test_ledger(contract):
 
 
 def test_report_and_reserved_routes(contract):
-    right = {"read": True, "write": True, "operations": {"query": True, "create": True}}
+    right = {
+        "read": True,
+        "write": True,
+        "operations": {"query": True, "get": True, "create": True},
+    }
     c = catalog(
         contract,
         {"report:sample": "rep_ds/ds_ds_012", "master:invalid": "_session/grants"},
@@ -120,6 +144,7 @@ def test_report_and_reserved_routes(contract):
         "initialize",
         "candidates",
         "drill",
+        "results",
         "query",
     }
     with pytest.raises(Refused):

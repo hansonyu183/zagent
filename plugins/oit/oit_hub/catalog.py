@@ -82,8 +82,10 @@ def ledger_query(op, domain, view):
 
 def operation(kind, method, suffix):
     if kind == "report":
-        if method == "post" and suffix in ("/query", "/initialize", "/candidates", "/drill"):
+        if (method, suffix) == ("post", "/query"):
             return "query"
+        if method == "get" and suffix in ("/initialize", "/candidates", "/drill", "/results"):
+            return "get"
         return None
     if kind == "voucher":
         workflow = re.fullmatch(r"/\{id\}/([a-z]+)", suffix)
@@ -161,7 +163,7 @@ class Catalog:
             routes[base] = None if base in routes else (kind, name)
         for path, book in books.items():
             if book and "/api/v1" + path not in self.paths:
-                self.entries["POST", path] = (ledger_query(ledger, *book), None, True)
+                self.entries["POST", path] = (ledger_query(ledger, *book), "ledger", None, True)
         for url, ops in self.paths.items():
             path = url.removeprefix("/api/v1")
             base = path
@@ -176,12 +178,12 @@ class Catalog:
                 if op.get("x-direct-only") or not action or not allowed(right, action):
                     continue
                 voucher = (name, right) if kind == "voucher" else None
-                self.entries[method.upper(), path] = (op, voucher, action in ("get", "query"))
+                self.entries[method.upper(), path] = (op, kind, voucher, action in ("get", "query"))
 
     def search(self, args):
         require(args.keys() <= {"keyword", "module", "path", "detail"})
         result = []
-        for (method, path), (op, _, _) in self.entries.items():
+        for (method, path), (op, _, _, _) in self.entries.items():
             entry = {
                 "method": method,
                 "path": path,
@@ -228,7 +230,7 @@ class Catalog:
         if len(matches) > 1:
             matches = [match for match in matches if match[0] == path]
         require(len(matches) == 1, "路径或动作未授权，或无法唯一匹配")
-        template, (op, voucher, readonly), values = matches[0]
+        template, (op, kind, voucher, readonly), values = matches[0]
         query = args.get("query", {})
         require(isinstance(query, dict))
         query_names = set()
@@ -262,9 +264,12 @@ class Catalog:
                 args.get("body"),
                 expand(op["requestBody"]["content"]["application/json"]["schema"], self.schemas),
             )
+            body = args["body"]
+            if kind == "master" and not readonly:
+                require(body["id"] == values.get("{id}"))
+                require((body.get("action") == "delete") == (method == "DELETE"))
             if voucher:
                 code, right = voucher
-                body = args["body"]
                 require(body.get("type", code) == code)
                 if "{id}" in values and "id" in body:
                     require(str(body["id"]) == values["{id}"])
