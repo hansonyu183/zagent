@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .catalog import PAYABLE_QUERIES, Catalog, Refused, load, require, validate
+from .catalog import Catalog, Refused, load, require, validate
 from .vault import Vault
 
 ACTIONS = ("configure", "directory", "bind", "issue", "retry", "check", "revoke", "unbind")
@@ -470,7 +470,7 @@ class Control:
                 if name == "oit_apis":
                     data = catalog.search(args)
                 else:
-                    template, path = catalog.resolve(args)
+                    template, path, readonly = catalog.resolve(args)
                     method = args["method"].upper()
                     action = method + " " + template
                     try:
@@ -481,7 +481,6 @@ class Control:
                     except RemoteError as exc:
                         if exc.status in (401, 403):
                             self.sessions.pop((uid, ledger), None)
-                        readonly = method == "GET" or template in PAYABLE_QUERIES
                         if readonly and exc.status == 401 and renew_on_expiry:
                             result = "expired"
                             return self.tool(

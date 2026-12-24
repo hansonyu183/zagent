@@ -3,7 +3,7 @@
 from playwright.sync_api import expect, sync_playwright
 
 
-def setup(admin, a, b, version):
+def setup(admin, a, b, version, *, directory=True):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         try:
@@ -80,7 +80,13 @@ def setup(admin, a, b, version):
             expect(page.locator("[data-action=all]")).to_be_hidden()
             expect(page.locator("#operator")).to_be_visible()
             expect(page.locator("#pairs")).to_be_hidden()
-            expect(page.locator("#operators option")).to_have_attribute("value", "east")
+            def check_directory(ledger):
+                if directory:
+                    expect(page.locator("#operators option")).to_have_attribute("value", ledger)
+                else:
+                    expect(page.locator("#notice")).to_contain_text("Bearer 和 CSRF")
+
+            check_directory("east")
             expect(page.locator("#token")).to_be_hidden()
             expect(page.locator("#operator")).to_have_value("one")
             page.locator("[data-action=bind]").click()
@@ -89,7 +95,7 @@ def setup(admin, a, b, version):
             page.locator("#csrf").fill("synthetic")
             page.locator("#operator").fill("one")
             page.locator("#ledger").select_option("west")
-            expect(page.locator("#operators option")).to_have_attribute("value", "west")
+            check_directory("west")
             for key in ("token", "csrf", "operator"):
                 expect(page.locator("#" + key)).to_have_value("")
             expect(page.locator("tbody tr")).to_have_count(0)
