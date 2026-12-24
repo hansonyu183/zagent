@@ -32,11 +32,41 @@ class Dataset:
     raw_error: Optional[str] = None  # 配置非法时的错误码（不含敏感内容）
 
 
+@dataclass(frozen=True)
+class Schedule:
+    """可选近实时调度（#210）；缺省关闭，行为与按需触发完全一致。"""
+    enabled: bool = False
+    interval_seconds: int = 15
+    max_backoff_seconds: int = 300
+
+
+@dataclass(frozen=True)
+class OutboundTarget:
+    roomid: str
+    secret_ref: str  # webhook 密钥引用（secrets 名称或环境变量名），URL 本体不入配置明文
+
+
+@dataclass(frozen=True)
+class Outbound:
+    """群机器人 webhook 出站（#211）；缺省关闭。targets 必须是收录 scopes 的子集。"""
+    enabled: bool = False
+    auto_ack: bool = False
+    targets: tuple[OutboundTarget, ...] = ()
+
+    def target_for(self, roomid: str) -> Optional[OutboundTarget]:
+        for t in self.targets:
+            if t.roomid == roomid:
+                return t
+        return None
+
+
 @dataclass
 class Settings:
     datasets: list[Dataset] = field(default_factory=list)
     sync_grants: dict[str, list[str]] = field(default_factory=dict)
     read_grants: dict[str, list[dict]] = field(default_factory=dict)
+    schedule: Schedule = field(default_factory=Schedule)
+    outbound: Outbound = field(default_factory=Outbound)
 
     def dataset(self, dataset_id: str) -> Optional[Dataset]:
         for ds in self.datasets:
@@ -164,4 +194,44 @@ def parse_settings(raw: dict[str, Any]) -> Settings:
                     })
             read_grants[uid] = cleaned
 
-    return Settings(datasets=datasets, sync_grants=sync_grants, read_grants=read_grants)
+    raw_schedule = raw.get("schedule") if isinstance(raw.get("schedule"), dict) else {}
+    interval = raw_schedule.get("interval_seconds", 15)
+    if isinstance(interval, bool) or not isinstance(interval, int) or interval < 5 or interval > 300:
+        interval = 15
+    max_backoff = raw_schedule.get("max_backoff_seconds", 300)
+    if isinstance(max_backoff, bool) or not isinstance(max_backoff, int) or max_backoff < 15 or max_backoff > 3600:
+        max_backoff = 300
+    schedule = Schedule(
+        enabled=raw_schedule.get("enabled") is True,
+        interval_seconds=interval,
+        max_backoff_seconds=max_backoff,
+    )
+
+    # 出站目标必须是已配置收录 scopes 的子集：未纳入收录范围的群不允许出站
+    scoped_rooms = {room for ds in datasets for room in ds.scopes}
+    raw_outbound = raw.get("outbound") if isinstance(raw.get("outbound"), dict) else {}
+    targets: list[OutboundTarget] = []
+    seen_rooms: set[str] = set()
+    raw_targets = raw_outbound.get("targets")
+    if isinstance(raw_targets, list):
+        for item in raw_targets:
+            if not isinstance(item, dict):
+                continue
+            roomid = item.get("roomid")
+            secret_ref = item.get("secret_ref")
+            if not isinstance(roomid, str) or not roomid or roomid in seen_rooms:
+                continue
+            if roomid not in scoped_rooms:
+                continue
+            if not isinstance(secret_ref, str) or not secret_ref:
+                continue
+            seen_rooms.add(roomid)
+            targets.append(OutboundTarget(roomid=roomid, secret_ref=secret_ref))
+    outbound = Outbound(
+        enabled=raw_outbound.get("enabled") is True,
+        auto_ack=raw_outbound.get("auto_ack") is True,
+        targets=tuple(targets),
+    )
+
+    return Settings(datasets=datasets, sync_grants=sync_grants, read_grants=read_grants,
+                    schedule=schedule, outbound=outbound)

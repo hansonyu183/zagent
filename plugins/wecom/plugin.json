@@ -1,8 +1,8 @@
 {
   "id": "wecom",
   "name": "WeCom",
-  "version": "0.2.0",
-  "description": "企业微信授权数据增量同步入库、授权搜索与会话上下文读取",
+  "version": "0.4.0",
+  "description": "企业微信授权数据增量同步入库、授权搜索与会话读取；可选近实时调度与群机器人 webhook 出站（均默认关闭）",
   "type": "tool",
   "entry": {"backend": "main.py"},
   "dependencies": [],
@@ -14,9 +14,10 @@
   "meta": {
     "tools": [
       {"name": "wecom_sync", "description": "按已配置授权范围触发增量同步"},
-      {"name": "wecom_sync_status", "description": "查询同步运行进度与结果"},
+      {"name": "wecom_sync_status", "description": "查询同步运行进度与结果，含调度与出站状态"},
       {"name": "wecom_search", "description": "授权范围内组合筛选消息摘要"},
-      {"name": "wecom_get_messages", "description": "读取授权会话消息及上下文"}
+      {"name": "wecom_get_messages", "description": "读取授权会话消息及上下文"},
+      {"name": "wecom_send", "description": "向已配置出站的企微群提交机器人文本消息（outbox 去重）"}
     ]
   }
 }

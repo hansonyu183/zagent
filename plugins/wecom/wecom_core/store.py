@@ -50,10 +50,27 @@ CREATE TABLE IF NOT EXISTS runs (
     failed_stage TEXT,
     error_code TEXT,
     hint TEXT,
+    trigger TEXT NOT NULL DEFAULT 'manual',
     started_at INTEGER NOT NULL,
     finished_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_runs_dataset_time ON runs(dataset_id, started_at);
+
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    roomid TEXT NOT NULL,
+    body TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(source_key, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox(status, next_retry_at);
 
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -72,6 +89,13 @@ class Store:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(SCHEMA)
+            run_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(runs)")}
+            if "trigger" not in run_cols:
+                # 既有库迁移：补 run 来源标记，历史记录视为 manual
+                self._conn.execute(
+                    "ALTER TABLE runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'manual'"
+                )
+                self._conn.commit()
             row = self._conn.execute("SELECT value FROM meta WHERE key='cursor_secret'").fetchone()
             if row is None:
                 self._conn.execute(
@@ -109,13 +133,14 @@ class Store:
             )
             self._conn.commit()
 
-    def start_run(self, run_id: str, dataset_id: str, scope_key: str) -> None:
+    def start_run(self, run_id: str, dataset_id: str, scope_key: str,
+                  trigger: str = "manual") -> None:
         now = int(time.time() * 1000)
         with self._lock:
             self._conn.execute(
-                """INSERT INTO runs(run_id, dataset_id, scope_key, status, started_at)
-                   VALUES(?,?,?,?,?)""",
-                (run_id, dataset_id, scope_key, "running", now),
+                """INSERT INTO runs(run_id, dataset_id, scope_key, status, trigger, started_at)
+                   VALUES(?,?,?,?,?,?)""",
+                (run_id, dataset_id, scope_key, "running", trigger, now),
             )
             self._conn.commit()
 
@@ -260,6 +285,55 @@ class Store:
             ).fetchone()
             return _run_dict(row) if row else None
 
+    # ---- 出站 outbox（#211）：业务键唯一去重，结果不明不自动重发 ----
+
+    def enqueue_outbox(self, source_key: str, kind: str, roomid: str, body: str) -> bool:
+        """返回是否新入队；同 (source_key, kind) 重放返回 False，不重复发送。"""
+        now = int(time.time() * 1000)
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT OR IGNORE INTO outbox
+                   (source_key, kind, roomid, body, status, created_at, updated_at)
+                   VALUES(?,?,?,?,'pending',?,?)""",
+                (source_key, kind, roomid, body, now, now),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def due_outbox(self, now: int) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT * FROM outbox
+                   WHERE status='pending' AND next_retry_at<=? ORDER BY id""",
+                (now,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def mark_outbox(self, ids: list[int], status: str, error: Optional[str] = None,
+                    next_retry_at: int = 0, attempts: Optional[int] = None) -> None:
+        now = int(time.time() * 1000)
+        with self._lock:
+            for oid in ids:
+                if attempts is None:
+                    self._conn.execute(
+                        "UPDATE outbox SET status=?, last_error=?, updated_at=? WHERE id=?",
+                        (status, error, now, oid),
+                    )
+                else:
+                    self._conn.execute(
+                        """UPDATE outbox SET status=?, last_error=?, next_retry_at=?,
+                           attempts=?, updated_at=? WHERE id=?""",
+                        (status, error, next_retry_at, attempts, now, oid),
+                    )
+            self._conn.commit()
+
+    def outbox_summary(self) -> dict:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT status, COUNT(*) AS n FROM outbox GROUP BY status"
+            ).fetchall()
+            return {r["status"]: r["n"] for r in rows}
+
     # ---- 只读查询（绝不写库） ----
 
     def query_records(self, sql: str, params: tuple) -> list[dict]:
@@ -284,6 +358,7 @@ def _run_dict(row: sqlite3.Row) -> dict:
         "failed_stage": row["failed_stage"],
         "error_code": row["error_code"],
         "hint": row["hint"],
+        "trigger": row["trigger"],
         "started_at": row["started_at"],
         "finished_at": row["finished_at"],
     }
