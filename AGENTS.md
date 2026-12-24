@@ -1,8 +1,8 @@
 # QwenPaw 扩展
 
-使用共享工程环境时，通过已安装的 `$coding` 读取 `code/AGENTS.md` 和开发、测试、验收、交付流程。遵守本仓专项规则与门禁。
+共享工程流程用 `$coding`。
 
-项目定位及阅读入口见 README.md。
+扩展开发查[开发规范](docs/development.md)。
 
 ## 团队协作
 
@@ -10,10 +10,7 @@
   负责人、已有分支和 PR，避免重复开发。
 - 限于当前任务范围修改。未经协调，不接管其他成员的任务，
   不修改其负责范围内与当前任务无关的内容。
-- 使用独立任务分支，通过 PR 合入 main。
-  同一工作环境并行开发时使用独立工作树。
-- 保留其他成员及 Agent 的改动，不覆盖、提交或清理
-  不属于当前任务的文件、分支及工作树。
+- 独立任务分支通过 PR 合入 main。
 - 影响其他成员的接口、数据结构或模块职责变更，
   须先协调变更范围和实施顺序。
 
@@ -30,7 +27,6 @@
 
 ## 开发与交付
 
-- 保持模块化，复用既有实现，避免过时兼容层和 fallback。变更公开契约时同步实现、调用方、测试及文档。按影响验证并独立审查，注明未验证项。
 - PR 关联相关工单，说明变更范围及验证结果，
   遵守仓库审查和合并要求。
 - 对已授权交付的 PR，已审候选 SHA 未变且独立审查、适用的 CI 和验收均已通过时，
@@ -50,19 +46,4 @@
 - 测试使用合成或脱敏数据，日志及交付证据不得泄露敏感信息。
 - 不得绕过身份、权限、审批和沙箱隔离机制。
 
-## Agent skills
-
-### Issue tracker
-
-使用 GitHub Issues 管理需求、规格和任务。
-详见 `docs/agents/issue-tracker.md`。
-
-### Triage labels
-
-使用 Matt Pocock Skills 默认的五个分类标签。
-详见 `docs/agents/triage-labels.md`。
-
-### Domain docs
-
-采用单上下文结构，使用根目录 CONTEXT.md 和 docs/adr/。
-详见 `docs/agents/domain.md`。
+按需查[工单](docs/agents/issue-tracker.md)、[分诊](docs/agents/triage-labels.md)和[领域约定](docs/agents/domain.md)。
