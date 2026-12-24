@@ -6,6 +6,18 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 import nextcloud_hub
+from nextcloud_hub.dav import Stop, path
+
+
+@pytest.mark.parametrize("value", ["/", "/资料 A", "/a%20b"])
+def test_personal_path_preserves_names(value):
+    assert path(value) == value
+
+
+@pytest.mark.parametrize("value", ["a", "/a/", "/a//b", "/a/../b", "/a/.", "/a\nb", "/a\\b"])
+def test_personal_path_rejects_ambiguous_names(value):
+    with pytest.raises(Stop):
+        path(value)
 
 
 @pytest.mark.parametrize("target_admin", [False, True])
