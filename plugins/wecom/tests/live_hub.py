@@ -177,7 +177,7 @@ def main():
     ) if importlib.util.find_spec(name) is None]
     if missing:
         blocked("hub_management_interface_missing", ",".join(missing))
-    if not socket.has_af_unix:
+    if not getattr(socket, "has_af_unix", False):
         blocked("unix_socket_unavailable", "personal bridge requires Unix domain sockets")
 
     mock = MockWeComServer()
