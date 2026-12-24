@@ -37,6 +37,8 @@ approved → unknown（写入结果不明，禁止自动重放）→ done（人�
 
 技能中 SOP 一节为**占位**。第一个任务是与文员梳理书面 SOP，确认后替换 `skills/order-zh/SKILL.md` 对应小节；程序严格按 SOP 执行，SOP 没有的步骤不自行发明。
 
+访谈时使用 [文员开单 SOP 访谈提纲](docs/sop-interview.md)。访谈记录与附件必须脱敏，确认后的步骤清单回填到 #218；若必填字段超出现有结构，同步扩展工具、校验和测试。
+
 ## Agent 模板（开单方向）
 
 与报价方向同一模板（default 模板创建 Agent）：
