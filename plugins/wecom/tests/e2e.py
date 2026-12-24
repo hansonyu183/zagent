@@ -52,7 +52,7 @@ DENIED_TEXT = '{"error": "access_denied"}'
 TOKEN = "tok-synth-9f8e7d6c5b"  # 合成测试令牌，非真实凭证
 TOOLS = ("wecom_sync", "wecom_sync_status", "wecom_search", "wecom_get_messages")
 T0 = 1_700_000_000_000
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.3.0"
 
 
 # ---------------- 通用辅助 ----------------

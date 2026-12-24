@@ -1,12 +1,12 @@
 # wecom（企业微信增量同步与授权查询插件）
 
-QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增量同步到本地数据库，并向**有阅读授权**的用户提供只读搜索和会话上下文读取。同步入库与授权查询在同一个插件内交付，不额外部署独立工具、MCP 服务或定时平台。
+QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增量同步到数据库，并向**有阅读授权**的用户提供只读搜索和会话上下文读取。同步入库与授权查询在同一个插件包内交付，不额外部署独立工具、MCP 服务或定时平台。支持独立运行时本地存储，以及 Hub 中心端集中存储与个人调用桥两种部署方式。
 
-- 插件版本：`0.2.0`
+- 插件版本：`0.3.0`
 - 清单声明：`type: "tool"`，`sdk.version: "1.0.0"`，`sdk.capabilities: ["tools"]`，`sdk.secrets: ["source_token", "archive_secret"]`
 - 适用宿主：兼容 QwenPaw 公开插件 SDK `1.0.0` 的版本；已在 **QwenPaw Desktop 2.3.1**（宿主自带 Python 3.11）实测安装、调用、停用、重启与配置更新
 - 第三方依赖：`plugin.json` 的 `dependencies` 为空（**无需 pip 安装任何包**）。
-  - `source.type="http"`（默认网关模式）只使用 Python 标准库。
+  - `source.type="http"`（默认网关模式）的数据拉取与持久化只使用 Python 标准库；Hub 个人桥接复用宿主已有的 `httpx`，中心组合应用复用宿主 `FastAPI` / `uvicorn`。
   - `source.type="sdk"`（官方 Windows SDK 直连模式）在插件进程内用 `ctypes` 加载本地官方 `WeWorkFinanceSdk.dll`（v4），用宿主运行时自带的 `cryptography` 做 RSA PKCS#1 v1.5 私钥解密（宿主 `channel-runtime/site` 已内置；若无该库则回退 PATH 上的 `openssl pkeyutl`）。DLL 不进仓库、不进插件 zip，也不额外部署网关、容器或 MCP 服务。
 
 ## 权限与角色模型
@@ -189,9 +189,44 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
 
 > 注意：官方 `WeWorkFinanceSdk.dll` 自身会向进程 stdout/stderr 打印形如 `WeWorkFinanceSdk:access:{...}` 的原生诊断行（含返回的 errcode/errmsg 片段与出口 IP）。本插件不会把这些内容写入数据库、工具返回值或证据 JSON，但**本地控制台/宿主原生日志文件不要直接贴到 GitHub 工单或 PR**（截图/日志请留在本地脱敏核对）。
 
+## Hub 多用户部署（0.3.0）
+
+Hub 每名用户有独立个人运行实例，不能把各实例工作目录内的 SQLite 当作共享库。本版的组合 Hub 模式参考 OIT：受信中心端独占企微凭证、私钥路径、数据集配置、同步进度、消息库和授权；个人插件只通过 `WECOM_BRIDGE_TOKEN` / `WECOM_BRIDGE_SOCKET` 调用 `/wecom/tool`。中心端使用 `personal_bridge.personal_caller` 从实际运行时记录解析 Hub 用户，逐次核对运行时、个人租户、用户启用状态和插件加载状态，**不接受个人实例自报用户 ID**。
+
+中心组件依赖 OIT 已联验的 Hub 接口（`hansonyu183/QwenPaw@0ba5923f6`，含 `qwenpaw.hub.plugin_admin.PluginAdmin`、资源打包接口及 `personal_bridge`）。QwenPaw Desktop 2.3.1 可用于独立运行时和中心业务回归，但不包含上述完整 Hub 管理接口，不能据此声称真实 Hub 联验通过。升级宿主前须重新执行联验，不修改 QwenPaw 核心。
+
+1. 在 `plugins/wecom` 执行 `python build.py`，将 `dist/wecom.zip` 解压到仅 Hub 管理员可写的目录。备份 Hub 数据与凭证库。上传同一 zip 到平台插件管理时只安装其中的 `wecom/` 个人插件；不要把 `wecom_hub/`、`personal_bridge/` 或中心数据复制到个人目录。
+2. 停 Hub 后设置短套接字路径并以**单进程**启动组合应用。由受信代理通过 Unix 套接字提供 HTTPS，保留 Hub 登录鉴权，禁止外部访问 `/wecom/tool`，禁用代理和调试日志对认证头及正文的采集。
+
+   ```sh
+   umask 077
+   export QWENPAW_HUB_DIR=/private/var/wecom-lab/hub
+   export WECOM_BRIDGE_SOCKET=/private/var/wecom-lab/hub.sock
+   python -m uvicorn wecom_hub:create_app --factory --uds "$WECOM_BRIDGE_SOCKET" --workers 1
+   ```
+
+3. 管理员在「插件管理 → plugin/wecom → 配置」填写 `datasets`、`sync_grants`、`read_grants` 和所需凭证。配置与凭证写入 Hub 加密凭证库，秘密不回显；中心库位于 Hub 数据目录 `plugin-data/wecom/wecom.db`。SDK 模式的 DLL 与私钥路径均指向 **Hub 主机**，不是个人实例。
+4. 在 Agent 模板中启用四个 wecom 工具并分配给成员。个人运行时由桥接组件注入临时令牌和套接字地址，不注入 `source_token`、`archive_secret`、私钥内容或整库。Hub 重启后须重启个人运行时刷新临时桥接令牌。
+5. 撤销阅读授权时，从 `read_grants` 删除对应用户或收窄范围并保存。后续新查询、旧分页游标和旧消息锚点均重新按当前中心授权判定并统一拒绝。查询只读中心库，不触发同步或推进进度。
+6. 停用组合 Hub 前按需撤销授权并停止个人实例，恢复原 Hub 启动方式。中心消息库与加密配置保留供独立核对；卸载个人插件不会删除中心库。
+
+### Hub 自动化与真实多实例联验
+
+- `tests/unit_hub.py` 使用真实 Hub 凭证库和中心 SQLite，覆盖 A 仅同步、B 仅阅读、未授权 C、跨调用共享、字段/会话限制、撤权后旧游标/锚点/新查询拒绝，以及查询前后全库快照和来源请求数不变。
+- `tests/unit_bridge.py` 覆盖个人桥接报文：只发送临时桥接令牌、运行时与工具参数，不发送个人上下文中自报的用户身份或企业凭证；异常响应固定返回 `hub_unavailable`。
+- `tests/unit_hub_admin.py` 通过真实 Hub 管理通道验证管理员配置、秘密不回显、未登录拒绝和非法配置拒绝。
+- `tests/live_hub.py` 是 **Testing 8** 真实 Hub 多实例联验：使用三个独立个人运行时，A 同步并查状态但不能读，B 不再同步即可搜索同批消息和读取上下文，C 无权读取；撤 B 后旧游标、锚点和新查询均拒绝，并独立核对中心库及进度。全部使用合成消息。
+
+  ```bash
+  QWENPAW_SOURCE=/absolute/path/to/QwenPaw-0ba5923f6 \
+  PYTHONUTF8=1 "<QwenPaw Python>" -B plugins/wecom/tests/live_hub.py
+  ```
+
+  Windows Local 实例需要管理员权限完成 AppContainer ACL 与环回访问配置；不可用时脚本写出 `overall: BLOCKED` 并以退出码 3 停止。中心单元测试、单个 PluginTestHost 或单实例身份切换均不能替代 Testing 8。通过证据写入 `dist/hub-live-evidence.json`，不包含真实用户 ID、运行时 ID、凭证或正文。
+
 ## 持久化与数据库初始化
 
-- 存储位置：`PluginContext.storage.path("wecom.db")`（即宿主工作目录下 `plugin-data/wecom/wecom.db`）。使用插件级共享路径而非按工作区哈希隔离的 `ToolContext.storage`，确保不同工作区触发的同步共享同一进度与记录库。
+- 独立运行时存储位置：`PluginContext.storage.path("wecom.db")`（即宿主工作目录下 `plugin-data/wecom/wecom.db`）。使用插件级共享路径而非按工作区哈希隔离的 `ToolContext.storage`，确保同一实例的不同工作区共享进度与记录库。Hub 模式不使用该个人路径，统一读写上述中心库。
 - 初始化：首次激活时自动建库建表，无需手工执行 SQL；启用 SQLite WAL 与 5 秒 `busy_timeout`。
 - 逻辑表：
   - `records`：唯一主键 `(dataset_id, corpid, msgid)` 保证跨企业、跨数据集同名消息键互不覆盖；`payload` 仅存 `persist_fields` 允许字段；`source_version` 用于版本去重与更新。
@@ -213,7 +248,7 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
 python build.py
 ```
 
-生成 `dist/wecom.zip`（zip 内顶层目录为 `wecom/`，含 `plugin.json`、`main.py`、`README.md` 与 `wecom_core/*.py`；不含 `tests/`、缓存和本机配置）。`dist/` 已被仓库 `.gitignore` 忽略。
+生成 `dist/wecom.zip`（包含个人插件 `wecom/`、受信中心组件 `wecom_hub/` 和调用桥 `personal_bridge/`；不含 `tests/`、缓存和本机配置）。普通宿主安装只加载 `wecom/`，组合 Hub 部署按上节由管理员解压中心组件。`dist/` 已被仓库 `.gitignore` 忽略。
 
 ### 2. 安装与校验
 

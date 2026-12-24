@@ -66,7 +66,7 @@ DS_ID = "ds-live-wecom"
 SYNC_USER = "live-sync-admin-synth"
 READ_USER = "live-reader-synth"
 OUTSIDER_USER = "live-outsider-synth"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.3.0"
 
 
 def load_env_file(path: Path) -> dict[str, str]:
