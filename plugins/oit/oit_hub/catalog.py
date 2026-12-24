@@ -52,6 +52,34 @@ PAYABLE_QUERIES = {
 }
 
 
+def voucher_route(path, code, session):
+    route = session["routes"].get("voucher:" + code)
+    if not isinstance(route, str) or not route or route != route.strip("/"):
+        return None
+    if any(not p or p in (".", "..") for p in route.split("/")):
+        return None
+    return route if (path + "/").startswith("/" + route + "/") else None
+
+
+def operation_permitted(method, path, code, route, resources):
+    """Map the service's uniform voucher URL convention to explicit operations."""
+    right = resources.get("voucher-type-" + code, {})
+    if method == "get":
+        return right.get("read") is True
+    if method != "post" or right.get("write") is not True:
+        return False
+    operations = right.get("operations", {})
+    if not isinstance(operations, dict):
+        return False
+    if path == "/" + route:
+        return operations.get("create") is True
+    action = path.rsplit("/", 1)[-1]
+    # Workflow actions require their explicit cross-voucher rule, never just write.
+    if action in ("send", "withdraw") or action.startswith("{"):
+        return False
+    return operations.get(action) is True
+
+
 def permitted(method, path, op, session):
     rule = op.get("x-online-permissions", {})
     resources = session["permissions"]["resources"]
@@ -66,32 +94,54 @@ def permitted(method, path, op, session):
         right = resources.get(PAYABLE_QUERIES[path], {})
         return right.get("read") is True and right["operations"].get("query") is True
     codes = rule.get("allVouchers")
-    if codes not in (["AA"], ["AB"], ["AA", "AB"]):
+    if codes is not None:
+        if (
+            not isinstance(codes, list)
+            or not codes
+            or not all(isinstance(c, str) and c for c in codes)
+            or len(set(codes)) != len(codes)
+        ):
+            return False
+        matched = [(c, voucher_route(path, c, session)) for c in codes]
+        matched = [(c, route) for c, route in matched if route is not None]
+        if len(matched) != 1:
+            return False
+        code, route = matched[0]
+        if not all(resources.get("voucher-type-" + c, {}).get("read") is True for c in codes):
+            return False
+        if (
+            method == "get"
+            and rule.get("action") == "A"
+            and not rule.get("requiredActions")
+            and not rule.get("anyOfActions")
+        ):
+            return True
+        action = path.rsplit("/", 1)[-1]
+        if (
+            method == "post"
+            and codes == ["AA", "AB"]
+            and action in ("send", "withdraw")
+            and path == "/" + route + "/{id}/" + action
+            and rule.get("requiredActions") == {"AA": "A", "AB": "A"}
+            and rule.get("anyOfActions") == {"AB": "BU"}
+        ):
+            return resources["voucher-type-AB"]["operations"].get(action) is True
+        return operation_permitted(method, path, code, route, resources)
+    if rule:
         return False
-    code = "AB" if "AB" in codes else "AA"
-    route = session["routes"].get("voucher:" + code)
-    if route != "sup/v_" + code.lower() or not (path + "/").startswith("/" + route + "/"):
+    # Newer contracts may omit extensions: use the session's route and exact operation.
+    matched = []
+    for key in session["routes"]:
+        if not key.startswith("voucher:"):
+            continue
+        code = key.removeprefix("voucher:")
+        route = voucher_route(path, code, session)
+        if route is not None:
+            matched.append((code, route))
+    if len(matched) != 1:
         return False
-    if not all(resources.get("voucher-type-" + c, {}).get("read") is True for c in codes):
-        return False
-    if (
-        method == "get"
-        and rule.get("action") == "A"
-        and not rule.get("requiredActions")
-        and not rule.get("anyOfActions")
-    ):
-        return True
-    # Workflow names are explicit session operations. Never infer B/U from write.
-    action = path.rsplit("/", 1)[-1]
-    return (
-        method == "post"
-        and codes == ["AA", "AB"]
-        and action in ("send", "withdraw")
-        and path == "/sup/v_ab/{id}/" + action
-        and rule.get("requiredActions") == {"AA": "A", "AB": "A"}
-        and rule.get("anyOfActions") == {"AB": "BU"}
-        and resources["voucher-type-AB"]["operations"].get(action) is True
-    )
+    code, route = matched[0]
+    return operation_permitted(method, path, code, route, resources)
 
 
 def expand(node, schemas):
@@ -150,7 +200,7 @@ class Catalog:
             result.append(entry)
         return {
             "apis": result,
-            "gaps": ["仅开放有明确权限映射的 AA、AB 读取、AB 送审与撤回和应付账簿查询"],
+            "gaps": ["仅开放有明确路由与资源/操作权限映射的接口；未映射或权限不足的操作不开放"],
         }
 
     def resolve(self, args):

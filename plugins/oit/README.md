@@ -1,4 +1,4 @@
-# OIT 0.4.0
+# OIT 0.5.0
 
 ## 安装与启停
 
@@ -67,7 +67,9 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 
 在有权读取 AB 的测试账号请求 `oit_apis(keyword="by-number",detail=true)`，预期看到路径模板及参数。新会话直接调用 `oit_call(method="GET",path="/sup/v_ab/by-number/AB-1")`，核对默认账套单据。撤销后该用户所有 Agent 对此账套的调用均应被拒绝。
 
-当前覆盖有明确权限声明的 AA、AB 读取、AB 送审与撤回，以及应付账簿的 bills、parties、brands 查询。示例为 `oit_call(method="POST",path="/ebm/ebm_rep.pay/books/bills/read",body={"domain":"party-ledgers","kind":"C","view":"bills","limit":25})`。请求中的 C 对应权限资源 party-ledgers:party:DX:bills，须同时具有 read 和 query。未映射的操作不开放。服务端最终核验数据范围和状态。写入结果未知时先查证，禁止自动重放。
+0.5.0 起，单据目录由授权响应中的 `routes` 驱动，不再把单据编码和路由写死为 AA、AB。`x-online-permissions.allVouchers` 存在时仍用于核对组合权限；未提供扩展时，可将唯一命中的 `voucher:<编码>` 路由与 `voucher-type-<编码>` 资源对应。GET 需要 `read`，集合 POST 需要 `write + operations.create`，其他 POST 动作需要 `write` 和同名具体操作；送审与撤回仍必须满足显式组合权限规则，不能只凭 write 推断。路由不唯一、资源或操作缺失、动作无法对应时拒绝开放。实际可用接口以同版契约和当前操作员权限为准。
+
+应付账簿保留显式特殊映射，覆盖 bills、parties、brands 查询。示例为 `oit_call(method="POST",path="/ebm/ebm_rep.pay/books/bills/read",body={"domain":"party-ledgers","kind":"C","view":"bills","limit":25})`。请求中的 C 对应权限资源 party-ledgers:party:DX:bills，须同时具有 read 和 query。未映射的操作不开放。服务端最终核验数据范围和状态。写入结果未知时先查证，禁止自动重放。
 
 中心组件以单进程串行处理授予、轮换和业务请求，慢请求会使其他调用等待。撤销及换绑在正在执行的请求结束后生效。短会话过期按需续签，读取请求（含应付 POST 查询）遇 401 最多续签后重试一次，写入不会重放。
 
