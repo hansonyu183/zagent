@@ -46,51 +46,63 @@ def load(root, version):
         raise Refused("契约清单、版本或摘要校验失败") from None
 
 
-PAYABLE_QUERIES = {
-    f"/ebm/ebm_rep.pay/books/{view}/read": "party-ledgers:party:DX:" + view
-    for view in ("bills", "parties", "brands")
+# Resource namespaces and operation names are part of the login protocol.
+RESOURCE_PREFIX = {"voucher": "voucher-type-", "master": "resource:", "report": "reports:report:"}
+CRUD = {
+    ("get", ""): "query",
+    ("get", "/{id}"): "get",
+    ("post", ""): "create",
+    ("put", "/{id}"): "update",
+    ("delete", "/{id}"): "delete",
+}
+VOUCHER = {
+    ("get", "/by-number/{number}"): "get",
+    ("post", "/editor"): "initialize",
+    ("post", "/fields"): "initialize",
+    ("post", "/references"): "initialize",
+    ("post", "/calculate"): "calculate",
 }
 
 
-def permitted(method, path, op, session):
-    rule = op.get("x-online-permissions", {})
-    resources = session["permissions"]["resources"]
-    # oit-go dispatches these books by bill kind C, but indexes rights by opening type DX.
-    if (
-        method == "post"
-        and path in PAYABLE_QUERIES
-        and rule.get("object") == "ebm_rep.pay"
-        and rule.get("billType") == "C"
-        and rule.get("action") == "A"
-    ):
-        right = resources.get(PAYABLE_QUERIES[path], {})
-        return right.get("read") is True and right["operations"].get("query") is True
-    codes = rule.get("allVouchers")
-    if codes not in (["AA"], ["AB"], ["AA", "AB"]):
-        return False
-    code = "AB" if "AB" in codes else "AA"
-    route = session["routes"].get("voucher:" + code)
-    if route != "sup/v_" + code.lower() or not (path + "/").startswith("/" + route + "/"):
-        return False
-    if not all(resources.get("voucher-type-" + c, {}).get("read") is True for c in codes):
-        return False
-    if (
-        method == "get"
-        and rule.get("action") == "A"
-        and not rule.get("requiredActions")
-        and not rule.get("anyOfActions")
-    ):
-        return True
-    # Workflow names are explicit session operations. Never infer B/U from write.
-    action = path.rsplit("/", 1)[-1]
+def ledger_query(op, domain, view):
+    # Specialize the shared route and body together. A caller cannot change the view.
+    body = op["requestBody"]
+    schema = body["content"]["application/json"]["schema"]
+    constraints = {
+        "properties": {"domain": {"const": domain}, "view": {"const": view}, "kind": {"const": ""}}
+    }
+    return dict(
+        op,
+        parameters=[p for p in op["parameters"] if p["in"] != "path"],
+        requestBody=dict(
+            body, content={"application/json": {"schema": {"allOf": [schema, constraints]}}}
+        ),
+    )
+
+
+def operation(kind, method, suffix):
+    if kind == "report":
+        if (method, suffix) == ("post", "/query"):
+            return "query"
+        if method == "get" and suffix in ("/initialize", "/candidates", "/drill", "/results"):
+            return "get"
+        return None
+    if kind == "voucher":
+        workflow = re.fullmatch(r"/\{id\}/([a-z]+)", suffix)
+        if method == "post" and workflow:
+            return workflow[1]
+        if (method, suffix) in VOUCHER:
+            return VOUCHER[method, suffix]
+    if kind == "master" and (method, suffix) == ("get", "/references"):
+        return "query"
+    return CRUD.get((method, suffix))
+
+
+def allowed(right, action):
     return (
-        method == "post"
-        and codes == ["AA", "AB"]
-        and action in ("send", "withdraw")
-        and path == "/sup/v_ab/{id}/" + action
-        and rule.get("requiredActions") == {"AA": "A", "AB": "A"}
-        and rule.get("anyOfActions") == {"AB": "BU"}
-        and resources["voucher-type-AB"]["operations"].get(action) is True
+        right.get("read") is True
+        and right["operations"].get(action) is True
+        and (action in ("query", "get") or right.get("write") is True)
     )
 
 
@@ -101,6 +113,8 @@ def expand(node, schemas):
         return node
     if "$ref" in node:
         return expand(schemas[node["$ref"].split("/")[-1]], schemas)
+    if node.get("nullable") is True and isinstance(node.get("type"), str):
+        node = dict(node, type=[node["type"], "null"])
     return {k: expand(v, schemas) for k, v in node.items()}
 
 
@@ -123,17 +137,58 @@ class Catalog:
     def __init__(self, doc, session):
         self.schemas = doc["components"]["schemas"]
         self.entries = {}
-        for url, ops in doc["paths"].items():
+        self.paths = doc["paths"]
+        resources = session["permissions"]["resources"]
+        routes = {}
+        ledger = self.paths.get("/api/v1/{module}/{object}/books/{view}/read", {}).get("post")
+        books = {}
+        for key, route in session["routes"].items():
+            kind, _, name = key.partition(":")
+            if not name or not re.fullmatch(r"[a-zA-Z0-9][\w.-]*/[\w.-]+(?:/[\w.-]+)*", route):
+                continue
+            base = "/" + route
+            if kind not in RESOURCE_PREFIX:
+                right = resources.get(f"{kind}:ledger:{key}", {})
+                if (
+                    ledger
+                    and not ledger.get("x-direct-only")
+                    and allowed(right, "query")
+                    and route.count("/") == 1
+                    and re.fullmatch(r"[\w-]+", name)
+                ):
+                    path = f"{base}/books/{name}/read"
+                    books[path] = None if path in books else (kind, name)
+                continue
+            # A route shared by multiple resources cannot identify the required right.
+            routes[base] = None if base in routes else (kind, name)
+        for path, book in books.items():
+            if book and "/api/v1" + path not in self.paths:
+                self.entries["POST", path] = (ledger_query(ledger, *book), "ledger", None, True)
+        for url, ops in self.paths.items():
             path = url.removeprefix("/api/v1")
+            base = path
+            while base and base not in routes:
+                base = base.rpartition("/")[0]
+            if not routes.get(base):
+                continue
+            kind, name = routes[base]
+            right = resources.get(RESOURCE_PREFIX[kind] + name, {})
             for method, op in ops.items():
-                if permitted(method, path, op, session):
-                    self.entries[method.upper(), path] = op
+                action = operation(kind, method, path[len(base) :])
+                if op.get("x-direct-only") or not action or not allowed(right, action):
+                    continue
+                voucher = (name, right) if kind == "voucher" else None
+                self.entries[method.upper(), path] = (op, kind, voucher, action in ("get", "query"))
 
     def search(self, args):
         require(args.keys() <= {"keyword", "module", "path", "detail"})
         result = []
-        for (method, path), op in self.entries.items():
-            entry = dict(method=method, path=path, description=op["description"])
+        for (method, path), (op, _, _, _) in self.entries.items():
+            entry = {
+                "method": method,
+                "path": path,
+                "description": op.get("description") or op.get("operationId", path),
+            }
             if (
                 args.get("module", path.split("/")[1]) != path.split("/")[1]
                 or args.get("path", "") not in path
@@ -150,7 +205,7 @@ class Catalog:
             result.append(entry)
         return {
             "apis": result,
-            "gaps": ["仅开放有明确权限映射的 AA、AB 读取、AB 送审与撤回和应付账簿查询"],
+            "gaps": ["仅列出能按登录路由和操作权限唯一匹配的接口。未映射的接口不开放。"],
         }
 
     def resolve(self, args):
@@ -159,23 +214,26 @@ class Catalog:
         require(path.startswith("/") and not re.search(r"[?#%\\\x00-\x1f\x7f]", path))
         parts = path[1:].split("/")
         require(all(p and p == p.strip() and p not in (".", "..") for p in parts))
+        method = args["method"].upper()
+        if method.lower() in self.paths.get("/api/v1" + path, {}):
+            require((method, path) in self.entries, "路径或动作未授权")
         matches = []
-        for (method, template), op in self.entries.items():
-            if method != args["method"].upper():
+        for (verb, template), entry in self.entries.items():
+            if verb != method:
                 continue
             segments = template[1:].split("/")
             if len(parts) == len(segments) and all(
                 t.startswith("{") or t == p for t, p in zip(segments, parts)
             ):
-                matches.append((template, op, dict(zip(segments, parts))))
-        # Literal /sources and /definition take precedence over the voucher /{id} route.
+                matches.append((template, entry, dict(zip(segments, parts))))
+        # A literal resource path takes precedence over a parent /{id} route.
         if len(matches) > 1:
             matches = [match for match in matches if match[0] == path]
         require(len(matches) == 1, "路径或动作未授权，或无法唯一匹配")
-        template, op, values = matches[0]
+        template, (op, kind, voucher, readonly), values = matches[0]
         query = args.get("query", {})
         require(isinstance(query, dict))
-        allowed = set()
+        query_names = set()
         for param in op["parameters"]:
             name = param["name"]
             schema = param["schema"]
@@ -185,19 +243,19 @@ class Catalog:
                     require(re.fullmatch("[1-9][0-9]*", value))
                     value = int(value)
                 validate(value, schema)
-                if name == "date":
-                    validate_date(value)
-                if name == "id" and schema["type"] == "string":
-                    require(int(value) <= 2147483647)
+                if name == "id" and voucher:
+                    require(
+                        re.fullmatch("[1-9][0-9]{0,9}", str(value)) and int(value) <= 2147483647
+                    )
             if param["in"] == "query":
-                allowed.add(name)
+                query_names.add(name)
                 if name in query:
                     validate(query[name], schema)
                     if name in ("from", "to"):
                         validate_date(query[name])
                 else:
                     require(not param.get("required"))
-        require(query.keys() <= allowed and ("afterVoucherId" in query) == ("afterItemId" in query))
+        require(query.keys() <= query_names)
         require(not ("before" in query and "after" in query))
         if "from" in query and "to" in query:
             require(query["from"] <= query["to"])
@@ -206,10 +264,18 @@ class Catalog:
                 args.get("body"),
                 expand(op["requestBody"]["content"]["application/json"]["schema"], self.schemas),
             )
-            if template in PAYABLE_QUERIES:
-                fields = args["body"].get("fields", {})
-                if "through" in fields:
-                    validate_date(fields["through"])
+            body = args["body"]
+            if kind == "master" and not readonly:
+                require(body["id"] == values.get("{id}"))
+                require((body.get("action") == "delete") == (method == "DELETE"))
+            if voucher:
+                code, right = voucher
+                require(body.get("type", code) == code)
+                if "{id}" in values and "id" in body:
+                    require(str(body["id"]) == values["{id}"])
+                if template.endswith(("/editor", "/fields", "/calculate")):
+                    action = "update" if body.get("action") == "edit" else "create"
+                    require(allowed(right, action), "未授权该编辑动作")
         else:
             require("body" not in args)
-        return template, quote(path, safe="/")
+        return template, quote(path, safe="/"), readonly

@@ -12,10 +12,10 @@ from native import native
 READ = dict(method="GET", path="/sup/v_ab/by-number/AB-1")
 
 
-BILLS = dict(
+BOOK = dict(
     method="POST",
-    path="/ebm/ebm_rep.pay/books/bills/read",
-    body=dict(domain="party-ledgers", kind="C", view="bills", limit=25),
+    path="/mio/flows/books/flows/read",
+    body=dict(domain="cash", view="flows", fields={}, limit=25),
 )
 
 
@@ -35,10 +35,10 @@ class OIT:
     def grant(self, ledger, op, expired=False):
         now = datetime.now(UTC)
         gid = ledger + "-" + op
-        resources = {"voucher-type-AB": dict(read=True, write=True, operations={"send": True})}
+        resources = {"voucher-type-AB": dict(read=True, write=True, operations={"query": True, "get": True, "send": True})}
         if op != "two":
-            resources["voucher-type-AA"] = dict(read=True, write=False, operations={})
-            resources["party-ledgers:party:DX:bills"] = dict(
+            resources["voucher-type-BB"] = dict(read=True, write=True, operations={"create": True})
+            resources["cash:ledger:cash:flows"] = dict(
                 read=True, write=False, operations={"query": True}
             )
         grant = dict(
@@ -51,7 +51,7 @@ class OIT:
             grantExpiresAt=(now + timedelta(days=90)).isoformat(),
             operator=dict(id=op, name=op),
             ledger=dict(id=ledger, name=ledger),
-            routes={"voucher:AB": "sup/v_ab", "voucher:AA": "sup/v_aa"},
+            routes={"voucher:AB": "sup/v_ab", "voucher:BB": "eba/v_bb", "cash:flows": "mio/flows"},
             permissions=dict(administrator=True, resources=resources),
         )
         self.active[gid] = grant
@@ -125,14 +125,17 @@ class OIT:
             if r.headers["Authorization"] == "Bearer " + g["token"] and g["ledger"]["id"] == ledger
         )
         assert r.headers["X-OIT-Model-Version"] == self.manifest["browserModelVersion"]
-        if path in ("sup/v_ab", "sup/v_ab/sources"):
+        if path == "eba/v_bb":
+            assert actor == "one" and r.method == "POST" and data["type"] == "BB"
+            return ok(number="BB-1")
+        if path == "sup/v_ab":
             return ok(items=[])
-        if path == BILLS["path"][1:]:
-            assert r.method == "POST" and data == BILLS["body"] and actor == "one"
+        if path == BOOK["path"][1:]:
+            assert r.method == "POST" and data == BOOK["body"] and actor == "one"
             assert r.headers["X-CSRF-Token"] == "sensitive-csrf"
             if self.calls.count(path) == 1:
                 return httpx.Response(401)
-            return ok(code=0, data={"items": [{"billId": 42}]})
+            return ok(code=0, data={"items": [{"recordId": 42}]})
         if path == "sup/v_ab/1/send":
             assert r.headers["X-CSRF-Token"] == "sensitive-csrf"
             self.writes += 1
@@ -186,7 +189,7 @@ def test_installed(caplog):
 
         denied = a.client.post("/api/hub/runtimes", headers=a.headers, json={"runtime_id": "lab-a"})
         assert denied.status_code == 403
-        setup(admin, a, b, version)
+        setup(admin, a, b, version, directory=False)
         pair = dict(user=a.uid, operator="one")
 
         def concurrent_read(agent):
@@ -203,39 +206,41 @@ def test_installed(caplog):
         assert remote.targets == [["one", "two"], ["two"]]
         manage("directory")
         assert invoke(b, **READ)["operator"] == "two"
-        assert invoke(**BILLS)["data"]["items"] == [{"billId": 42}]
+        assert invoke(**BOOK)["data"]["items"] == [{"recordId": 42}]
         assert remote.renewals == 2
-        assert invoke(method="GET", path="/sup/v_ab/sources")["items"] == []
+        order = dict(method="POST", path="/eba/v_bb", body=dict(type="BB", action="create", values={}))
+        assert invoke(**order)["number"] == "BB-1"
         assert invoke(method="GET", path="/sup/v_ab", query={"from": "20240229"})["items"] == []
         count = len(remote.calls)
-        bills = invoke(name="oit_apis", module="ebm")["apis"]
-        assert [entry["path"] for entry in bills] == [BILLS["path"]]
-        assert "protocol" not in bills[0]
-        assert invoke(b, name="oit_apis", module="ebm")["apis"] == []
-        assert "error" in invoke(b, **BILLS)
+        books = invoke(name="oit_apis", module="mio")["apis"]
+        assert [entry["path"] for entry in books] == [BOOK["path"]]
+        assert "protocol" not in books[0]
+        assert invoke(b, name="oit_apis", module="mio")["apis"] == []
+        assert "error" in invoke(b, **BOOK)
         assert "error" in invoke(b, method="GET", path="/sup/v_ab/sources")
-        entries = invoke(name="oit_apis", module="sup", path="/sources", detail=True)["apis"]
-        assert entries[0]["parameters"] and entries[0]["responses"]
-        assert invoke(b, name="oit_apis", path="/sources")["apis"] == []
+        assert "error" in invoke(b, **order)
+        entries = invoke(name="oit_apis", module="eba", detail=True)["apis"]
+        assert entries[0]["requestBody"] and entries[0]["responses"]
+        assert invoke(b, name="oit_apis", module="eba")["apis"] == []
         assert "unexpected" in a.chat(model, "oit_call", dict(READ, protocol="browser"), b.uid)
         for args in [
             dict(READ, path="/sup/v_ab", query={"from": "20260230"}),
-            dict(READ, path="/sup/v_aa", query={"to": "20250229"}),
+            dict(READ, path="/sup/v_ab", query={"to": "20250229"}),
             dict(READ, path="/sup/v_ab/numbering/20261301"),
-            dict(BILLS, body=dict(BILLS["body"], fields={"through": "00000101"})),
+            dict(BOOK, body=dict(BOOK["body"], view="other")),
             dict(READ, path="/sup/v_ab/2147483648"),
             dict(READ, path="/../_session"),
             dict(READ, path="/_session/grants"),
             dict(READ, ledger="west"),
             dict(READ, path="/sup/v_ab/1/send", method="POST"),
             dict(READ, path="/sup/v_ab/by-number/%2f"),
-            dict(READ, path="/ebm/ebm_rep.pay/books/bills/read", method="POST"),
+            dict(READ, path="/mio/flows/books/flows/read", method="POST"),
         ]:
             assert "error" in invoke(**args)
         assert len(remote.calls) == count
         assert (
             "未知"
-            in invoke(method="POST", path="/sup/v_ab/1/send", body={"baseline": "a" * 64})["error"]
+            in invoke(method="POST", path="/sup/v_ab/1/send", body={})["error"]
         )
         assert remote.writes == 1
         manage("bind", "west", pairs=[pair])

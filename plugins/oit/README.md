@@ -1,8 +1,8 @@
-# OIT 0.4.0
+# OIT 0.5.0
 
 ## 安装与启停
 
-工具联验宿主为 hansonyu183/QwenPaw（`500726a15`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
+工具联验宿主为 hansonyu183/QwenPaw（`387b29e52`）。使用支持 `qwenpaw.hub.plugin_admin.PluginAdmin` 的 QwenPaw Hub。中心组件依赖宿主 Python 环境、cryptography 和 jsonschema 4。个人插件继续使用 SDK 1.0 tools。部署前备份 Hub 数据、密钥和原插件包。
 
 1. 在 `plugins/oit` 运行 `sh build.sh`，将 `dist/oit.zip` 上传到平台插件管理，保存并启用。上传只安装个人插件。中心组件只部署在受信 Hub 端。
 2. 将同一交付包中的 `oit_hub` 和 `personal_bridge` 安装到 Hub 专用 Python 搜索路径，禁止普通用户写入。配置 `OIT_CONTRACTS` 指向与目标 oit-go 服务匹配的只读 contracts 目录，含格式 3 的 manifest.json 和同版 oit.openapi.json。
@@ -71,20 +71,25 @@ python -m uvicorn oit_hub:create_app --factory --uds "$OIT_BRIDGE_SOCKET" --work
 
 在有权读取 AB 的测试账号请求 `oit_apis(keyword="by-number",detail=true)`，预期看到路径模板及参数。新会话直接调用 `oit_call(method="GET",path="/sup/v_ab/by-number/AB-1")`，核对默认账套单据。撤销后该用户所有 Agent 对此账套的调用均应被拒绝。
 
-当前覆盖有明确权限声明的 AA、AB 读取、AB 送审与撤回，以及应付账簿的 bills、parties、brands 查询。示例为 `oit_call(method="POST",path="/ebm/ebm_rep.pay/books/bills/read",body={"domain":"party-ledgers","kind":"C","view":"bills","limit":25})`。请求中的 C 对应权限资源 party-ledgers:party:DX:bills，须同时具有 read 和 query。未映射的操作不开放。服务端最终核验数据范围和状态。写入结果未知时先查证，禁止自动重放。
+签发和续签时，Hub 将当前账套的 `routes` 与本人 `permissions.resources` 对应，再按同版 OpenAPI 的方法和路径生成目录。检索和直接调用共用这个目录。管理员标记不代替操作权限，服务端对每次调用核验实际数据范围和单据状态。升级时同时替换 Hub 组件和个人插件，重启后重新获取会话。
 
-中心组件以单进程串行处理授予、轮换和业务请求，慢请求会使其他调用等待。撤销及换绑在正在执行的请求结束后生效。短会话过期按需续签，读取请求（含应付 POST 查询）遇 401 最多续签后重试一次，写入不会重放。
+- 单据按 `voucher:<类型>` 和 `voucher-type-<类型>` 匹配，主数据按 `master:<名称>` 和 `resource:<名称>` 匹配。列表、详情、新建、修改、删除分别检查 `query`、`get`、`create`、`update`、`delete`。必须可读，写操作还须可写。单据办理按路径末尾的同名动作检查，编辑初始化和计算分别检查 `initialize` 和 `calculate`。
+- 例如 KY 账套返回 `voucher:BB → eba/v_bb` 且用户有新建权限时，`oit_apis(path="/eba/v_bb")` 会列出 `POST /eba/v_bb`。仅有查询权限的用户不能直接调用该方法。
+- 报表按 `report:<编号>` 和 `reports:report:<编号>` 匹配，执行查询需要 `query`，初始化、候选、下钻和结果读取需要 `get`。账簿按 `域:视图` 路由与 `域:ledger:域:视图` 查询权匹配，请求体限定同一域和视图。
+- 仅限本机直连、路由冲突或无法确定操作权限的接口不开放。升级影响包括原先单独映射的应付账簿 bills、parties、brands。当前 oit-go 登录未提供请求类别与对应权限资源的路由关联，这三项不再开放。
+
+中心组件以单进程串行处理授予、轮换和业务请求，慢请求会使其他调用等待。撤销及换绑在正在执行的请求结束后生效。短会话过期按需续签，读取请求（含报表和账簿 POST 查询）遇 401 最多续签后重试一次，写入不会重放。
 
 ## 隔离验证
 
 先构建对应版本的控制台，设置 `QWENPAW_CONSOLE_STATIC_DIR` 指向构建产物。只验收管理页面、鉴权、配置保存和轮换时，设置 `OIT_SOURCE` 指向 oit-go 检出，运行 `sh tests/lab.sh admin`，无需 MySQL。
 
-完整工具联验使用临时 HOME、原生 Local 沙箱以及已装本项目依赖的 QwenPaw Python 环境。另需 pytest、Playwright Chromium。真实联验还需满足 oit-go 的 go.mod 要求的 Go 工具链和 MySQL 8.0。以下命令从源码插件目录执行，先导出绝对路径环境变量 `OIT_SOURCE`（oit-go 182736b 检出）和 `MYSQL_HOME`（MySQL 安装目录）。模拟测试的管理页通过 Playwright 路由到同一 Hub TestClient，模型使用本地合成流，个人运行时仍通过真实 Unix 套接字调用。
+完整工具联验使用临时 HOME、原生 Local 沙箱以及已装本项目依赖的 QwenPaw Python 环境。另需 pytest、Playwright Chromium。真实联验还需满足 oit-go 的 go.mod 要求的 Go 工具链和 MySQL 8.0。以下命令从源码插件目录执行，先导出绝对路径环境变量 `OIT_SOURCE`（oit-go e21ebcb 检出）和 `MYSQL_HOME`（MySQL 安装目录）。模拟测试的管理页通过 Playwright 路由到同一 Hub TestClient，模型使用本地合成流，个人运行时仍通过真实 Unix 套接字调用。
 
 ```sh
 sh tests/lab.sh
 ```
 
-真实联验只读取外部项目的合成 SQL，临时创建两个独立账套，关闭 MySQL 网络端口。预期同号 AB-1 分别返回 11.25 和 22.50，另一操作员受创建人范围限制。应付明细只返回部门范围内的账单。服务重启后仅续签一次，收回读取权限和撤销后均拒绝。验收脚本结束时停止运行时、测试网关、oit-go 和临时数据库。
+真实联验只读取外部项目的合成 SQL，临时创建两个独立账套，关闭 MySQL 网络端口。预期同号 AB-1 分别返回 11.25 和 22.50，另一操作员受创建人范围限制。无匹配路由的应付明细不出现在目录中，直接调用被拒绝。服务重启后仅续签一次，收回读取权限和撤销后均拒绝。验收脚本结束时停止运行时、测试网关、oit-go 和临时数据库。
 
 构建和联调使用[插件临时目录规则](../README.md#临时目录)。

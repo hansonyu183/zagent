@@ -49,7 +49,7 @@ def database(root, oit):
             time.sleep(.1)
         else:
             raise RuntimeError("MySQL startup timeout")
-        sql("CREATE DATABASE `oit-go`;\n" + (oit / "internal/grant/schema.sql").read_text())
+        sql("CREATE DATABASE `oit_go`;\n" + (oit / "internal/grant/schema.sql").read_text())
         for ledger, amount in [("east", "11.25"), ("west", "22.50")]:
             script = "\n".join(
                 (oit / "tests" / file).read_text()
@@ -125,7 +125,7 @@ def run(root, oit, package):
             for x in ["east", "west"]
         ],
         grants=dict(
-            dsn=f"root@unix({root}/mysql.sock)/oit-go",
+            dsn=f"root@unix({root}/mysql.sock)/oit_go",
             clients={"sync": hashlib.sha256(secret.encode()).hexdigest()},
         ),
     )
@@ -199,16 +199,15 @@ def run(root, oit, package):
                 path="/ebm/ebm_rep.pay/books/bills/read",
                 body=dict(domain="party-ledgers", kind="C", view="bills", limit=25),
             )
-            bills = json.loads(a.chat(model, "oit_call", query, b.uid))
-            assert "error" not in bills, bills.get("error")
-            ids = {item["billId"] for item in bills["data"]["items"]}
-            assert 1 in ids and 2 not in ids
-            print("payables scope ok")
+            # A resource permission without a corresponding route cannot authorize a call.
+            assert "error" in json.loads(a.chat(model, "oit_call", query, b.uid))
+            assert not json.loads(a.chat(model, "oit_apis", {"path": query["path"]}, b.uid))["apis"]
+            print("unmapped ledger denied")
             assert {n for n in model.tools if n.startswith("oit_")} == {"oit_call", "oit_apis"}
         with server(root):
             assert float(call(a, "second")["nativeAmount"]) == 11.25
             assert (
-                sql("SELECT count(*) FROM `oit-go`.session_grant_events WHERE action='renew'")
+                sql("SELECT count(*) FROM `oit_go`.session_grant_events WHERE action='renew'")
                 == "1"
             )
             sql("DELETE FROM east.mup_role_priv WHERE role_id='buyer'")
