@@ -67,14 +67,15 @@ class SyncManager:
         store: Store,
         resolve_token,
         source_factory=None,
+        trigger: str = "manual",
     ) -> list[dict]:
         results = []
         for ds in datasets:
-            results.append(await self._run_one(ds, store, resolve_token(ds), source_factory))
+            results.append(await self._run_one(ds, store, resolve_token(ds), source_factory, trigger))
         return results
 
     async def _run_one(self, ds: Dataset, store: Store, token: Optional[str],
-                       source_factory) -> dict:
+                       source_factory, trigger: str = "manual") -> dict:
         scope_key = sync_scope_key(ds)
         base_out = {"dataset_id": ds.id}
 
@@ -106,7 +107,7 @@ class SyncManager:
                 }
             store.mark_interrupted_runs(ds.id, scope_key)
             run_id = uuid.uuid4().hex
-            store.start_run(run_id, ds.id, scope_key)
+            store.start_run(run_id, ds.id, scope_key, trigger)
             counts = {"inserted": 0, "updated": 0, "duplicate": 0}
 
             try:

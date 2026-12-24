@@ -78,6 +78,39 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
   - 不要把真实令牌、Secret 或私钥内容写进代码库、插件普通配置项或验收证据。
 - 进度隔离：`scope_key` 由 `(id, corpid, 排序后的 scopes)` 哈希生成，与数据库进度行绑定。变更 `scopes` 或 `corpid` 会产生新的进度键，从 `start_cursor` 重新开始，不会误用旧范围游标。
 
+### 可选：近实时调度（`schedule`，#210）
+
+```json
+{
+  "schedule": {"enabled": true, "interval_seconds": 15, "max_backoff_seconds": 300}
+}
+```
+
+- 缺省或 `enabled: false` 时与按需触发完全一致，无后台拉取。
+- 开启后插件进程内按 `interval_seconds`（默认 15，合法 5–300）轮询全部合法数据集，复用 `wecom_sync` 全链路（游标、去重、范围过滤、脱敏不变）；**每个 tick 重读配置**，修改 `enabled` / `interval_seconds` 下一轮生效。
+- 与手动 `wecom_sync` 共用同一 SyncManager：撞车返回 `busy`，调度跳过本轮、不排队不补跑。
+- 瞬时失败（限流/拉取/写库）按 `interval × 2^n` 指数退避，封顶 `max_backoff_seconds`（默认 300），成功即清零；硬失败（授权失效、游标失效、配置非法）暂停该数据集调度，**配置变更或手动同步成功后自动恢复**，不影响其他数据集。
+- `wecom_sync_status` 响应新增 `scheduler` 段（`enabled` / `interval_seconds` / 每数据集 `last_run_id`、`last_status`、`consecutive_failures`、`paused`、`next_run_at`）；`run` 记录新增 `trigger` 字段（`schedule` / `manual`），既有库打开时自动迁移。
+
+### 可选：群机器人 webhook 出站（`outbound`，#211）
+
+```json
+{
+  "outbound": {
+    "enabled": true,
+    "auto_ack": false,
+    "targets": [{"roomid": "room-synth-1", "secret_ref": "WECOM_WH_ROOM1"}]
+  }
+}
+```
+
+- **webhook URL 含 key 属敏感凭证**：`secret_ref` 是 secrets 名称或环境变量名（优先 `context.config.secret(secret_ref)`，其次同名环境变量），URL 本体不写普通配置、不入库、不进日志。
+- `targets` 的 `roomid` 必须是已配置 `datasets.scopes` 的子集，**未纳入收录白名单的群不允许出站**（解析时直接剔除）。
+- `wecom_send(roomid, text, kind?, source_key?)`：业务出站唯一入口（报价 / 开单回执复用）。仅放行白名单群；`kind` 限 `message` / `quote` / `order_receipt`；文本超过 1800 字节拒绝（`text_too_long`），不静默截断；消息进入本地 outbox 异步发送，`(source_key, kind)` 唯一去重，缺省 `source_key` 按内容哈希。审计只记调用者、群、类型与字符数，不落正文。
+- `auto_ack: true` 时，调度入库新消息后按群合并回复一条「收到」（按 `run_id + roomid` 去重）；机器人自身的「收到」若被存档不再触发应答，防自循环；只应答启用后新入库的消息，不回放历史。
+- 失败语义：明确失败（连接失败、HTTP 4xx/5xx、企微 errcode 非 0）指数退避重试，5 次后转 `failed` 转人工；**结果不明（超时等）标 `unknown`，不自动重发**，人工核实。`wecom_sync_status` 的 `outbound` 段展示启用状态、目标群与 outbox 各状态计数。
+- 停用插件即停止调度与出站，无后台任务残留。
+
 ### SDK 直连模式配置示例（`source.type="sdk"`）
 
 ```json
@@ -303,6 +336,14 @@ PYTHONUTF8=1 "$PY" -B plugins/wecom/tests/unit_sdk_source.py
 ```
 
 默认从 `sdk-local/v4/C_sdk/FinanceSdkDemo/WeWorkFinanceSdk.dll`（主工作区或当前检出根目录下）查找 DLL，也可用环境变量 `WECOM_SDK_LIBRARY` 指定路径。测试通过会向标准输出打印 `result: PASS` 及各项布尔结论（不写文件、不含任何真实凭证）。
+
+调度与出站（#210 / #211）的离线单元回归 `tests/unit_schedule_outbound.py` 使用合成数据，不访问真实企微与网络，任意 Python 3.11+ 可运行：
+
+```bash
+PYTHONUTF8=1 python -B plugins/wecom/tests/unit_schedule_outbound.py
+```
+
+覆盖配置缺省与非法值回退、出站目标白名单子集、runs.trigger 既有库迁移、outbox 去重、调度退避/暂停/手动恢复/配置变更恢复/停用即停、应答合并、重试上限与超时标 `unknown` 不重发，通过时打印 `result: PASS`。
 
 ### 2. Testing 4 真实企微端到端验证脚本（`tests/live_wecom.py`）
 
