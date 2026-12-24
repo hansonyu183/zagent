@@ -30,4 +30,6 @@ class ExtensionLayout(unittest.TestCase):
                     manifest = json.loads((ROOT / entry).read_text(encoding="utf-8"))
                     self.assertEqual(manifest["id"], name)
                     self.assertTrue(manifest["entry"])
+                    if "backend" in manifest["entry"]:
+                        self.assertIn(folder / manifest["entry"]["backend"], files)
                     self.assertTrue(manifest["sdk"]["version"])
