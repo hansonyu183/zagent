@@ -1,4 +1,4 @@
-"""wecom 插件端到端验收测试（Testing Decisions 1、2、3、5、6）。
+"""wecom 插件端到端验收测试（Testing Decisions 1、2、3、5、6 及评审安全回归）。
 
 外部流程：build.py 构建发布 zip -> 用宿主 archive 工具安全解包 -> PluginTestHost.install 安装
 -> 通过 host.call_tool 公开入口调用四个工具 -> 用独立 sqlite 只读连接（mode=ro + query_only）
@@ -976,6 +976,146 @@ async def scenario_role_isolation(zip_path: Path, evidence: dict):
         mock.stop()
 
 
+# ---------------- Scenario 6：Testing 7（评审安全与分页回归） ----------------
+
+async def scenario_review_security_regressions(zip_path: Path, evidence: dict):
+    mock = MockWeComServer()
+    pages = {
+        "hidden": [msg("m-hidden", "room-hidden", "SYNTH-HIDDEN-BODY", T0,
+                       sender="sender-visible")],
+        "visible": [msg("m-visible", "room-visible", "SYNTH-VISIBLE-BODY", T0 + 1)],
+        "page1": [msg("m-shared", "room-shared", "SYNTH-PAGE-1", T0 + 2)],
+        "page2": [msg("m-shared", "room-shared", "SYNTH-PAGE-2", T0 + 2)],
+    }
+    for source_id, records in pages.items():
+        state = mock.state(source_id)
+        state.expected_token = TOKEN
+        state.pages = [{"items": records, "has_more": False}]
+    mock.start()
+
+    cfg = {
+        "datasets": [
+            make_ds("ds-hidden", "corp-hidden", ["room-hidden"], mock.base_url("hidden"),
+                    persist_fields=["text", "from"], visible_fields=["from"]),
+            make_ds("ds-visible", "corp-visible", ["room-visible", "room-other"],
+                    mock.base_url("visible"), visible_fields=["text"]),
+            make_ds("ds-page-1", "corp-page-1", ["room-shared"], mock.base_url("page1")),
+            make_ds("ds-page-2", "corp-page-2", ["room-shared"], mock.base_url("page2")),
+        ],
+        "sync_grants": {"admin-1": ["ds-hidden", "ds-visible", "ds-page-1", "ds-page-2"]},
+        "read_grants": {
+            "reader-hidden": [
+                {"dataset_id": "ds-hidden", "corpid": "corp-hidden", "rooms": []},
+            ],
+            "reader-all": [
+                {"dataset_id": "ds-visible", "corpid": "corp-visible", "rooms": []},
+            ],
+            "reader-one": [
+                {"dataset_id": "ds-visible", "corpid": "corp-visible", "rooms": ["room-visible"]},
+            ],
+            "reader-pages": [
+                {"dataset_id": "ds-page-1", "corpid": "corp-page-1", "rooms": []},
+                {"dataset_id": "ds-page-2", "corpid": "corp-page-2", "rooms": []},
+            ],
+            "invalid-string": [
+                {"dataset_id": "ds-visible", "corpid": "corp-visible", "rooms": "room-visible"},
+            ],
+            "invalid-missing": [
+                {"dataset_id": "ds-visible", "corpid": "corp-visible"},
+            ],
+            "invalid-item": [
+                {"dataset_id": "ds-visible", "corpid": "corp-visible", "rooms": ["room-visible", 7]},
+            ],
+        },
+        "source_token": TOKEN,
+    }
+    try:
+        with temp_root("wecom-t7-") as root:
+            dbp = root / "plugin-data" / "wecom" / "wecom.db"
+            async with PluginTestHost(root) as host:
+                await install_zip(host, zip_path, root / "stage", cfg)
+                for ds_id in ("ds-hidden", "ds-visible", "ds-page-1", "ds-page-2"):
+                    result = await call(host, "wecom_sync", {"dataset_id": ds_id}, "admin-1")
+                    assert data_of(result)["status"] == "succeeded"
+
+                # 隐藏正文既不能命中，也不能经其他字段命中后从摘要泄露
+                hidden = data_of(await call(host, "wecom_search", {
+                    "keyword": "SYNTH-HIDDEN-BODY",
+                }, "reader-hidden"))
+                assert hidden["items"] == []
+                by_sender = data_of(await call(host, "wecom_search", {
+                    "keyword": "sender-visible",
+                }, "reader-hidden"))
+                assert len(by_sender["items"]) == 1
+                assert "SYNTH-HIDDEN-BODY" not in by_sender["items"][0]["summary"]
+                hidden_messages = data_of(await call(host, "wecom_get_messages", {
+                    "roomid": "room-hidden",
+                }, "reader-hidden"))
+                assert "text" not in hidden_messages["items"][0]["fields"]
+
+                # 授权正文可正常搜索；只有显式空数组或合法数组才产生阅读范围
+                visible = data_of(await call(host, "wecom_search", {
+                    "keyword": "SYNTH-VISIBLE-BODY",
+                }, "reader-all"))
+                assert len(visible["items"]) == 1
+                assert "SYNTH-VISIBLE-BODY" in visible["items"][0]["summary"]
+                one = data_of(await call(host, "wecom_search", {}, "reader-one"))
+                assert [i["roomid"] for i in one["items"]] == ["room-visible"]
+                assert_denied(await call(
+                    host, "wecom_get_messages", {"roomid": "room-other"}, "reader-one",
+                ))
+                for uid in ("invalid-string", "invalid-missing", "invalid-item"):
+                    assert_denied(await call(host, "wecom_search", {}, uid))
+                    assert_denied(await call(
+                        host, "wecom_get_messages", {"roomid": "room-visible"}, uid,
+                    ))
+
+                # 跨企业同时间同 msgid：搜索与会话读取均逐页无重漏
+                def keys(items):
+                    return [(i["dataset_id"], i["corpid"], i["msgid"]) for i in items]
+
+                full = data_of(await call(host, "wecom_search", {
+                    "page_size": 50,
+                }, "reader-pages"))
+                page1 = data_of(await call(host, "wecom_search", {
+                    "page_size": 1,
+                }, "reader-pages"))
+                assert page1["next_cursor"]
+                page2 = data_of(await call(host, "wecom_search", {
+                    "page_size": 1, "cursor": page1["next_cursor"],
+                }, "reader-pages"))
+                assert keys(page1["items"] + page2["items"]) == keys(full["items"])
+                assert page2["next_cursor"] is None
+
+                full_messages = data_of(await call(host, "wecom_get_messages", {
+                    "roomid": "room-shared", "page_size": 50,
+                }, "reader-pages"))
+                messages1 = data_of(await call(host, "wecom_get_messages", {
+                    "roomid": "room-shared", "page_size": 1,
+                }, "reader-pages"))
+                assert messages1["next_cursor"]
+                messages2 = data_of(await call(host, "wecom_get_messages", {
+                    "roomid": "room-shared", "page_size": 1,
+                    "cursor": messages1["next_cursor"],
+                }, "reader-pages"))
+                assert keys(messages1["items"] + messages2["items"]) == keys(
+                    full_messages["items"]
+                )
+                assert messages2["next_cursor"] is None
+
+            evidence["testing7"] = {
+                "result": "pass",
+                "hidden_text_cannot_match_or_leak_summary": True,
+                "authorized_text_search_ok": True,
+                "invalid_rooms_denied_for_search_and_messages": True,
+                "explicit_empty_and_valid_rooms_ok": True,
+                "cross_corp_search_pagination_complete": True,
+                "cross_corp_messages_pagination_complete": True,
+            }
+    finally:
+        mock.stop()
+
+
 async def main():
     t0 = time.monotonic()
     build_mod = _load_build()
@@ -1011,6 +1151,7 @@ async def main():
         ("Testing 3 权限/并发忙碌/来源撤权/游标失效/启停", scenario_authz_lifecycle),
         ("Testing 5 组合搜索/上下文/断源只读", scenario_search_and_context),
         ("Testing 6 角色隔离/游标安全/撤权/停用", scenario_role_isolation),
+        ("Testing 7 隐藏正文/严格授权/跨企业同名分页", scenario_review_security_regressions),
     ]
     for label, fn in scenarios:
         ev = {}
@@ -1025,7 +1166,7 @@ async def main():
     out_path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
     print("\n=== E2E EVIDENCE ===")
     print(json.dumps(evidence, ensure_ascii=False, indent=2))
-    print(f"\nALL 5 SCENARIO GROUPS PASSED in {evidence['elapsed_seconds']}s")
+    print(f"\nALL 6 SCENARIO GROUPS PASSED in {evidence['elapsed_seconds']}s")
 
 
 if __name__ == "__main__":

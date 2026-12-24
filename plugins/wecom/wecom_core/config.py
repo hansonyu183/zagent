@@ -156,11 +156,19 @@ def parse_settings(raw: dict[str, Any]) -> Settings:
                     continue
                 ds_id = g.get("dataset_id")
                 corpid = g.get("corpid")
-                if isinstance(ds_id, str) and ds_id and isinstance(corpid, str) and corpid:
+                rooms = g.get("rooms")
+                rooms_valid = (
+                    isinstance(rooms, list)
+                    and all(isinstance(room, str) and room for room in rooms)
+                )
+                if (
+                    isinstance(ds_id, str) and ds_id
+                    and isinstance(corpid, str) and corpid and rooms_valid
+                ):
                     cleaned.append({
                         "dataset_id": ds_id,
                         "corpid": corpid,
-                        "rooms": list(_str_list(g.get("rooms"))),
+                        "rooms": list(_str_list(rooms)),
                     })
             read_grants[uid] = cleaned
 
