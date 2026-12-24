@@ -33,3 +33,12 @@ class ExtensionLayout(unittest.TestCase):
                     if "backend" in manifest["entry"]:
                         self.assertIn(folder / manifest["entry"]["backend"], files)
                     self.assertTrue(manifest["sdk"]["version"])
+                    tools = manifest.get("meta", {}).get("tools", [])
+                    if tools:
+                        capabilities = manifest["sdk"]["capabilities"]
+                        self.assertIsInstance(capabilities, list)
+                        self.assertIn("tools", capabilities)
+                        names = [tool["name"] for tool in tools]
+                        self.assertEqual(len(names), len(set(names)))
+                        for tool_name in names:
+                            self.assertTrue(tool_name.isidentifier(), tool_name)
