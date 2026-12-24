@@ -1,0 +1,25 @@
+{
+  "id": "quote",
+  "name": "Quote",
+  "version": "0.1.0",
+  "description": "企微客户群询价报价草稿与人工审价状态机（#215）；报价发送经 wecom 插件 wecom_send 完成",
+  "type": "tool",
+  "entry": {"backend": "main.py"},
+  "dependencies": [],
+  "sdk": {
+    "version": "1.0.0",
+    "capabilities": ["tools"],
+    "secrets": []
+  },
+  "meta": {
+    "tools": [
+      {"name": "quote_create", "description": "为询价消息创建报价草稿（去重、群客户映射校验）"},
+      {"name": "quote_list", "description": "列出本人报价草稿摘要"},
+      {"name": "quote_get", "description": "读取本人报价草稿详情"},
+      {"name": "quote_update", "description": "修改待审/待定价/已驳回草稿"},
+      {"name": "quote_reject", "description": "驳回草稿"},
+      {"name": "quote_confirm", "description": "人工审价通过（待定价禁止确认）"},
+      {"name": "quote_mark_sent", "description": "报价发出后标记已发送"}
+    ]
+  }
+}
