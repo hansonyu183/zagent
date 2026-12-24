@@ -108,7 +108,7 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
 - `targets` 的 `roomid` 必须是已配置 `datasets.scopes` 的子集，**未纳入收录白名单的群不允许出站**（解析时直接剔除）。
 - `wecom_send(roomid, text, kind?, source_key?)`：业务出站唯一入口（报价 / 开单回执复用）。仅放行白名单群；`kind` 限 `message` / `quote` / `order_receipt`；文本超过 1800 字节拒绝（`text_too_long`），不静默截断；消息进入本地 outbox 异步发送，`(source_key, kind)` 唯一去重，缺省 `source_key` 按内容哈希。审计只记调用者、群、类型与字符数，不落正文。
 - `auto_ack: true` 时，调度入库新消息后按群合并回复一条「收到」（按 `run_id + roomid` 去重）；机器人自身的「收到」若被存档不再触发应答，防自循环；只应答启用后新入库的消息，不回放历史。
-- 失败语义：明确失败（连接失败、HTTP 4xx/5xx、企微 errcode 非 0）指数退避重试，5 次后转 `failed` 转人工；**结果不明（超时等）标 `unknown`，不自动重发**，人工核实。`wecom_sync_status` 的 `outbound` 段展示启用状态、目标群与 outbox 各状态计数。
+- 失败语义：明确失败（连接失败、HTTP 4xx/5xx、企微 errcode 非 0）指数退避重试，5 次后转 `failed` 转人工；**结果不明（超时等）标 `unknown`，不自动重发**，人工核实。`wecom_sync_status` 的 `outbound` 段展示启用状态、目标群数量与 outbox 各状态计数（不输出 roomid 与 webhook）。
 - 停用插件即停止调度与出站，无后台任务残留。
 
 ### SDK 直连模式配置示例（`source.type="sdk"`）

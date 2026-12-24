@@ -207,7 +207,7 @@ def make_handlers(rt: _Runtime):
                 "outbound": {
                     "enabled": s.outbound.enabled,
                     "auto_ack": s.outbound.auto_ack,
-                    "rooms": [t.roomid for t in s.outbound.targets],
+                    "target_count": len(s.outbound.targets),
                     "outbox": rt.store.outbox_summary(),
                 },
             })
