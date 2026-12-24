@@ -1,0 +1,94 @@
+"""order 插件离线单元回归（#218，合成数据）。
+
+运行：PYTHONUTF8=1 python -B plugins/order/tests/unit_order.py
+覆盖：去重、待定价禁确认、确认载荷、unknown 禁止重放与人工补录、驳回修改、创建者隔离。
+"""
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from order_core.store import Store  # noqa: E402
+
+CHECKS: list[tuple[str, bool]] = []
+
+
+def check(name: str, ok: bool) -> None:
+    CHECKS.append((name, bool(ok)))
+    print(f"{'PASS' if ok else 'FAIL'} {name}")
+
+
+ITEMS = [{"product_id": "P1", "product": "商品A", "unit": "桶",
+          "quantity": 3, "unit_price": 10.0, "amount": 30.0}]
+NO_PRICE = [{"product_id": "P1", "product": "商品A", "unit": "桶",
+             "quantity": 3, "unit_price": None}]
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="order-unit-") as td:
+        store = Store(str(Path(td) / "order.db"))
+        try:
+            r1 = store.create("u1", "R1", "m1", "C1", ITEMS, "oit:/price", "原文摘要")
+            check("create_pending", r1["status"] == "pending" and r1["draft_id"])
+            check("create_duplicate_no_content",
+                  store.create("u2", "R1", "m1", "C2", ITEMS, "", "") == {"status": "duplicate"})
+
+            did = r1["draft_id"]
+            conf = store.confirm("u1", did)
+            check("confirm_returns_write_payload",
+                  conf["status"] == "approved" and conf["customer_id"] == "C1"
+                  and conf["items"][0]["product_id"] == "P1"
+                  and conf["items"][0]["quantity"] == 3 and conf["roomid"] == "R1")
+            check("confirm_twice_denied", store.confirm("u1", did) is None)
+
+            # 写入结果不明：approved → unknown → 人工核实补录单号；不可直接再确认
+            check("mark_unknown", store.mark_unknown("u1", did)["status"] == "unknown")
+            check("unknown_cannot_confirm", store.confirm("u1", did) is None)
+            check("unknown_cannot_update",
+                  store.update("u1", did, "C1", ITEMS, "", "") is None)
+            w = store.mark_written("u1", did, "SO-001")
+            check("unknown_manual_resolve_done",
+                  w["status"] == "done" and w["order_no"] == "SO-001")
+            check("done_cannot_mark_unknown", store.mark_unknown("u1", did) is None)
+            detail = store.get("u1", did)
+            check("done_detail_order_no", detail["status"] == "done"
+                  and detail["order_no"] == "SO-001")
+
+            # 待定价：禁止确认；补价后可确认并直接写单
+            r2 = store.create("u1", "R1", "m2", "C1", NO_PRICE, "", "")
+            d2 = r2["draft_id"]
+            check("needs_pricing", r2["status"] == "needs_pricing")
+            check("confirm_needs_pricing_blocked",
+                  store.confirm("u1", d2) == {"error": "pricing_required"})
+            check("reject_then_update",
+                  store.reject("u1", d2)["status"] == "rejected"
+                  and store.update("u1", d2, "C1", ITEMS, "oit:/price", "")["status"] == "pending")
+            check("confirm_after_update", store.confirm("u1", d2)["status"] == "approved")
+            check("mark_written_from_approved",
+                  store.mark_written("u1", d2, "SO-002")["status"] == "done")
+
+            # 创建者隔离
+            check("isolation_get", store.get("u2", did) is None)
+            check("isolation_confirm", store.confirm("u2", d2) is None)
+            check("isolation_mark_unknown", store.mark_unknown("u2", did) is None)
+            check("isolation_mark_written", store.mark_written("u2", did, "SO-X") is None)
+            check("isolation_list", store.list("u2") == [] and len(store.list("u1")) == 2)
+            check("list_status_filter",
+                  len(store.list("u1", "done")) == 2 and store.list("u1", "pending") == [])
+        finally:
+            store.close()
+
+    failed = [n for n, ok in CHECKS if not ok]
+    print(f"\ntotal={len(CHECKS)} passed={len(CHECKS) - len(failed)} failed={len(failed)}")
+    if failed:
+        print("FAILED:", ", ".join(failed))
+        return 1
+    print("result: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

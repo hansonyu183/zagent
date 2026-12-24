@@ -1,0 +1,26 @@
+{
+  "id": "order",
+  "name": "Order",
+  "version": "0.1.0",
+  "description": "销售群报单的开单草稿与文员确认状态机（#218）；OIT 写单经 oit_call、群回执经 wecom_send 完成",
+  "type": "tool",
+  "entry": {"backend": "main.py"},
+  "dependencies": [],
+  "sdk": {
+    "version": "1.0.0",
+    "capabilities": ["tools"],
+    "secrets": []
+  },
+  "meta": {
+    "tools": [
+      {"name": "order_create", "description": "为报单消息创建开单草稿（主数据硬校验、去重）"},
+      {"name": "order_list", "description": "列出本人开单草稿摘要"},
+      {"name": "order_get", "description": "读取本人开单草稿详情"},
+      {"name": "order_update", "description": "修改待确认/待定价/已驳回草稿"},
+      {"name": "order_reject", "description": "驳回草稿"},
+      {"name": "order_confirm", "description": "文员确认开单（待定价禁止确认）"},
+      {"name": "order_mark_written", "description": "补录 OIT 单号并标记已开单"},
+      {"name": "order_mark_unknown", "description": "写入结果不明标待核实，禁止自动重放"}
+    ]
+  }
+}
