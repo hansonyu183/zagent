@@ -108,7 +108,12 @@ def _decode_cursor(store: Store, token: str, user_id: str, fp: str, fhash: str) 
             raise AccessDenied()
         if payload.get("u") != user_id or payload.get("s") != fp or payload.get("f") != fhash:
             raise AccessDenied()
-        if not isinstance(payload.get("t"), int) or not isinstance(payload.get("m"), str):
+        if (
+            not isinstance(payload.get("t"), int)
+            or not isinstance(payload.get("m"), str)
+            or not isinstance(payload.get("d"), str)
+            or not isinstance(payload.get("c"), str)
+        ):
             raise AccessDenied()
         return payload
     except AccessDenied:
@@ -117,7 +122,54 @@ def _decode_cursor(store: Store, token: str, user_id: str, fp: str, fhash: str) 
         raise AccessDenied() from None
 
 
-def _summary(payload_json: str, msgtype: str) -> str:
+def _cursor_where(cur: dict) -> tuple[str, tuple]:
+    """生成与 (msgtime, msgid, dataset_id, corpid) 排序一致的后继条件。"""
+    sql = (
+        "(msgtime>? OR (msgtime=? AND msgid>?) "
+        "OR (msgtime=? AND msgid=? AND dataset_id>?) "
+        "OR (msgtime=? AND msgid=? AND dataset_id=? AND corpid>?))"
+    )
+    params = (
+        cur["t"], cur["t"], cur["m"],
+        cur["t"], cur["m"], cur["d"], cur["t"], cur["m"], cur["d"], cur["c"],
+    )
+    return sql, params
+
+
+def _visible_keyword_where(
+    entries: list[tuple[str, str, list[str]]], settings: Settings, keyword: str
+) -> tuple[str, list]:
+    """关键词仅匹配各数据集当前允许查看的顶层持久化字段。"""
+    esc = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{esc}%"
+    branches, params = [], []
+    seen = set()
+    for ds_id, corpid, _ in entries:
+        if (ds_id, corpid) in seen:
+            continue
+        seen.add((ds_id, corpid))
+        ds = settings.dataset(ds_id)
+        if ds is None or ds.corpid != corpid:
+            continue
+        field_clauses = []
+        branch_params = [ds_id, corpid]
+        for field in ds.visible_fields:
+            field_clauses.append(
+                "EXISTS (SELECT 1 FROM json_each(records.payload) AS search_field "
+                "WHERE search_field.key=? AND CAST(search_field.value AS TEXT) LIKE ? ESCAPE '\\')"
+            )
+            branch_params.extend([field, pattern])
+        if field_clauses:
+            branches.append(
+                f"(dataset_id=? AND corpid=? AND ({' OR '.join(field_clauses)}))"
+            )
+            params.extend(branch_params)
+    return ("(" + " OR ".join(branches) + ")") if branches else "0", params
+
+
+def _summary(payload_json: str, msgtype: str, visible_fields: tuple[str, ...]) -> str:
+    if "text" not in visible_fields:
+        return ""
     try:
         data = json.loads(payload_json)
     except Exception:
@@ -128,6 +180,11 @@ def _summary(payload_json: str, msgtype: str) -> str:
     if text:
         return text[:80]
     return f"[{msgtype}]" if msgtype else ""
+
+
+def _visible_fields(settings: Settings, dataset_id: str) -> tuple[str, ...]:
+    ds = settings.dataset(dataset_id)
+    return ds.visible_fields if ds else ()
 
 
 def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
@@ -153,9 +210,9 @@ def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
 
     clauses, cparams = [where_scope], list(params)
     if keyword:
-        clauses.append("payload LIKE ? ESCAPE '\\'")
-        esc = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        cparams.append(f"%{esc}%")
+        visible_where, visible_params = _visible_keyword_where(entries, settings, keyword)
+        clauses.append(visible_where)
+        cparams.extend(visible_params)
     if start is not None:
         clauses.append("msgtime>=?")
         cparams.append(start)
@@ -168,13 +225,14 @@ def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
 
     if cursor_token:
         cur = _decode_cursor(store, cursor_token, user_id, fp, fhash)
-        clauses.append("(msgtime>? OR (msgtime=? AND msgid>?))")
-        cparams.extend([cur["t"], cur["t"], cur["m"]])
+        after_sql, after_params = _cursor_where(cur)
+        clauses.append(after_sql)
+        cparams.extend(after_params)
 
     sql = (
         "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, sender_group, payload "
         f"FROM records WHERE {' AND '.join(clauses)} "
-        "ORDER BY msgtime ASC, msgid ASC LIMIT ?"
+        "ORDER BY msgtime ASC, msgid ASC, dataset_id ASC, corpid ASC LIMIT ?"
     )
     rows = store.query_records(sql, (*cparams, page_size + 1))
     has_more = len(rows) > page_size
@@ -184,6 +242,7 @@ def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
         last = page_rows[-1]
         next_cursor = _encode_cursor(store, {
             "u": user_id, "s": fp, "f": fhash, "t": last["msgtime"], "m": last["msgid"],
+            "d": last["dataset_id"], "c": last["corpid"],
         })
     return {
         "items": [
@@ -194,7 +253,9 @@ def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
                 "msgid": r["msgid"],
                 "msgtime": r["msgtime"],
                 "sender_group": r["sender_group"],
-                "summary": _summary(r["payload"], r["msgtype"]),
+                "summary": _summary(
+                    r["payload"], r["msgtype"], _visible_fields(settings, r["dataset_id"])
+                ),
             }
             for r in page_rows
         ],
@@ -241,12 +302,13 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
 
     if cursor_token:
         cur = _decode_cursor(store, cursor_token, user_id, fp, fhash)
-        clauses.append("(msgtime>? OR (msgtime=? AND msgid>?))")
-        cparams.extend([cur["t"], cur["t"], cur["m"]])
+        after_sql, after_params = _cursor_where(cur)
+        clauses.append(after_sql)
+        cparams.extend(after_params)
         sql = (
             "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, sender_group, payload "
             f"FROM records WHERE {' AND '.join(clauses)} "
-            "ORDER BY msgtime ASC, msgid ASC LIMIT ?"
+            "ORDER BY msgtime ASC, msgid ASC, dataset_id ASC, corpid ASC LIMIT ?"
         )
         rows = store.query_records(sql, (*cparams, page_size + 1))
         has_more = len(rows) > page_size
@@ -254,22 +316,27 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
     elif anchor:
         # 定位同一会话内的锚点消息（显式限定在本会话已授权记录内）
         anchor_rows = store.query_records(
-            f"SELECT msgid, msgtime FROM records WHERE {' AND '.join(clauses)} "
-            "AND msgid=? ORDER BY msgtime ASC, msgid ASC LIMIT 1",
+            f"SELECT msgid, msgtime, dataset_id, corpid FROM records "
+            f"WHERE {' AND '.join(clauses)} AND msgid=? "
+            "ORDER BY msgtime ASC, msgid ASC, dataset_id ASC, corpid ASC LIMIT 1",
             (*cparams, anchor),
         )
         if not anchor_rows:
             raise AccessDenied()  # 跨会话锚点/不存在锚点统一拒绝，不泄露目标信息
-        a_t = anchor_rows[0]["msgtime"]
+        anchor_row = anchor_rows[0]
+        a_t, a_d, a_c = anchor_row["msgtime"], anchor_row["dataset_id"], anchor_row["corpid"]
         forward_sql = (
             "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, sender_group, payload "
             f"FROM records WHERE {' AND '.join(clauses)} "
-            "AND (msgtime>? OR (msgtime=? AND msgid>=?)) "
-            "ORDER BY msgtime ASC, msgid ASC LIMIT ?"
+            "AND (msgtime>? OR (msgtime=? AND msgid>?) "
+            "OR (msgtime=? AND msgid=? AND dataset_id>?) "
+            "OR (msgtime=? AND msgid=? AND dataset_id=? AND corpid>=?)) "
+            "ORDER BY msgtime ASC, msgid ASC, dataset_id ASC, corpid ASC LIMIT ?"
         )
         forward = store.query_records(
             forward_sql,
-            (*cparams, a_t, a_t, anchor, after + 1 + 1),  # after 条正文后 + 探测下一条
+            (*cparams, a_t, a_t, anchor, a_t, anchor, a_d,
+             a_t, anchor, a_d, a_c, after + 1 + 1),  # after 条正文后 + 探测下一条
         )
         # 分离：窗口内最后一条用于判断是否还有更多
         take_after = min(after + 1, len(forward))
@@ -278,16 +345,19 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
         before_rows = store.query_records(
             f"SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, sender_group, payload "
             f"FROM records WHERE {' AND '.join(clauses)} "
-            "AND (msgtime<? OR (msgtime=? AND msgid<?)) "
-            "ORDER BY msgtime DESC, msgid DESC LIMIT ?",
-            (*cparams, a_t, a_t, anchor, before),
+            "AND (msgtime<? OR (msgtime=? AND msgid<?) "
+            "OR (msgtime=? AND msgid=? AND dataset_id<?) "
+            "OR (msgtime=? AND msgid=? AND dataset_id=? AND corpid<?)) "
+            "ORDER BY msgtime DESC, msgid DESC, dataset_id DESC, corpid DESC LIMIT ?",
+            (*cparams, a_t, a_t, anchor, a_t, anchor, a_d,
+             a_t, anchor, a_d, a_c, before),
         )
         page_rows = list(reversed(before_rows)) + forward_page
     else:
         sql = (
             "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, sender_group, payload "
             f"FROM records WHERE {' AND '.join(clauses)} "
-            "ORDER BY msgtime ASC, msgid ASC LIMIT ?"
+            "ORDER BY msgtime ASC, msgid ASC, dataset_id ASC, corpid ASC LIMIT ?"
         )
         rows = store.query_records(sql, (*cparams, page_size + 1))
         has_more = len(rows) > page_size
@@ -298,6 +368,7 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
         last = page_rows[-1]
         next_cursor = _encode_cursor(store, {
             "u": user_id, "s": fp, "f": fhash, "t": last["msgtime"], "m": last["msgid"],
+            "d": last["dataset_id"], "c": last["corpid"],
         })
 
     items = []
