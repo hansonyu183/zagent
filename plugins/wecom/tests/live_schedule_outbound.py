@@ -36,6 +36,7 @@ from qwenpaw.plugins.testing import PluginTestHost  # noqa: E402
 PLUGIN_VERSION = "0.4.0"
 DS_ID = lw.DS_ID
 SYNC_USER = lw.SYNC_USER
+SEND_USER = "live-send-only-synth"
 
 
 async def status(host):
@@ -106,6 +107,7 @@ async def run_live(args) -> dict:
                 },
             }],
             "sync_grants": {SYNC_USER: [DS_ID]},
+            "send_grants": {SEND_USER: [roomid]},
             "schedule": {"enabled": True, "interval_seconds": 5, "max_backoff_seconds": 60},
             "outbound": {
                 "enabled": True, "auto_ack": True,
@@ -142,12 +144,15 @@ async def run_live(args) -> dict:
             ev["checks"]["status_output_sanitized"] = True
             ev["counts"]["initial_rows"] = len(rows0)
 
-            # 2. wecom_send 负例：白名单外群统一拒绝、超长拒绝不截断
+            # 2. wecom_send 负例：同步权不授予发送权、白名单外群拒绝、超长不截断
+            no_send_grant = await lw.call(host, "wecom_send",
+                                          {"roomid": roomid, "text": "不应发送"}, SYNC_USER)
+            assert no_send_grant.is_error and lw.text_of(no_send_grant) == lw.DENIED_TEXT
             denied = await lw.call(host, "wecom_send",
                                    {"roomid": "room-not-configured", "text": "x"}, SYNC_USER)
             assert denied.is_error and lw.text_of(denied) == lw.DENIED_TEXT
             too_long = await lw.call(host, "wecom_send",
-                                     {"roomid": roomid, "text": "长" * 700}, SYNC_USER)
+                                     {"roomid": roomid, "text": "长" * 700}, SEND_USER)
             assert too_long.is_error and lw.data_of(too_long)["error_code"] == "text_too_long"
             ev["checks"]["send_whitelist_denied_and_too_long_rejected"] = True
 
@@ -156,21 +161,34 @@ async def run_live(args) -> dict:
             q1 = await lw.call(host, "wecom_send", {
                 "roomid": roomid, "text": out_text,
                 "kind": "message", "source_key": "live-out-001",
-            }, SYNC_USER)
+            }, SEND_USER)
             assert not q1.is_error and lw.data_of(q1)["status"] == "queued"
             q2 = await lw.call(host, "wecom_send", {
                 "roomid": roomid, "text": out_text,
                 "kind": "message", "source_key": "live-out-001",
-            }, SYNC_USER)
+            }, SEND_USER)
             assert lw.data_of(q2)["status"] == "duplicate", "same business key must dedup"
             deadline = time.monotonic() + 60
+            delivered = None
             while time.monotonic() < deadline:
-                sd, _ = await status(host)
-                if sd["outbound"]["outbox"].get("sent", 0) >= 1:
+                result = await lw.call(host, "wecom_send_status", {
+                    "roomid": roomid, "kind": "message", "source_key": "live-out-001",
+                }, SEND_USER)
+                assert not result.is_error
+                delivered = lw.data_of(result)
+                if delivered["status"] == "sent":
                     break
+                assert delivered["status"] in {"pending", "sending"}
                 await asyncio.sleep(2)
-            assert sd["outbound"]["outbox"].get("sent", 0) >= 1, "business send not sent in 60s"
+            assert delivered and delivered["status"] == "sent", "business send not sent in 60s"
+            q3 = await lw.call(host, "wecom_send", {
+                "roomid": roomid, "text": out_text,
+                "kind": "message", "source_key": "live-out-001",
+            }, SEND_USER)
+            assert lw.data_of(q3)["status"] == "duplicate"
+            assert lw.data_of(q3)["delivery_status"] == "sent"
             ev["checks"]["wecom_send_real_robot_sent_and_dedup"] = True
+            ev["checks"]["independent_send_grant_and_controlled_status"] = True
 
             # 4. 增量：新消息自动入库 + 机器人自动回「收到」（无人工触发）
             print(
