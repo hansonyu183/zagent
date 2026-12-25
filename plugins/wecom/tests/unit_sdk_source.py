@@ -350,7 +350,7 @@ async def test_real_host_and_real_dll_negative(dll: Path, tmp: Path, evidence: d
     with _temp_root("wecom-sdk-neg-") as root:
         async with PluginTestHost(root) as host:
             res = await host.install(plugin_dir, config=cfg)
-            assert res.ok and res.version == "0.2.0", res
+            assert res.ok and res.version == "0.4.0", res
 
             r = await host.call_tool("wecom_sync", {"dataset_id": "ds-live-neg"}, user_id="smoke-admin")
             assert r.is_error is False, f"同步工具不应抛 internal_error: {r}"
@@ -378,7 +378,7 @@ async def test_real_host_and_real_dll_negative(dll: Path, tmp: Path, evidence: d
             assert not cur_rows or cur_rows[0][0] == "0", cur_rows
 
             evidence["real_host_sdk_source_negative"] = {
-                "plugin_version": "0.2.0",
+                "plugin_version": "0.4.0",
                 "status": d["status"],
                 "failed_stage": d["failed_stage"],
                 "error_code": d["error_code"],

@@ -284,21 +284,16 @@ def test_outbound(tmp: Path) -> None:
         asyncio.run(sender.flush())
         check("outbound_replay_no_new_post", len(posts) == 2)
 
-        # 业务错误码失败：重试退避，超上限转 failed
+        # 报价/回执明确失败：直接转人工，不套用通用自动重试
         response_box[0] = (200, '{"errcode":40001}')
         store.enqueue_outbox("q2", "quote", "R1", "商品B 单价 20 元")
+        before = len(posts)
         asyncio.run(sender.flush())
-        entries = [e for e in store.due_outbox(int(time.time() * 1000) + 10**12)]
-        q2 = [e for e in entries if e["source_key"] == "q2"]
-        check("outbound_errcode_retry_pending",
-              len(q2) == 1 and q2[0]["status"] == "pending" and q2[0]["attempts"] == 1
-              and q2[0]["next_retry_at"] > int(time.time() * 1000))
-        store.mark_outbox([q2[0]["id"]], "pending", attempts=4, next_retry_at=0)
+        q2 = store.get_outbox("q2", "quote", "R1")
+        check("outbound_business_failure_not_retried",
+              q2["status"] == "failed" and q2["attempts"] == 1)
         asyncio.run(sender.flush())
-        q2 = [e for e in store.due_outbox(int(time.time() * 1000) + 10**12)
-              if e["source_key"] == "q2"]
-        check("outbound_max_attempts_failed", not q2
-              and store.outbox_summary().get("failed", 0) >= 2)
+        check("outbound_failed_business_no_new_post", len(posts) == before + 1)
 
         # 结果不明（超时）：标 unknown，不再自动重发
         response_box[0] = (None, "")
@@ -309,11 +304,31 @@ def test_outbound(tmp: Path) -> None:
         asyncio.run(sender.flush())
         check("outbound_unknown_not_retried", len(posts) == before + 1)
 
+        # 停机时正在发送的记录恢复为 unknown，重启不得自动重发
+        response_box[0] = (200, '{"errcode":0}')
+        store.enqueue_outbox("q-restart", "order_receipt", "R1", "合成回执")
+        restart_entry = store.get_outbox("q-restart", "order_receipt", "R1")
+        store.mark_outbox([restart_entry["id"]], "sending")
+        restarted = OutboundSender(lambda: store, lambda: settings_box[0],
+                                   lambda ref: "http://127.0.0.1/wh?key=SECRET", http_post=fake_post)
+        before = len(posts)
+
+        async def restart_once():
+            restarted.start()
+            await asyncio.sleep(0)
+            restarted.stop()
+
+        asyncio.run(restart_once())
+        recovered = store.get_outbox("q-restart", "order_receipt", "R1")
+        check("outbound_restart_recovers_sending_unknown", recovered["status"] == "unknown")
+        asyncio.run(restarted.flush())
+        check("outbound_restart_does_not_replay", len(posts) == before)
+
         # 停用后不再发送
         settings_box[0] = make_settings(outbound={"enabled": False})
         store.enqueue_outbox("q4", "quote", "R1", "商品D 单价 40 元")
         asyncio.run(sender.flush())
-        check("outbound_disabled_no_send", len(posts) == before + 1)
+        check("outbound_disabled_no_send", len(posts) == before)
     finally:
         store.close()
 
