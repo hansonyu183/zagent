@@ -1,7 +1,7 @@
 """order 插件宿主端到端（#218）：真实 PluginTestHost + 发布 zip + 独立 mode=ro 回读。
 
-合成数据，无真实企微/OIT。验证安装、八工具公开入口、明细硬校验、去重、状态机、
-unknown 禁止重放与人工补录、身份隔离。
+合成数据，无真实企微/OIT。验证安装、九工具公开入口、明细硬校验、去重、状态机、
+报价冲突重新确认、unknown 禁止重放与人工补录、身份隔离。
 
 运行（QwenPaw Desktop 自带 Python 3.11）：
   PYTHONUTF8=1 "$PY" -B plugins/order/tests/e2e_order.py
@@ -40,11 +40,13 @@ from qwenpaw.plugins.archive import find_plugin_root, safe_extract_zip  # noqa: 
 from qwenpaw.plugins.testing import PluginTestHost  # noqa: E402
 
 DENIED = '{"error": "access_denied"}'
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 ROOM = "room-synth-sales"
 U1, U2 = "clerk-synth-1", "clerk-synth-2"
 ITEMS = [{"product_id": "P1", "product": "商品A", "unit": "桶",
           "quantity": 3, "unit_price": 10.0, "amount": 30.0}]
+QUOTE_ITEMS = [{"product_id": "P-RAW", "product": "商品RAW", "spec": "SPEC-RAW",
+                "unit_price": "12.3400", "buckets": 3}]
 
 
 def build_zip() -> Path:
@@ -98,6 +100,11 @@ async def run() -> dict:
                 [{"product_id": "P1", "product": "商品A", "unit": "桶", "quantity": 0}],
                 [{"product_id": "P1", "product": "商品A", "unit": "桶", "quantity": -2}],
                 [{"product_id": "P1", "product": "商品A", "quantity": 3}],
+                [dict(QUOTE_ITEMS[0], buckets=0)],
+                [dict(QUOTE_ITEMS[0], buckets=251)],
+                [dict(QUOTE_ITEMS[0], buckets=True)],
+                [dict(QUOTE_ITEMS[0], unit_price=12.34)],
+                QUOTE_ITEMS + QUOTE_ITEMS,
                 [],
             ):
                 r = await call("order_create", {
@@ -166,6 +173,35 @@ async def run() -> dict:
                                                   "order_no": "SO-002"}, U1)
             assert data_of(r)["status"] == "done"
             checks["pricing_reject_update_write_flow"] = True
+
+            # 单商品按报价开单：数量不是必填桶数，原始价格字符串不得舍入
+            r = await call("order_create", {
+                "roomid": ROOM, "source_msgid": "m3-quote", "customer_id": "C-RAW",
+                "items": QUOTE_ITEMS, "price_basis": "oit:/eba/v_bb/quote@synth"}, U1)
+            d3 = data_of(r)
+            assert not r.is_error and d3["status"] == "pending"
+            r = await call("order_confirm", {"draft_id": d3["draft_id"]}, U1)
+            conf3 = data_of(r)
+            assert conf3["oit_values"] == {
+                "customerId": "C-RAW", "productId": "P-RAW", "spec": "SPEC-RAW",
+                "unitPriceYuan": "12.3400", "buckets": 3,
+            }
+            checks["quote_form_preserves_raw_oit_values"] = True
+
+            # 价格/规格冲突：作废旧确认，重新询价并再次人工确认，禁止重放旧载荷
+            r = await call("order_mark_quote_conflict", {"draft_id": d3["draft_id"]}, U1)
+            assert data_of(r)["status"] == "needs_pricing"
+            r = await call("order_confirm", {"draft_id": d3["draft_id"]}, U1)
+            assert r.is_error and data_of(r)["error"] == "pricing_required"
+            fresh_items = [dict(QUOTE_ITEMS[0], unit_price="12.3500")]
+            r = await call("order_update", {
+                "draft_id": d3["draft_id"], "customer_id": "C-RAW", "items": fresh_items,
+                "price_basis": "oit:/eba/v_bb/quote@synth-fresh"}, U1)
+            assert data_of(r)["status"] == "pending"
+            r = await call("order_confirm", {"draft_id": d3["draft_id"]}, U1)
+            conf3_fresh = data_of(r)
+            assert conf3_fresh["oit_values"]["unitPriceYuan"] == "12.3500"
+            checks["quote_conflict_requires_requote_and_confirmation"] = True
 
             # 列表筛选与详情
             r = await call("order_list", {"status": "done"}, U1)

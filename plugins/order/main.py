@@ -1,7 +1,7 @@
 """QwenPaw 插件 order 入口（#218 开单模块）。
 
 工具：order_create / order_list / order_get / order_update / order_reject /
-order_confirm / order_mark_written / order_mark_unknown。
+order_confirm / order_mark_written / order_mark_unknown / order_mark_quote_conflict。
 OIT 写单由 Agent 在 order_confirm 后按文员 SOP 经 oit_call 执行；
 群回执经 wecom 插件 wecom_send（kind="order_receipt"，source_key=报单消息 msgid）。
 本插件不直连 OIT、不直连 webhook。
@@ -41,10 +41,10 @@ def _uid(ctx) -> str | None:
 
 
 def _valid_items(value) -> list[dict] | None:
-    """每条明细硬校验：OIT product_id / product / unit / quantity 必填。
+    """完整明细或单商品报价简式输入；两种形式不得混用。
 
-    product_id 非空 = 商品已唯一命中 OIT 主数据；unit 必须是 OIT 商品单位（由 Agent 换算后填入）。
-    unit_price 为数值或 None（待人工定价）；amount 可选数值。
+    完整明细要求 product_id / product / unit / 正数 quantity。报价简式仅允许一个商品，
+    要求 spec、unitPriceYuan 原字符串和 1–250 的整数 buckets；quantity 不能代替 buckets。
     """
     if not isinstance(value, list) or not 1 <= len(value) <= 50:
         return None
@@ -52,26 +52,56 @@ def _valid_items(value) -> list[dict] | None:
     for raw in value:
         if not isinstance(raw, dict):
             return None
-        if any(k not in {"product_id", "product", "unit", "quantity", "unit_price", "amount"}
-               for k in raw):
+        allowed = {
+            "product_id", "product", "unit", "spec", "quantity", "unit_price", "amount", "buckets",
+        }
+        if any(k not in allowed for k in raw):
             return None
-        for key in ("product_id", "product", "unit"):
+        for key in ("product_id", "product"):
             if not isinstance(raw.get(key), str) or not raw[key].strip():
                 return None
+        buckets = raw.get("buckets")
+        if buckets is not None and (
+            isinstance(buckets, bool) or not isinstance(buckets, int) or not 1 <= buckets <= 250
+        ):
+            return None
+        unit = raw.get("unit")
+        if buckets is None and (not isinstance(unit, str) or not unit.strip()):
+            return None
+        if unit is not None and (not isinstance(unit, str) or not unit.strip()):
+            return None
+        spec = raw.get("spec")
+        if spec is not None and (not isinstance(spec, str) or not spec.strip()):
+            return None
+        if buckets is not None and not isinstance(spec, str):
+            return None
         quantity = raw.get("quantity")
-        if isinstance(quantity, bool) or not isinstance(quantity, (int, float)) or quantity <= 0:
-            return None  # 数量缺失/非正数不允许开单
+        if quantity is not None and (
+            isinstance(quantity, bool) or not isinstance(quantity, (int, float)) or quantity <= 0
+        ):
+            return None
+        if buckets is None and quantity is None:
+            return None
         price = raw.get("unit_price")
-        if price is not None and (isinstance(price, bool) or not isinstance(price, (int, float))):
+        if isinstance(price, str):
+            if not price.strip():
+                return None
+        elif price is not None and (
+            isinstance(price, bool) or not isinstance(price, (int, float))
+        ):
+            return None
+        if buckets is not None and not isinstance(price, str):
             return None
         amount = raw.get("amount")
         if amount is not None and (isinstance(amount, bool) or not isinstance(amount, (int, float))):
             return None
         items.append({
-            "product_id": raw["product_id"].strip(),
-            "product": raw["product"].strip(), "unit": raw["unit"].strip(),
-            "quantity": quantity, "unit_price": price, "amount": amount,
+            "product_id": raw["product_id"].strip(), "product": raw["product"].strip(),
+            "unit": unit.strip() if isinstance(unit, str) else None, "spec": spec,
+            "quantity": quantity, "unit_price": price, "amount": amount, "buckets": buckets,
         })
+    if any(item["buckets"] is not None for item in items) and len(items) != 1:
+        return None
     return items
 
 
@@ -113,7 +143,7 @@ def make_handlers(rt: _Runtime):
             if items is None:
                 return _json_result({
                     "error": "items_invalid",
-                    "hint": "每条明细必须含 OIT product_id、商品名、OIT 单位与正数数量；歧义请转人工",
+                    "hint": "完整明细需 OIT product_id、商品名、单位与正数数量；单商品报价简式需 spec、原始价格字符串和 1–250 整数桶数",
                 }, is_error=True)
             if not _ready():
                 return _json_result({"error": "plugin_not_ready"}, is_error=True)
@@ -241,11 +271,12 @@ def make_handlers(rt: _Runtime):
             _simple(lambda uid, did: rt.store.reject(uid, did)),
             _simple(lambda uid, did: rt.store.confirm(uid, did), allow_error=True),
             mark_written_handler,
-            _simple(lambda uid, did: rt.store.mark_unknown(uid, did)))
+            _simple(lambda uid, did: rt.store.mark_unknown(uid, did)),
+            _simple(lambda uid, did: rt.store.mark_quote_conflict(uid, did)))
 
 
 TOOL_DEFS = [
-    ("order_create", "为销售报单消息创建开单草稿。客户须唯一命中 OIT（customer_id），每条明细须含 OIT product_id、OIT 单位与正数数量；按 (roomid, source_msgid) 去重。",
+    ("order_create", "为销售报单消息创建开单草稿。支持完整明细，或单商品 spec + unitPriceYuan 原字符串 + 1–250 整数 buckets 的报价简式；按 (roomid, source_msgid) 去重。",
      {
          "roomid": {"type": "string"},
          "source_msgid": {"type": "string"},
@@ -268,11 +299,13 @@ TOOL_DEFS = [
      }, ["draft_id", "customer_id", "items"]),
     ("order_reject", "驳回待确认/待定价草稿，之后可修改重新提交。",
      {"draft_id": {"type": "string"}}, ["draft_id"]),
-    ("order_confirm", "文员确认开单。待人工定价草稿禁止确认。返回写单载荷（客户+明细），随后按文员 SOP 经 oit_call 写 OIT 销售订单。",
+    ("order_confirm", "文员确认开单。待人工定价草稿禁止确认。返回写单载荷；报价简式返回未经舍入的 oit_values，随后按文员 SOP 经 oit_call 写 OIT 销售订单。",
      {"draft_id": {"type": "string"}}, ["draft_id"]),
     ("order_mark_written", "写单成功或结果不明经人工核实后，补录 OIT 单号并标记已开单（approved/unknown 可操作）。",
      {"draft_id": {"type": "string"}, "order_no": {"type": "string"}}, ["draft_id", "order_no"]),
     ("order_mark_unknown", "OIT 写入结果不明时标记待核实（仅 approved 可操作）；禁止自动重放，人工核实后 order_mark_written 补录。",
+     {"draft_id": {"type": "string"}}, ["draft_id"]),
+    ("order_mark_quote_conflict", "OIT 返回价格或规格冲突时作废旧确认并转为待定价；必须重新询价、更新草稿并再次人工确认，禁止重放旧写单载荷。",
      {"draft_id": {"type": "string"}}, ["draft_id"]),
 ]
 

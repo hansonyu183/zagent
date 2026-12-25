@@ -25,6 +25,8 @@ ITEMS = [{"product_id": "P1", "product": "商品A", "unit": "桶",
           "quantity": 3, "unit_price": 10.0, "amount": 30.0}]
 NO_PRICE = [{"product_id": "P1", "product": "商品A", "unit": "桶",
              "quantity": 3, "unit_price": None}]
+QUOTE_ITEMS = [{"product_id": "P-RAW", "product": "商品RAW", "spec": "SPEC-RAW",
+                "unit_price": "12.3400", "buckets": 3}]
 
 
 def main() -> int:
@@ -70,12 +72,34 @@ def main() -> int:
             check("mark_written_from_approved",
                   store.mark_written("u1", d2, "SO-002")["status"] == "done")
 
+            # 单商品按报价开单：原始 spec / unitPriceYuan / buckets 直接进入 OIT values
+            r3 = store.create("u1", "R1", "m3-quote", "C-RAW", QUOTE_ITEMS,
+                              "oit:/eba/v_bb/quote@synth", "合成报单")
+            conf3 = store.confirm("u1", r3["draft_id"])
+            check("quote_form_confirm_preserves_raw_oit_values", conf3.get("oit_values") == {
+                "customerId": "C-RAW", "productId": "P-RAW", "spec": "SPEC-RAW",
+                "unitPriceYuan": "12.3400", "buckets": 3,
+            })
+            mark_conflict = getattr(store, "mark_quote_conflict", None)
+            conflict = mark_conflict("u1", r3["draft_id"]) if mark_conflict else None
+            check("quote_conflict_requires_new_price",
+                  conflict is not None and conflict["status"] == "needs_pricing")
+            check("quote_conflict_cannot_replay_approved_write",
+                  store.confirm("u1", r3["draft_id"]) == {"error": "pricing_required"})
+            fresh_items = [dict(QUOTE_ITEMS[0], unit_price="12.3500")]
+            store.update("u1", r3["draft_id"], "C-RAW", fresh_items,
+                         "oit:/eba/v_bb/quote@synth-fresh", "重新询价")
+            conf3_fresh = store.confirm("u1", r3["draft_id"])
+            check("quote_conflict_fresh_price_requires_and_gets_new_confirmation",
+                  conf3_fresh is not None
+                  and conf3_fresh["oit_values"]["unitPriceYuan"] == "12.3500")
+
             # 创建者隔离
             check("isolation_get", store.get("u2", did) is None)
             check("isolation_confirm", store.confirm("u2", d2) is None)
             check("isolation_mark_unknown", store.mark_unknown("u2", did) is None)
             check("isolation_mark_written", store.mark_written("u2", did, "SO-X") is None)
-            check("isolation_list", store.list("u2") == [] and len(store.list("u1")) == 2)
+            check("isolation_list", store.list("u2") == [] and len(store.list("u1")) == 3)
             check("list_status_filter",
                   len(store.list("u1", "done")) == 2 and store.list("u1", "pending") == [])
         finally:
@@ -91,4 +115,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

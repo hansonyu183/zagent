@@ -15,6 +15,7 @@
 ```
 pending / needs_pricing → approved → done（记单号）
 pending / needs_pricing → rejected →（修改后）pending / needs_pricing
+approved → needs_pricing（价格或规格冲突，重新询价并再次确认）
 approved → unknown（写入结果不明，禁止自动重放）→ done（人工核实补录单号）
 ```
 
@@ -25,13 +26,16 @@ approved → unknown（写入结果不明，禁止自动重放）→ done（人�
 
 | 工具 | 作用 |
 | --- | --- |
-| `order_create` | 建开单草稿；`customer_id` 必填（客户唯一命中）；每条明细必须含 OIT `product_id`、商品名、OIT `unit`、正数 `quantity`；`unit_price` 空 = 待人工定价 |
+| `order_create` | 建开单草稿；完整明细要求 OIT `product_id`、商品名、`unit`、正数 `quantity`；单商品报价简式要求 `spec`、`unit_price` 原字符串与 1–250 整数 `buckets`；`unit_price` 空 = 待人工定价 |
 | `order_list` / `order_get` | 本人草稿摘要（可状态筛选）/ 详情 |
 | `order_update` | 修改待确认 / 待定价 / 已驳回草稿 |
 | `order_reject` | 驳回，可改后重新提交 |
-| `order_confirm` | 文员确认 → `approved`，返回写单载荷（客户 + 明细 + 备注） |
+| `order_confirm` | 文员确认 → `approved`，返回写单载荷；报价简式另返回原始 `oit_values`，可直接作为 BB 创建的 `values` |
 | `order_mark_written` | 补录 OIT 单号 → `done`（`approved` / `unknown` 可操作） |
 | `order_mark_unknown` | 写入结果不明 → `unknown`，禁止自动重放 |
+| `order_mark_quote_conflict` | 价格或规格冲突 → `needs_pricing`，作废旧确认；重新询价更新后必须再次人工确认 |
+
+报价简式一次只允许一个客户、一个产品。`buckets` 只能来自明确桶数，不得把业务 `quantity` 直接当成桶数；多品项或单位换算不明确时继续使用完整明细，无法确定则转人工。展示舍入值不得覆盖 OIT 的 `spec` / `unitPriceYuan` 原字符串。
 
 ## 文员开单 SOP（待确认）
 

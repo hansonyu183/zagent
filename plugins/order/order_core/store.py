@@ -138,13 +138,22 @@ class Store:
                 (int(time.time() * 1000), draft_id),
             )
             self._conn.commit()
-            return {
+            items = json.loads(row["items"])
+            result = {
                 "status": "approved", "draft_id": draft_id,
                 "roomid": row["roomid"], "source_msgid": row["source_msgid"],
                 "customer_id": row["customer_id"],
-                "items": json.loads(row["items"]),
+                "items": items,
                 "note": row["note"],
             }
+            if len(items) == 1 and items[0].get("buckets") is not None:
+                item = items[0]
+                result["oit_values"] = {
+                    "customerId": row["customer_id"], "productId": item["product_id"],
+                    "spec": item["spec"], "unitPriceYuan": item["unit_price"],
+                    "buckets": item["buckets"],
+                }
+            return result
 
     def mark_written(self, owner: str, draft_id: str, order_no: str) -> Optional[dict]:
         """approved → done（写单成功）；unknown → done（人工核实后补录单号）。"""
@@ -162,6 +171,10 @@ class Store:
     def mark_unknown(self, owner: str, draft_id: str) -> Optional[dict]:
         """OIT 写入结果不明：标 unknown，禁止自动重放，等待人工核实。"""
         return self._transition(owner, draft_id, {"approved"}, "unknown")
+
+    def mark_quote_conflict(self, owner: str, draft_id: str) -> Optional[dict]:
+        """服务端报价/规格冲突：作废旧确认，必须重新询价并再次人工确认。"""
+        return self._transition(owner, draft_id, {"approved"}, "needs_pricing")
 
     def _transition(self, owner: str, draft_id: str,
                     allowed: set[str], target: str) -> Optional[dict]:
