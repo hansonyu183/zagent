@@ -16,13 +16,23 @@ class LabTest(unittest.TestCase):
     @patch.object(sys, "platform", "darwin")
     @patch.object(subprocess, "check_output")
     def test_missing_or_wrong_volume(self, info):
-        info.side_effect = [FileNotFoundError(), plistlib.dumps({
-            "VolumeUUID": "different", "MountPoint": str(lab.MOUNT), "Internal": False,
-        })]
+        info.side_effect = FileNotFoundError()
         with self.assertRaises(FileNotFoundError):
             lab.storage()
-        with self.assertRaises(RuntimeError):
-            lab.storage()
+        info.side_effect = None
+        volume = {"VolumeUUID": lab.UUID, "MountPoint": str(lab.MOUNT), "Internal": False}
+        for change in ({"VolumeUUID": "different"}, {"MountPoint": "/tmp"}, {"Internal": True}):
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, "invalid ESSD"):
+                info.return_value = plistlib.dumps(volume | change)
+                lab.storage()
+
+    @patch.object(subprocess, "check_output")
+    def test_system_temp_without_volume_probe(self, info):
+        for platform, ci in (("darwin", "true"), ("linux", "false")):
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform), \
+                    patch.dict(os.environ, CI=ci):
+                self.assertEqual(lab.storage(), Path("/tmp").resolve(strict=True))
+        info.assert_not_called()
 
     def test_lifecycle(self):
         base = lab.storage()
