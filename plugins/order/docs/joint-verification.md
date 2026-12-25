@@ -36,11 +36,12 @@ PYTHONUTF8=1 "$PY" -B plugins/order/tests/dryrun_order.py
 
 ## L3 半真实联验前置条件
 
-- [ ] 真实同版 `contracts/manifest.json`、`contracts/oit.openapi.json` 与登录返回的 `resources/operations`（quote 权限映射的真实契约证据）；
-- [ ] 文员本人操作员 OIT 授权在测试租户可用（#189），报价及按报价开单接口已上线；
+- [x] 真实同版 `contracts/manifest.json`、`oit.openapi.json`（model-38，已存于 `working files/contracts-model38/`）；登录可用权限内只读接口已验证；
+- [x] 真实 OIT 凭证可用（只读已实测）；报价接口已上线且取价已在 #215 真实联验验证；**按报价开单的真实写入仍未验证**；
+- [x] 系统层开单规则已通过只读研究提取（见 [开单规则研究](oit-bb-study.md)：BB 状态机、create/quote 契约、数量双轨、价格多轨与精度分离）；**访谈不再是技术规则的阻塞项**；
 - [ ] 真实客户/商品主数据各选 1–2 条脱敏样例，口语单位换算关系书面确认；
 - [ ] 企微测试群 + `wecom` 插件 `datasets`/`schedule`/`outbound.targets` 配置（#210/#211/#212）；
-- [ ] 文员书面 SOP 已确认（访谈提纲见 `docs/sop-interview.md`）。
+- [ ] 文员书面 SOP 已确认（访谈提纲见 `docs/sop-interview.md`）。**SOP 待确认范围已收窄**：系统规则无需访谈，仅剩文员操作习惯、审批分工、回执话术等非系统事项；服务端 create 冲突判定逻辑无脚本读取权限，只能 L4 实测。
 
 L3 执行步骤（写单前停止）：
 
