@@ -37,13 +37,13 @@ class Plugin:
         for name, description, fields, required in [
             (
                 "oit_apis",
-                "查找本人可用的 OIT 接口。detail 返回契约结构。",
+                '查找本人可用的 OIT 接口。客户报价用 path="/quote" 检索。detail 返回契约结构。',
                 dict(keyword="string", module="string", path="string", detail="boolean"),
                 [],
             ),
             (
                 "oit_call",
-                "调用已授权 OIT 相对路径，如 /sup/v_ab/by-number/AB-1。写入结果不明时禁止重放。",
+                "调用已授权 OIT 相对路径。报价只读，按报价开单须确认后将返回的 data 原样加整数 buckets 作为 values。价格或规格变化需重新报价确认。写入结果不明时禁止重放。",
                 dict(method="string", path="string", query="object", body="object"),
                 ["method", "path"],
             ),

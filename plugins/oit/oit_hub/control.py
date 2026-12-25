@@ -190,6 +190,18 @@ class Control:
                 )
             self.check_version(response, self.config["url"], self.model)
             if not response.is_success:
+                if response.status_code == 409 and method == "POST" and isinstance(body, dict):
+                    values = body.get("values")
+                    if (
+                        body.get("action") == "create"
+                        and isinstance(values, dict)
+                        and {"unitPriceYuan", "spec", "buckets"} <= values.keys()
+                    ):
+                        error = response.json()
+                        if isinstance(error, dict) and error.get("errorKey") == "conflict":
+                            raise Refused(
+                                "开单冲突，请核对订单并重新报价、确认规格和价格，禁止自动重放"
+                            )
                 raise RemoteError(response.status_code)
             return response.json()
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):

@@ -35,12 +35,15 @@ class OIT:
     def grant(self, ledger, op, expired=False):
         now = datetime.now(UTC)
         gid = ledger + "-" + op
-        resources = {"voucher-type-AB": dict(read=True, write=True, operations={"query": True, "get": True, "send": True})}
-        if op != "two":
-            resources["voucher-type-BB"] = dict(read=True, write=True, operations={"create": True})
-            resources["cash:ledger:cash:flows"] = dict(
-                read=True, write=False, operations={"query": True}
+        entries = {
+            "sup/v_ab": dict(
+                read=True, write=True, operations={"query": True, "get": True, "send": True}
             )
+        }
+        books = {}
+        if op != "two":
+            entries["eba/v_bb"] = dict(read=True, write=True, operations={"create": True})
+            books["flows"] = "A"
         grant = dict(
             token="sensitive-short-" + gid,
             csrfToken="sensitive-csrf",
@@ -52,7 +55,8 @@ class OIT:
             operator=dict(id=op, name=op),
             ledger=dict(id=ledger, name=ledger),
             routes={"voucher:AB": "sup/v_ab", "voucher:BB": "eba/v_bb", "cash:flows": "mio/flows"},
-            permissions=dict(administrator=True, resources=resources),
+            permissions=dict(administrator=False, mup={"v_ab": "AU", "v_bb": "AS", "flows": "A"}),
+            availability=dict(entries=entries, books=books, allChecks=False),
         )
         self.active[gid] = grant
         return grant
@@ -125,9 +129,27 @@ class OIT:
             if r.headers["Authorization"] == "Bearer " + g["token"] and g["ledger"]["id"] == ledger
         )
         assert r.headers["X-OIT-Model-Version"] == self.manifest["browserModelVersion"]
+        if path == "eba/v_bb/quote":
+            assert actor == "one" and r.method == "POST"
+            assert data == {"customerId": "C1", "productId": "P1"}
+            return ok(
+                code=0,
+                errorKey="",
+                message="ok",
+                requestId="q",
+                data=dict(data, spec="120", unitPriceYuan="13.015600"),
+            )
         if path == "eba/v_bb":
             assert actor == "one" and r.method == "POST" and data["type"] == "BB"
-            return ok(number="BB-1")
+            if data["values"]["unitPriceYuan"] != "13.015600":
+                return httpx.Response(409, json={"errorKey": "conflict"})
+            return ok(
+                code=0,
+                errorKey="",
+                message="ok",
+                requestId="o",
+                data={"id": "1", "voucherType": "BB"},
+            )
         if path == "sup/v_ab":
             return ok(items=[])
         if path == BOOK["path"][1:]:
@@ -208,8 +230,20 @@ def test_installed(caplog):
         assert invoke(b, **READ)["operator"] == "two"
         assert invoke(**BOOK)["data"]["items"] == [{"recordId": 42}]
         assert remote.renewals == 2
-        order = dict(method="POST", path="/eba/v_bb", body=dict(type="BB", action="create", values={}))
-        assert invoke(**order)["number"] == "BB-1"
+        quote = dict(
+            method="POST", path="/eba/v_bb/quote", body=dict(customerId="C1", productId="P1")
+        )
+        price = invoke(**quote)["data"]
+        assert price["unitPriceYuan"] == "13.015600"
+        order = dict(
+            method="POST",
+            path="/eba/v_bb",
+            body=dict(type="BB", action="create", values=dict(price, buckets=2)),
+        )
+        assert invoke(**order)["data"]["id"] == "1"
+        order["body"]["values"]["unitPriceYuan"] = "12.000000"
+        assert "重新报价" in invoke(**order)["error"]
+        assert remote.calls.count("eba/v_bb") == 2
         assert invoke(method="GET", path="/sup/v_ab", query={"from": "20240229"})["items"] == []
         count = len(remote.calls)
         books = invoke(name="oit_apis", module="mio")["apis"]
@@ -218,6 +252,7 @@ def test_installed(caplog):
         assert invoke(b, name="oit_apis", module="mio")["apis"] == []
         assert "error" in invoke(b, **BOOK)
         assert "error" in invoke(b, method="GET", path="/sup/v_ab/sources")
+        assert "error" in invoke(b, **quote)
         assert "error" in invoke(b, **order)
         entries = invoke(name="oit_apis", module="eba", detail=True)["apis"]
         assert entries[0]["requestBody"] and entries[0]["responses"]

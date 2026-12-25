@@ -39,15 +39,31 @@ def load(root, version):
         if doc["info"].pop("version") != version or doc["info"]["title"] != "OIT":
             raise ValueError
         canonical = json.dumps([index, doc], sort_keys=True, separators=(",", ":")).encode()
-        if digest(canonical) != version or not index["browserModelVersion"]:
+        if (
+            digest(canonical) != version
+            or index["browserModelVersion"] != "oit-application-model-38"
+        ):
             raise ValueError
         return doc, index["browserModelVersion"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise Refused("契约清单、版本或摘要校验失败") from None
 
 
-# Resource namespaces and operation names are part of the login protocol.
-RESOURCE_PREFIX = {"voucher": "voucher-type-", "master": "resource:", "report": "reports:report:"}
+# The session supplies effective native actions and scoped service availability.
+# A workflow must have both. Unknown write actions never inherit generic write.
+MUP_ACTIONS = {
+    "create": "BS",
+    "update": "BU",
+    "delete": "BT",
+    "send": "BU",
+    "withdraw": "BU",
+    "approve": "C",
+    "unapprove": "D",
+    "void": "B",
+    "unvoid": "B",
+    "complete": "P",
+    "uncomplete": "Q",
+}
 CRUD = {
     ("get", ""): "query",
     ("get", "/{id}"): "get",
@@ -61,6 +77,7 @@ VOUCHER = {
     ("post", "/fields"): "initialize",
     ("post", "/references"): "initialize",
     ("post", "/calculate"): "calculate",
+    ("post", "/quote"): "quote",
 }
 
 
@@ -98,12 +115,41 @@ def operation(kind, method, suffix):
     return CRUD.get((method, suffix))
 
 
-def allowed(right, action):
-    return (
-        right.get("read") is True
-        and right["operations"].get(action) is True
-        and (action in ("query", "get") or right.get("write") is True)
-    )
+def native(permissions, obj, codes):
+    return permissions["administrator"] or any(c in permissions["mup"].get(obj, "") for c in codes)
+
+
+def available(session, kind, route):
+    entry = session["availability"]["entries"].get(route)
+    if not entry or not entry["read"]:
+        return set()
+    permissions = session["permissions"]
+    obj = route.split("/")[1]
+    if kind == "report":
+        if not any(native(permissions, key, "E") for key in ("rep_ds", "rep_ds_query")):
+            return set()
+    elif not native(permissions, obj, "A"):
+        return set()
+    ops = entry["operations"]
+    actions = {key for key in ("get", "query") if ops.get(key)}
+    if entry["write"]:
+        actions.update(
+            key
+            for key, codes in MUP_ACTIONS.items()
+            if ops.get(key) and native(permissions, obj, codes)
+        )
+        # The read-only quote endpoint uses the same draft admission as creation.
+        if kind == "voucher" and "create" in actions:
+            actions.add("quote")
+        if actions.intersection(("create", "update")):
+            actions.update(key for key in ("initialize", "calculate") if ops.get(key))
+    return actions
+
+
+def book_allowed(session, obj):
+    codes = session["availability"]["books"].get(obj, "")
+    required = "A" if "A" in codes else "E"
+    return required in codes and native(session["permissions"], obj, required)
 
 
 def expand(node, schemas):
@@ -138,7 +184,6 @@ class Catalog:
         self.schemas = doc["components"]["schemas"]
         self.entries = {}
         self.paths = doc["paths"]
-        resources = session["permissions"]["resources"]
         routes = {}
         ledger = self.paths.get("/api/v1/{module}/{object}/books/{view}/read", {}).get("post")
         books = {}
@@ -147,38 +192,55 @@ class Catalog:
             if not name or not re.fullmatch(r"[a-zA-Z0-9][\w.-]*/[\w.-]+(?:/[\w.-]+)*", route):
                 continue
             base = "/" + route
-            if kind not in RESOURCE_PREFIX:
-                right = resources.get(f"{kind}:ledger:{key}", {})
+            if kind in ("inventory", "cash", "accounting"):
                 if (
                     ledger
                     and not ledger.get("x-direct-only")
-                    and allowed(right, "query")
+                    and book_allowed(session, route.split("/")[1])
+                    and (key != "cash:checks" or session["availability"]["allChecks"])
+                    and (
+                        key != "accounting:period-balances"
+                        or session["permissions"]["administrator"]
+                    )
                     and route.count("/") == 1
                     and re.fullmatch(r"[\w-]+", name)
                 ):
                     path = f"{base}/books/{name}/read"
                     books[path] = None if path in books else (kind, name)
                 continue
+            if kind not in ("voucher", "master", "report"):
+                continue
             # A route shared by multiple resources cannot identify the required right.
-            routes[base] = None if base in routes else (kind, name)
+            routes[base] = None if base in routes else (kind, name, available(session, kind, route))
         for path, book in books.items():
             if book and "/api/v1" + path not in self.paths:
                 self.entries["POST", path] = (ledger_query(ledger, *book), "ledger", None, True)
         for url, ops in self.paths.items():
             path = url.removeprefix("/api/v1")
+            # Fixed book operations already bind domain, kind and view in their schema.
+            fixed = re.fullmatch(r"/[a-zA-Z0-9][\w.-]*/([\w.-]+)/books/[\w-]+/read", path)
+            if fixed and "post" in ops:
+                op = ops["post"]
+                if not op.get("x-direct-only") and book_allowed(session, fixed[1]):
+                    self.entries["POST", path] = (op, "ledger", None, True)
+                continue
             base = path
             while base and base not in routes:
                 base = base.rpartition("/")[0]
             if not routes.get(base):
                 continue
-            kind, name = routes[base]
-            right = resources.get(RESOURCE_PREFIX[kind] + name, {})
+            kind, name, actions = routes[base]
             for method, op in ops.items():
                 action = operation(kind, method, path[len(base) :])
-                if op.get("x-direct-only") or not action or not allowed(right, action):
+                if op.get("x-direct-only") or action not in actions:
                     continue
-                voucher = (name, right) if kind == "voucher" else None
-                self.entries[method.upper(), path] = (op, kind, voucher, action in ("get", "query"))
+                voucher = (name, actions) if kind == "voucher" else None
+                self.entries[method.upper(), path] = (
+                    op,
+                    kind,
+                    voucher,
+                    action in ("get", "query", "quote"),
+                )
 
     def search(self, args):
         require(args.keys() <= {"keyword", "module", "path", "detail"})
@@ -205,7 +267,7 @@ class Catalog:
             result.append(entry)
         return {
             "apis": result,
-            "gaps": ["仅列出能按登录路由和操作权限唯一匹配的接口。未映射的接口不开放。"],
+            "gaps": ["仅列出能按原生权限与当前账套可用操作唯一匹配的接口。未映射的接口不开放。"],
         }
 
     def resolve(self, args):
@@ -265,17 +327,19 @@ class Catalog:
                 expand(op["requestBody"]["content"]["application/json"]["schema"], self.schemas),
             )
             body = args["body"]
+            if kind == "ledger" and "through" in body.get("fields", {}):
+                validate_date(body["fields"]["through"])
             if kind == "master" and not readonly:
                 require(body["id"] == values.get("{id}"))
                 require((body.get("action") == "delete") == (method == "DELETE"))
             if voucher:
-                code, right = voucher
+                code, actions = voucher
                 require(body.get("type", code) == code)
                 if "{id}" in values and "id" in body:
                     require(str(body["id"]) == values["{id}"])
                 if template.endswith(("/editor", "/fields", "/calculate")):
                     action = "update" if body.get("action") == "edit" else "create"
-                    require(allowed(right, action), "未授权该编辑动作")
+                    require(action in actions, "未授权该编辑动作")
         else:
             require("body" not in args)
         return template, quote(path, safe="/"), readonly
