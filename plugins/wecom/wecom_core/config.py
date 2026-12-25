@@ -29,6 +29,7 @@ class Dataset:
     private_keys: tuple[tuple[str, str], ...] = ()
     cert_path: str = ""
     proxy: str = ""
+    sender_ids: tuple[str, ...] = ()
     raw_error: Optional[str] = None  # 配置非法时的错误码（不含敏感内容）
 
 
@@ -51,6 +52,16 @@ def _str_list(value) -> tuple[str, ...]:
     return tuple(sorted({v for v in value if isinstance(v, str) and v}))
 
 
+def _sender_ids(value) -> tuple[str, ...] | None:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        return None
+    if any(not isinstance(v, str) or not v.strip() for v in value):
+        return None
+    return tuple(sorted({v.strip() for v in value}))
+
+
 def parse_settings(raw: dict[str, Any]) -> Settings:
     raw = raw if isinstance(raw, dict) else {}
     datasets: list[Dataset] = []
@@ -63,6 +74,7 @@ def parse_settings(raw: dict[str, Any]) -> Settings:
             ds_id = item.get("id")
             corpid = item.get("corpid")
             scopes = _str_list(item.get("scopes"))
+            sender_ids = _sender_ids(item.get("sender_ids"))
             persist_body = item.get("persist_body") is True
             persist_fields = _str_list(item.get("persist_fields"))
             visible_fields = _str_list(item.get("visible_fields")) or ("text",)
@@ -96,6 +108,8 @@ def parse_settings(raw: dict[str, Any]) -> Settings:
                 error = "corpid_missing"
             elif not scopes:
                 error = "scopes_missing"  # 禁止默认全企业数据
+            elif sender_ids is None:
+                error = "sender_ids_invalid"
             elif not persist_body or "text" not in persist_fields:
                 error = "body_persistence_unconfirmed"  # 未获准保存正文则不接入
             elif not persist_fields:
@@ -134,6 +148,7 @@ def parse_settings(raw: dict[str, Any]) -> Settings:
                     private_keys=private_keys,
                     cert_path=cert_path,
                     proxy=proxy,
+                    sender_ids=sender_ids or (),
                     raw_error=error,
                 ))
 

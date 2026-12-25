@@ -230,6 +230,9 @@ async def scenario_sync_dedup_cross_corp(zip_path: Path, evidence: dict):
     s3 = mock.state("s3")  # 未确认正文落库的数据集
     s3.expected_token = TOKEN
     s3.pages = [{"items": [msg("m-901", "room-9", "SYNTH-BLOCKED", T0 + 9)]}]
+    s4 = mock.state("s4")  # 指定用户名单配置非法的数据集
+    s4.expected_token = TOKEN
+    s4.pages = [{"items": [msg("m-902", "room-9", "SYNTH-SENDER-INVALID", T0 + 10)]}]
     mock.start()
 
     cfg = {
@@ -237,8 +240,10 @@ async def scenario_sync_dedup_cross_corp(zip_path: Path, evidence: dict):
             make_ds("ds-c1", "corp-1", ["room-1", "room-2"], mock.base_url("s1")),
             make_ds("ds-c2", "corp-2", ["room-1"], mock.base_url("s2")),
             make_ds("ds-blocked", "corp-3", ["room-9"], mock.base_url("s3"), persist_body=False),
+            make_ds("ds-sender-invalid", "corp-3", ["room-9"], mock.base_url("s4"),
+                    sender_ids="not-a-list"),
         ],
-        "sync_grants": {"admin-1": ["ds-c1", "ds-c2", "ds-blocked"]},
+        "sync_grants": {"admin-1": ["ds-c1", "ds-c2", "ds-blocked", "ds-sender-invalid"]},
         "read_grants": {"reader-1": [{"dataset_id": "ds-c1", "corpid": "corp-1", "rooms": []}]},
         "source_token": TOKEN,
     }
@@ -322,6 +327,16 @@ async def scenario_sync_dedup_cross_corp(zip_path: Path, evidence: dict):
                 assert s3.requests == [], "配置受阻的数据集不应请求来源"
                 assert count_msgids(dump_all(dbp), "m-901") == 0
 
+                # 指定用户名单非法 -> 阻止误标，不拉取不写库
+                rsi = await call(host, "wecom_sync", {"dataset_id": "ds-sender-invalid"}, "admin-1")
+                sender_invalid = data_of(rsi)
+                assert sender_invalid["status"] == "blocked"
+                assert sender_invalid["error_code"] == "sender_ids_invalid"
+                assert sender_invalid["failed_stage"] == "config"
+                assert_sync_clean(rsi)
+                assert s4.requests == [], "名单配置非法的数据集不应请求来源"
+                assert count_msgids(dump_all(dbp), "m-902") == 0
+
                 # 状态查询（按运行标识 / 省略 run_id），且不触发同步
                 before_reqs = len(s1.requests) + len(s2.requests)
                 st1 = await call(host, "wecom_sync_status", {"run_id": d1["run_id"]}, "admin-1")
@@ -348,6 +363,7 @@ async def scenario_sync_dedup_cross_corp(zip_path: Path, evidence: dict):
                     "cross_corp_same_msgid_rows": len(m001_rows),
                     "out_of_scope_rows_written": count_msgids(dump1, "m-099"),
                     "unconfirmed_body_blocked": db_blocked["error_code"],
+                    "invalid_sender_ids_blocked": sender_invalid["error_code"],
                     "install_auto_fetch_requests": 0,
                     "sync_and_status_output_sanitized": True,
                 }
@@ -634,7 +650,7 @@ async def scenario_search_and_context(zip_path: Path, evidence: dict):
         msg("m-100", "room-1", "SYNTH-ALPHA c1r1-0", T0 - 100),
         msg("m-101", "room-1", "SYNTH-ALPHA c1r1-1", T0),
         msg("m-102", "room-1", "SYNTH-ALPHA c1r1-2", T0),
-        msg("m-103", "room-1", "SYNTH-BETA c1r1-3", T0 + 100),
+        msg("m-103", "room-1", "SYNTH-BETA c1r1-3", T0 + 100, sender="sender-user-2"),
         msg("m-104", "room-1", "SYNTH-ALPHA c1r1-4", T0 + 200),
         msg("m-108", "room-1", "SYNTH-GAMMA tail", T0 + 300),
         msg("m-105", "room-2", "SYNTH-ALPHA c1r2-1", T0),
@@ -650,7 +666,8 @@ async def scenario_search_and_context(zip_path: Path, evidence: dict):
 
     cfg = {
         "datasets": [
-            make_ds("ds-c1", "corp-1", ["room-1", "room-2"], mock.base_url("s1")),
+            make_ds("ds-c1", "corp-1", ["room-1", "room-2"], mock.base_url("s1"),
+                    sender_ids=["sender-user-1"], persist_fields=["text"]),
             make_ds("ds-c2", "corp-2", ["room-a", "room-b"], mock.base_url("s2")),
         ],
         "sync_grants": {"admin-1": ["ds-c1", "ds-c2"]},
@@ -673,6 +690,56 @@ async def scenario_search_and_context(zip_path: Path, evidence: dict):
                 for ds_id in ("ds-c1", "ds-c2"):
                     sr = await call(host, "wecom_sync", {"dataset_id": ds_id}, "admin-1")
                     assert data_of(sr)["status"] == "succeeded"
+
+                # 指定用户分类：全部消息仍入库，只增加非敏感分类元数据
+                selected = data_of(await call(host, "wecom_search", {
+                    "sender_group": "selected", "page_size": 50,
+                }, "reader-all"))
+                assert len(selected["items"]) == 7, selected
+                assert all(i["sender_group"] == "selected" for i in selected["items"])
+                others = data_of(await call(host, "wecom_search", {
+                    "sender_group": "other", "page_size": 50,
+                }, "reader-all"))
+                assert len(others["items"]) == 4, others
+                assert all(i["sender_group"] == "other" for i in others["items"])
+                unknown = data_of(await call(host, "wecom_search", {
+                    "sender_group": "unknown", "page_size": 50,
+                }, "reader-all"))
+                assert unknown["items"] == []
+                all_rows = data_of(await call(host, "wecom_search", {
+                    "page_size": 50,
+                }, "reader-all"))
+                assert len(all_rows["items"]) == 11
+                for row in msg_rows(dump_all(dbp)):
+                    if row["dataset_id"] == "ds-c1":
+                        assert "from" not in json.loads(row["payload"])
+
+                # 分类筛选进入分页指纹，旧游标不得跨分类复用
+                selected_page = data_of(await call(host, "wecom_search", {
+                    "sender_group": "selected", "page_size": 1,
+                }, "reader-all"))
+                assert selected_page["next_cursor"]
+                assert_denied(await call(host, "wecom_search", {
+                    "sender_group": "other", "page_size": 1,
+                    "cursor": selected_page["next_cursor"],
+                }, "reader-all"))
+
+                # 会话读取与锚点上下文同样只返回指定分类
+                selected_messages = data_of(await call(host, "wecom_get_messages", {
+                    "roomid": "room-1", "sender_group": "selected", "page_size": 50,
+                }, "reader-all"))
+                assert len(selected_messages["items"]) == 5
+                assert all(i["sender_group"] == "selected" for i in selected_messages["items"])
+                selected_context = data_of(await call(host, "wecom_get_messages", {
+                    "roomid": "room-1", "sender_group": "selected",
+                    "anchor_msgid": "m-102", "context_before": 2, "context_after": 1,
+                }, "reader-all"))
+                assert [i["msgid"] for i in selected_context["items"]] == [
+                    "m-100", "m-101", "m-102", "m-104",
+                ]
+                assert_denied(await call(host, "wecom_get_messages", {
+                    "roomid": "room-1", "sender_group": "selected", "anchor_msgid": "m-103",
+                }, "reader-all"))
 
                 # 组合筛选：关键词 + 时间段 + 企业
                 c1 = await call(host, "wecom_search", {
@@ -797,6 +864,12 @@ async def scenario_search_and_context(zip_path: Path, evidence: dict):
 
             evidence["testing5"] = {
                 "result": "pass",
+                "sender_group_selected_hits": len(selected["items"]),
+                "sender_group_other_hits": len(others["items"]),
+                "sender_group_unknown_hits": len(unknown["items"]),
+                "sender_group_cursor_cross_filter_denied": True,
+                "sender_group_context_filtered": True,
+                "sender_group_does_not_require_from_payload": True,
                 "combined_filter_hits": 3,
                 "room_filter_hits": 2,
                 "empty_result_items": 0,

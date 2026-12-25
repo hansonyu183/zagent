@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS records (
     roomid TEXT NOT NULL,
     msgtime INTEGER NOT NULL,
     msgtype TEXT NOT NULL,
+    sender_group TEXT NOT NULL DEFAULT 'unknown',
     source_version TEXT NOT NULL,
     payload TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -72,6 +73,14 @@ class Store:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(SCHEMA)
+            columns = {
+                row["name"] for row in self._conn.execute("PRAGMA table_info(records)").fetchall()
+            }
+            if "sender_group" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE records ADD COLUMN sender_group TEXT NOT NULL DEFAULT 'unknown'"
+                )
+            self._conn.commit()
             row = self._conn.execute("SELECT value FROM meta WHERE key='cursor_secret'").fetchone()
             if row is None:
                 self._conn.execute(
@@ -150,6 +159,10 @@ class Store:
                     msgtime = int(rec.get("msgtime", 0))
                     roomid = str(rec.get("roomid", ""))
                     msgtype = str(rec.get("msgtype", ""))
+                    sender = rec.get("from")
+                    sender_group = (
+                        "selected" if isinstance(sender, str) and sender in ds.sender_ids else "other"
+                    )
                     seq = rec.get("seq")
                     seq_int = int(seq) if seq is not None and str(seq).lstrip("-").isdigit() else None
                     version = rec.get("version")
@@ -183,10 +196,10 @@ class Store:
                         self._conn.execute(
                             """INSERT INTO records
                                (dataset_id, corpid, msgid, seq, roomid, msgtime, msgtype,
-                                source_version, payload, updated_at)
-                               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                                sender_group, source_version, payload, updated_at)
+                               VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                             (ds.id, ds.corpid, msgid, seq_int, roomid, msgtime, msgtype,
-                             version_str, body, now),
+                             sender_group, version_str, body, now),
                         )
                         delta["inserted"] += 1
                     elif row["source_version"] != version_str:

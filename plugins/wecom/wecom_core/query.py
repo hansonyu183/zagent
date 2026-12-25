@@ -24,6 +24,7 @@ from .store import Store
 MAX_PAGE_SIZE = 50
 DEFAULT_PAGE_SIZE = 20
 MAX_ANCHOR_CTX = 20
+SENDER_GROUPS = {"selected", "other", "unknown"}
 
 
 def _int_arg(args: dict, key: str, default: Optional[int] = None,
@@ -45,6 +46,15 @@ def _str_arg(args: dict, key: str) -> Optional[str]:
     if not isinstance(v, str):
         raise AccessDenied()
     return v
+
+
+def _sender_group_arg(args: dict) -> str | None:
+    value = args.get("sender_group")
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in SENDER_GROUPS:
+        raise AccessDenied()
+    return value
 
 
 def _check_keys(args: dict, allowed: set[str]) -> None:
@@ -178,10 +188,13 @@ def _visible_fields(settings: Settings, dataset_id: str) -> tuple[str, ...]:
 
 
 def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
-    _check_keys(args, {"keyword", "roomid", "corpid", "start", "end", "page_size", "cursor"})
+    _check_keys(args, {
+        "keyword", "roomid", "corpid", "start", "end", "page_size", "cursor", "sender_group",
+    })
     keyword = _str_arg(args, "keyword")
     roomid = _str_arg(args, "roomid")
     corpid = _str_arg(args, "corpid")
+    sender_group = _sender_group_arg(args)
     start = _int_arg(args, "start", None, 0)
     end = _int_arg(args, "end", None, 0)
     page_size = _int_arg(args, "page_size", DEFAULT_PAGE_SIZE, 1, MAX_PAGE_SIZE)
@@ -192,6 +205,7 @@ def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
     fp = scope_fingerprint(entries)
     fhash = _filter_hash({
         "keyword": keyword, "roomid": roomid, "corpid": corpid, "start": start, "end": end,
+        "sender_group": sender_group,
     })
 
     clauses, cparams = [where_scope], list(params)
@@ -205,6 +219,9 @@ def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
     if end is not None:
         clauses.append("msgtime<=?")
         cparams.append(end)
+    if sender_group is not None:
+        clauses.append("sender_group=?")
+        cparams.append(sender_group)
 
     if cursor_token:
         cur = _decode_cursor(store, cursor_token, user_id, fp, fhash)
@@ -213,7 +230,7 @@ def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
         cparams.extend(after_params)
 
     sql = (
-        "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, payload "
+        "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, sender_group, payload "
         f"FROM records WHERE {' AND '.join(clauses)} "
         "ORDER BY msgtime ASC, msgid ASC, dataset_id ASC, corpid ASC LIMIT ?"
     )
@@ -235,6 +252,7 @@ def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
                 "roomid": r["roomid"],
                 "msgid": r["msgid"],
                 "msgtime": r["msgtime"],
+                "sender_group": r["sender_group"],
                 "summary": _summary(
                     r["payload"], r["msgtype"], _visible_fields(settings, r["dataset_id"])
                 ),
@@ -248,9 +266,10 @@ def search(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
 def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> dict:
     _check_keys(args, {
         "roomid", "anchor_msgid", "context_before", "context_after",
-        "page_size", "cursor", "start", "end",
+        "page_size", "cursor", "start", "end", "sender_group",
     })
     roomid = _str_arg(args, "roomid")
+    sender_group = _sender_group_arg(args)
     if not roomid:
         raise AccessDenied()
     anchor = _str_arg(args, "anchor_msgid")
@@ -266,7 +285,7 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
     fp = scope_fingerprint(entries)
     fhash = _filter_hash({
         "roomid": roomid, "anchor": anchor, "before": before, "after": after,
-        "start": start, "end": end,
+        "start": start, "end": end, "sender_group": sender_group,
     })
 
     clauses = [where_scope]
@@ -277,6 +296,9 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
     if end is not None:
         clauses.append("msgtime<=?")
         cparams.append(end)
+    if sender_group is not None:
+        clauses.append("sender_group=?")
+        cparams.append(sender_group)
 
     if cursor_token:
         cur = _decode_cursor(store, cursor_token, user_id, fp, fhash)
@@ -284,7 +306,7 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
         clauses.append(after_sql)
         cparams.extend(after_params)
         sql = (
-            "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, payload "
+            "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, sender_group, payload "
             f"FROM records WHERE {' AND '.join(clauses)} "
             "ORDER BY msgtime ASC, msgid ASC, dataset_id ASC, corpid ASC LIMIT ?"
         )
@@ -304,7 +326,7 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
         anchor_row = anchor_rows[0]
         a_t, a_d, a_c = anchor_row["msgtime"], anchor_row["dataset_id"], anchor_row["corpid"]
         forward_sql = (
-            "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, payload "
+            "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, sender_group, payload "
             f"FROM records WHERE {' AND '.join(clauses)} "
             "AND (msgtime>? OR (msgtime=? AND msgid>?) "
             "OR (msgtime=? AND msgid=? AND dataset_id>?) "
@@ -321,7 +343,7 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
         has_more = len(forward) > after + 1
         forward_page = forward[: take_after]
         before_rows = store.query_records(
-            f"SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, payload "
+            f"SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, sender_group, payload "
             f"FROM records WHERE {' AND '.join(clauses)} "
             "AND (msgtime<? OR (msgtime=? AND msgid<?) "
             "OR (msgtime=? AND msgid=? AND dataset_id<?) "
@@ -333,7 +355,7 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
         page_rows = list(reversed(before_rows)) + forward_page
     else:
         sql = (
-            "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, payload "
+            "SELECT dataset_id, corpid, msgid, roomid, msgtime, msgtype, sender_group, payload "
             f"FROM records WHERE {' AND '.join(clauses)} "
             "ORDER BY msgtime ASC, msgid ASC, dataset_id ASC, corpid ASC LIMIT ?"
         )
@@ -365,6 +387,7 @@ def get_messages(user_id: str, args: dict, settings: Settings, store: Store) -> 
             "msgid": r["msgid"],
             "msgtime": r["msgtime"],
             "msgtype": r["msgtype"],
+            "sender_group": r["sender_group"],
             "fields": {k: payload[k] for k in visible if k in payload},
         })
     return {"items": items, "next_cursor": next_cursor}

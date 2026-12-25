@@ -119,7 +119,7 @@ TOOL_DEFS = [
      {"dataset_id": {"type": "string"}}, []),
     ("wecom_sync_status", "按运行标识查询同步进度与结果；省略时查询管理范围内最近一次运行。不会触发同步。",
      {"run_id": {"type": "string"}}, []),
-    ("wecom_search", "在授权范围内按关键词、时间段、会话组合筛选已入库消息，返回摘要与续页游标。",
+    ("wecom_search", "在授权范围内按关键词、时间段、会话和发送人分类组合筛选已入库消息，返回摘要与续页游标。",
      {
          "keyword": {"type": "string"},
          "roomid": {"type": "string"},
@@ -128,8 +128,9 @@ TOOL_DEFS = [
          "end": {"type": "integer"},
          "page_size": {"type": "integer", "minimum": 1, "maximum": 50},
          "cursor": {"type": "string"},
+         "sender_group": {"type": "string", "enum": ["selected", "other", "unknown"]},
      }, []),
-    ("wecom_get_messages", "读取授权会话内按时间排序的消息正文，可用同一会话内的消息标识定位上下文。",
+    ("wecom_get_messages", "读取授权会话内按时间排序的消息正文，可按发送人分类筛选并用同一会话内的消息标识定位上下文。",
      {
          "roomid": {"type": "string"},
          "anchor_msgid": {"type": "string"},
@@ -139,6 +140,7 @@ TOOL_DEFS = [
          "end": {"type": "integer"},
          "page_size": {"type": "integer", "minimum": 1, "maximum": 50},
          "cursor": {"type": "string"},
+         "sender_group": {"type": "string", "enum": ["selected", "other", "unknown"]},
      }, ["roomid"]),
 ]
 
