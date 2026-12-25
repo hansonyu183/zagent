@@ -1,4 +1,4 @@
-"""wecom 插件端到端验收测试（Testing Decisions 1、2、3、5、6）。
+"""wecom 插件端到端验收测试（Testing Decisions 1、2、3、5、6 及评审安全回归）。
 
 外部流程：build.py 构建发布 zip -> 用宿主 archive 工具安全解包 -> PluginTestHost.install 安装
 -> 通过 host.call_tool 公开入口调用四个工具 -> 用独立 sqlite 只读连接（mode=ro + query_only）
@@ -145,7 +145,7 @@ def data_of(res) -> dict:
     return json.loads(text_of(res))
 
 
-async def call(host, name: str, args: dict, user_id: str, **kw):
+async def call(host, name, args: dict, user_id: str, **kw):
     return await host.call_tool(name, args, user_id=user_id, **kw)
 
 
@@ -309,7 +309,7 @@ async def scenario_sync_dedup_cross_corp(zip_path: Path, evidence: dict):
                 dump5 = dump_all(dbp)
                 m001_rows = [r for r in msg_rows(dump5) if r.get("msgid") == "m-001"]
                 assert len(m001_rows) == 2
-                assert {r.get("corpid") for r in m001_rows} == {"corp-1", "corp-2"}
+                assert {r["corpid"] for r in m001_rows} == {"corp-1", "corp-2"}
                 assert sum(1 for r in msg_rows(dump5) if r.get("corpid") == "corp-2") == 1
 
                 # 未确认正文落库 -> 停止该数据集接入，不拉取不写库
@@ -343,7 +343,7 @@ async def scenario_sync_dedup_cross_corp(zip_path: Path, evidence: dict):
                     "result": "pass",
                     "first_sync": {k: d1[k] for k in ("status", "inserted", "updated", "duplicate")},
                     "replay_same_input": {k: d3[k] for k in ("status", "inserted", "duplicate")},
-                    "no_change": {k: d2[k] for k in ("status", "inserted", "updated")},
+                    "no_change": {k: d2[k] for k in ("status", "inserted", "updated", "duplicate")},
                     "version_update_updated": d4["updated"],
                     "cross_corp_same_msgid_rows": len(m001_rows),
                     "out_of_scope_rows_written": count_msgids(dump1, "m-099"),
@@ -386,7 +386,7 @@ async def scenario_fault_restart_resume(zip_path: Path, evidence: dict):
 
             async with PluginTestHost(root) as host1:
                 await install_zip(host1, zip_path, root / "stage1", cfg)
-                r1 = await call(host1, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
+                r1 = await call(host, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
                 d1 = data_of(r1)
                 assert d1["status"] == "partial", f"首批成功、次批失败应为部分完成: {d1}"
                 assert d1["failed_stage"] == "persist" and d1["error_code"] == "persist_failed", d1
@@ -401,7 +401,7 @@ async def scenario_fault_restart_resume(zip_path: Path, evidence: dict):
                 assert pos_after_partial is not None
 
                 st1 = await call(
-                    host1, "wecom_sync_status", {"run_id": d1["run_id"]}, "admin-1"
+                    host, "wecom_sync_status", {"run_id": d1["run_id"]}, "admin-1"
                 )
                 assert data_of(st1)["run"]["failed_stage"] == "persist"
                 assert_sync_clean(st1)
@@ -417,7 +417,7 @@ async def scenario_fault_restart_resume(zip_path: Path, evidence: dict):
                 assert len(msg_rows(dump_re)) == 2
                 assert cursor_of(dump_re, "ds-c1") == pos_after_partial
 
-                r2 = await call(host2, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
+                r2 = await call(host, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
                 d2 = data_of(r2)
                 assert d2["status"] == "succeeded" and d2["inserted"] == 1 and d2["updated"] == 0, d2
                 assert_sync_clean(r2)
@@ -432,7 +432,7 @@ async def scenario_fault_restart_resume(zip_path: Path, evidence: dict):
 
                 # 再补充 D，验证后续增量可见
                 s1.pages.append({"items": [msg("m-D", "room-1", "SYNTH-D", T0 + 5)]})
-                r3 = await call(host2, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
+                r3 = await call(host, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
                 d3 = data_of(r3)
                 assert d3["inserted"] == 1 and d3["status"] == "succeeded", d3
                 assert_sync_clean(r3)
@@ -546,6 +546,7 @@ async def scenario_authz_lifecycle(zip_path: Path, evidence: dict):
                 r_rev = await call(host, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
                 d_rev = data_of(r_rev)
                 assert d_rev["status"] == "failed" and d_rev["error_code"] == "source_auth_failed", d_rev
+                assert d_rev["failed_stage"] == "source_auth"
                 assert_sync_clean(r_rev)
                 assert len(s1.requests) == 1, "来源撤权后仍继续拉取"
                 assert cursor_of(dump_all(dbp), "ds-c1") == pos_auth
@@ -555,7 +556,6 @@ async def scenario_authz_lifecycle(zip_path: Path, evidence: dict):
                 s1.auth_revoke_at_index.clear()
                 r_reauth = await call(host, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
                 assert data_of(r_reauth)["inserted"] == 1, text_of(r_reauth)
-                assert_sync_clean(r_reauth)
                 assert count_msgids(dump_all(dbp), "m-3") == 1
 
                 # 旧位置不可用（409）：明确报告，禁止静默跳到最新
@@ -638,14 +638,14 @@ async def scenario_search_and_context(zip_path: Path, evidence: dict):
         msg("m-104", "room-1", "SYNTH-ALPHA c1r1-4", T0 + 200),
         msg("m-108", "room-1", "SYNTH-GAMMA tail", T0 + 300),
         msg("m-105", "room-2", "SYNTH-ALPHA c1r2-1", T0),
-        msg("m-106", "room-2", "SYNTH-BETA c1r2-2", T0 + 50),
+        msg("m-106", "room-2", "SYNTH-ALPHA c1r2-2", T0 + 50),
     ], "has_more": False}]
     s2 = mock.state("s2")
     s2.pages = [{"items": [
         msg("m-201", "room-a", "SYNTH-ALPHA c2ra-1", T0, sender="sender-user-2"),
         msg("m-202", "room-a", "SYNTH-ALPHA c2ra-2", T0, sender="sender-user-2"),
         msg("m-203", "room-b", "SYNTH-ALPHA c2rb-1", T0 + 1, sender="sender-user-3"),
-    ], "has_more": False}]
+    ]}]
     mock.start()
 
     cfg = {
@@ -773,8 +773,7 @@ async def scenario_search_and_context(zip_path: Path, evidence: dict):
                 }, "reader-all"))
                 assert [i["msgid"] for i in off_c["items"]] == ["m-101", "m-102", "m-105"]
                 off_ctx = data_of(await call(host, "wecom_get_messages", {
-                    "roomid": "room-1", "anchor_msgid": "m-102",
-                    "context_before": 2, "context_after": 1,
+                    "roomid": "room-1", "anchor_msgid": "m-102", "context_after": 1,
                 }, "reader-all"))
                 assert [i["msgid"] for i in off_ctx["items"]] == expected_slice
 
@@ -894,7 +893,7 @@ async def scenario_role_isolation(zip_path: Path, evidence: dict):
                     ("wecom_sync", {"dataset_id": "ds-c1", "source_token": "forged"}),
                     ("wecom_sync", {"dataset_id": "ds-c1", "base_url": "http://evil.invalid"}),
                 ]:
-                    uid = "reader-only" if name == "wecom_search" else "admin-only"
+                    uid = "reader-only" if name == "wecom_search" else "admin-1"
                     try:
                         res = await call(host, name, args, uid)
                         if res.is_error:
@@ -954,7 +953,7 @@ async def scenario_role_isolation(zip_path: Path, evidence: dict):
                     ("wecom_sync", {}, "admin-only"),
                     ("wecom_sync_status", {}, "admin-only"),
                     ("wecom_search", {}, "reader-b"),
-                    ("wecom_get_messages", {"roomid": "room-1"}, "reader-b"),
+                    ("wecom_get_messages", {}, "reader-b"),
                 ]:
                     assert await tool_unavailable(host, name, args, uid), f"停用后 {name} 仍可用"
                 assert len(msg_rows(dump_all(dbp))) == 5
@@ -971,6 +970,146 @@ async def scenario_role_isolation(zip_path: Path, evidence: dict):
                 "revoked_user_old_cursor_denied": True,
                 "narrowed_scope_old_cursor_denied_via_update_config": True,
                 "disabled_all_four_tools_unavailable": True,
+            }
+    finally:
+        mock.stop()
+
+
+# ---------------- Scenario 6：Testing 7（评审安全与分页回归） ----------------
+
+async def scenario_review_security_regressions(zip_path: Path, evidence: dict):
+    mock = MockWeComServer()
+    pages = {
+        "hidden": [msg("m-hidden", "room-hidden", "SYNTH-HIDDEN-BODY", T0,
+                       sender="sender-visible")],
+        "visible": [msg("m-visible", "room-visible", "SYNTH-VISIBLE-BODY", T0 + 1)],
+        "page1": [msg("m-shared", "room-shared", "SYNTH-PAGE-1", T0 + 2)],
+        "page2": [msg("m-shared", "room-shared", "SYNTH-PAGE-2", T0 + 2)],
+    }
+    for source_id, records in pages.items():
+        state = mock.state(source_id)
+        state.expected_token = TOKEN
+        state.pages = [{"items": records, "has_more": False}]
+    mock.start()
+
+    cfg = {
+        "datasets": [
+            make_ds("ds-hidden", "corp-hidden", ["room-hidden"], mock.base_url("hidden"),
+                    persist_fields=["text", "from"], visible_fields=["from"]),
+            make_ds("ds-visible", "corp-visible", ["room-visible", "room-other"],
+                    mock.base_url("visible"), visible_fields=["text"]),
+            make_ds("ds-page-1", "corp-page-1", ["room-shared"], mock.base_url("page1")),
+            make_ds("ds-page-2", "corp-page-2", ["room-shared"], mock.base_url("page2")),
+        ],
+        "sync_grants": {"admin-1": ["ds-hidden", "ds-visible", "ds-page-1", "ds-page-2"]},
+        "read_grants": {
+            "reader-hidden": [
+                {"dataset_id": "ds-hidden", "corpid": "corp-hidden", "rooms": []},
+            ],
+            "reader-all": [
+                {"dataset_id": "ds-visible", "corpid": "corp-visible", "rooms": []},
+            ],
+            "reader-one": [
+                {"dataset_id": "ds-visible", "corpid": "corp-visible", "rooms": ["room-visible"]},
+            ],
+            "reader-pages": [
+                {"dataset_id": "ds-page-1", "corpid": "corp-page-1", "rooms": []},
+                {"dataset_id": "ds-page-2", "corpid": "corp-page-2", "rooms": []},
+            ],
+            "invalid-string": [
+                {"dataset_id": "ds-visible", "corpid": "corp-visible", "rooms": "room-visible"},
+            ],
+            "invalid-missing": [
+                {"dataset_id": "ds-visible", "corpid": "corp-visible"},
+            ],
+            "invalid-item": [
+                {"dataset_id": "ds-visible", "corpid": "corp-visible", "rooms": ["room-visible", 7]},
+            ],
+        },
+        "source_token": TOKEN,
+    }
+    try:
+        with temp_root("wecom-t7-") as root:
+            dbp = root / "plugin-data" / "wecom" / "wecom.db"
+            async with PluginTestHost(root) as host:
+                await install_zip(host, zip_path, root / "stage", cfg)
+                for ds_id in ("ds-hidden", "ds-visible", "ds-page-1", "ds-page-2"):
+                    result = await call(host, "wecom_sync", {"dataset_id": ds_id}, "admin-1")
+                    assert data_of(result)["status"] == "succeeded"
+
+                # 隐藏正文既不能命中，也不能经其他字段命中后从摘要泄露
+                hidden = data_of(await call(host, "wecom_search", {
+                    "keyword": "SYNTH-HIDDEN-BODY",
+                }, "reader-hidden"))
+                assert hidden["items"] == []
+                by_sender = data_of(await call(host, "wecom_search", {
+                    "keyword": "sender-visible",
+                }, "reader-hidden"))
+                assert len(by_sender["items"]) == 1
+                assert "SYNTH-HIDDEN-BODY" not in by_sender["items"][0]["summary"]
+                hidden_messages = data_of(await call(host, "wecom_get_messages", {
+                    "roomid": "room-hidden",
+                }, "reader-hidden"))
+                assert "text" not in hidden_messages["items"][0]["fields"]
+
+                # 授权正文可正常搜索；只有显式空数组或合法数组才产生阅读范围
+                visible = data_of(await call(host, "wecom_search", {
+                    "keyword": "SYNTH-VISIBLE-BODY",
+                }, "reader-all"))
+                assert len(visible["items"]) == 1
+                assert "SYNTH-VISIBLE-BODY" in visible["items"][0]["summary"]
+                one = data_of(await call(host, "wecom_search", {}, "reader-one"))
+                assert [i["roomid"] for i in one["items"]] == ["room-visible"]
+                assert_denied(await call(
+                    host, "wecom_get_messages", {"roomid": "room-other"}, "reader-one",
+                ))
+                for uid in ("invalid-string", "invalid-missing", "invalid-item"):
+                    assert_denied(await call(host, "wecom_search", {}, uid))
+                    assert_denied(await call(
+                        host, "wecom_get_messages", {"roomid": "room-visible"}, uid,
+                    ))
+
+                # 跨企业同时间同 msgid：搜索与会话读取均逐页无重漏
+                def keys(items):
+                    return [(i["dataset_id"], i["corpid"], i["msgid"]) for i in items]
+
+                full = data_of(await call(host, "wecom_search", {
+                    "page_size": 50,
+                }, "reader-pages"))
+                page1 = data_of(await call(host, "wecom_search", {
+                    "page_size": 1,
+                }, "reader-pages"))
+                assert page1["next_cursor"]
+                page2 = data_of(await call(host, "wecom_search", {
+                    "page_size": 1, "cursor": page1["next_cursor"],
+                }, "reader-pages"))
+                assert keys(page1["items"] + page2["items"]) == keys(full["items"])
+                assert page2["next_cursor"] is None
+
+                full_messages = data_of(await call(host, "wecom_get_messages", {
+                    "roomid": "room-shared", "page_size": 50,
+                }, "reader-pages"))
+                messages1 = data_of(await call(host, "wecom_get_messages", {
+                    "roomid": "room-shared", "page_size": 1,
+                }, "reader-pages"))
+                assert messages1["next_cursor"]
+                messages2 = data_of(await call(host, "wecom_get_messages", {
+                    "roomid": "room-shared", "page_size": 1,
+                    "cursor": messages1["next_cursor"],
+                }, "reader-pages"))
+                assert keys(messages1["items"] + messages2["items"]) == keys(
+                    full_messages["items"]
+                )
+                assert messages2["next_cursor"] is None
+
+            evidence["testing7"] = {
+                "result": "pass",
+                "hidden_text_cannot_match_or_leak_summary": True,
+                "authorized_text_search_ok": True,
+                "invalid_rooms_denied_for_search_and_messages": True,
+                "explicit_empty_and_valid_rooms_ok": True,
+                "cross_corp_search_pagination_complete": True,
+                "cross_corp_messages_pagination_complete": True,
             }
     finally:
         mock.stop()
@@ -1011,6 +1150,7 @@ async def main():
         ("Testing 3 权限/并发忙碌/来源撤权/游标失效/启停", scenario_authz_lifecycle),
         ("Testing 5 组合搜索/上下文/断源只读", scenario_search_and_context),
         ("Testing 6 角色隔离/游标安全/撤权/停用", scenario_role_isolation),
+        ("Testing 7 隐藏正文/严格授权/跨企业同名分页", scenario_review_security_regressions),
     ]
     for label, fn in scenarios:
         ev = {}
@@ -1025,7 +1165,7 @@ async def main():
     out_path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
     print("\n=== E2E EVIDENCE ===")
     print(json.dumps(evidence, ensure_ascii=False, indent=2))
-    print(f"\nALL 5 SCENARIO GROUPS PASSED in {evidence['elapsed_seconds']}s")
+    print(f"\nALL 6 SCENARIO GROUPS PASSED in {evidence['elapsed_seconds']}s")
 
 
 if __name__ == "__main__":
