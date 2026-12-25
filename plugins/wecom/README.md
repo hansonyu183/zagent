@@ -154,7 +154,7 @@ QwenPaw 独立插件：将企业微信中**已授权**的数据按数据集增�
 - `source.cert_path`（可选，默认 `""`）：HTTPS CA 证书路径，空字符串表示使用 Windows 系统证书库（官方要求传空字符串而非 NULL，并非关闭证书校验）。
 - `source.private_keys`（推荐）：对象映射 `{ "<publickey_ver版本号>": "对应版本私钥PEM绝对路径" }`。按消息外层 `publickey_ver` 精确选私钥；后台换过公钥后旧版本私钥文件也必须保留在磁盘上，不能覆盖删除。
 - `source.private_key_path`（可选）：单版本快捷方式。当 `private_keys` 未命中该版本号且配置了 `private_key_path` 时使用它解密（例如首次上传公钥只有一个版本）。`private_keys` 与 `private_key_path` 至少配置一项。
-- `source.secret_env`（可选，默认 `"WECOM_ARCHIVE_SECRET"`）：环境变量名，用于在未配置 `sdk.secrets` 的 `archive_secret` 时读取 Secret。
+- `source.secret_env`（可选，默认 `WECOM_ARCHIVE_SECRET`）：环境变量名，用于在未配置 `sdk.secrets` 的 `archive_secret` 时读取 Secret。
 - `source.proxy`（可选，默认 `""`）：HTTP/SOCKS5 代理 URL（如 `http://127.0.0.1:8080`），留空直连。
 
 直连模式与后台设置的对应关系：
