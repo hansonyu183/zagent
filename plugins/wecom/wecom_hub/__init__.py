@@ -6,6 +6,8 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from fastapi import FastAPI, HTTPException, Request
+
 from .control import WeComControl
 
 TOOLS = {"wecom_sync", "wecom_sync_status", "wecom_search", "wecom_get_messages"}
@@ -38,7 +40,6 @@ def management(control, users):
 
 
 def install(hub, socket, *, outer=None, runtime_transport=None):
-    from fastapi import FastAPI, HTTPException, Request
     from personal_bridge import personal_caller
 
     root = hub.state.runtime_service.root_dir

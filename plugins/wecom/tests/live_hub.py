@@ -7,6 +7,7 @@ Python 环境。Windows Local 实例需要管理员权限；不满足时明确�
 from __future__ import annotations
 
 import copy
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -166,6 +167,14 @@ def blocked(code, detail):
     raise SystemExit(3)
 
 
+def unix_socket_available():
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM):
+            return True
+    except (AttributeError, OSError):
+        return False
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="wecom-hub-probe-") as tmp:
         probe = create_hub_app(root_dir=Path(tmp))
@@ -177,7 +186,7 @@ def main():
     ) if importlib.util.find_spec(name) is None]
     if missing:
         blocked("hub_management_interface_missing", ",".join(missing))
-    if not getattr(socket, "has_af_unix", False):
+    if not unix_socket_available():
         blocked("unix_socket_unavailable", "personal bridge requires Unix domain sockets")
 
     mock = MockWeComServer()
@@ -267,8 +276,13 @@ def main():
                 ]:
                     assert b.chat(model, name, args) == {"error": "access_denied"}
                 assert dump_all(db_path) == baseline and len(state.requests) == requests_before
+                try:
+                    host_version = importlib.metadata.version("qwenpaw")
+                except importlib.metadata.PackageNotFoundError:
+                    host_version = "unknown"
+                EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
                 evidence = {
-                    "overall": "PASS", "host_source": "hansonyu183/QwenPaw@0ba5923f6",
+                    "overall": "PASS", "host_source": str(SOURCE), "host_version": host_version,
                     "source": "synthetic HTTP", "database": "central SQLite, independent read-only verification",
                     "a_sync_only": True, "b_read_only_in_independent_runtime": True,
                     "unauthorized_c_denied": True, "three_distinct_runtime_instances": True,

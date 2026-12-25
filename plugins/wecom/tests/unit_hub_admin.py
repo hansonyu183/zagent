@@ -34,6 +34,8 @@ def main():
         hub = create_hub_app(root_dir=root / "hub")
         app = install(hub, root / "wecom.sock")
         with TestClient(app, client=("127.0.0.1", 1234)) as client:
+            # 真实路由必须进入桥接鉴权；延迟注解缺失时会在这里错误返回 422。
+            assert client.post("/wecom/tool", json={}).status_code == 403
             owner = client.post("/api/auth/register", json={
                 "username": "owner-synth", "password": "test-only-password",
             }).raise_for_status().json()
