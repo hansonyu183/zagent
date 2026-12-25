@@ -1,0 +1,125 @@
+{
+  "comment": "联验合成报单样例（#218）。全部客户/商品/价格为合成数据，仅用于 dryrun 演练与联验核对，不代表真实业务数据。expected.outcome=auto 的样例可由 dryrun_order.py 自动走完 建草稿→确认→写单载荷(不发送)；manual 样例必须由人工处理，不得自动建草稿。",
+  "room": "room-synth-sales",
+  "cases": [
+    {
+      "case": "full_normal",
+      "message": "华兴贸易 A 货 3 桶",
+      "source_msgid": "m-synth-001",
+      "expected": {
+        "outcome": "auto",
+        "status_after_create": "pending",
+        "customer_id": "C-SYNTH-HUAXING",
+        "items": [
+          {
+            "product_id": "P-SYNTH-A",
+            "product": "A货",
+            "unit": "桶",
+            "quantity": 3,
+            "unit_price": 10.0,
+            "amount": 30.0
+          }
+        ],
+        "price_basis": "oit:/price@synth-dryrun",
+        "note": "华兴贸易 A 货 3 桶"
+      }
+    },
+    {
+      "case": "quote_form",
+      "message": "恒润商贸 B 货，按报价 SPEC-RAW 12.345678 元/桶，要 3 桶",
+      "source_msgid": "m-synth-002",
+      "expected": {
+        "outcome": "auto",
+        "status_after_create": "pending",
+        "customer_id": "C-SYNTH-HENGRUN",
+        "items": [
+          {
+            "product_id": "P-SYNTH-B",
+            "product": "B货",
+            "spec": "SPEC-RAW",
+            "unit_price": "12.345678",
+            "buckets": 3
+          }
+        ],
+        "price_basis": "oit:/eba/v_bb/quote@synth-dryrun",
+        "note": "恒润商贸 B 货 报价开单 3 桶",
+        "unit_price_decimals": 6,
+        "oit_values": {
+          "customerId": "C-SYNTH-HENGRUN",
+          "productId": "P-SYNTH-B",
+          "spec": "SPEC-RAW",
+          "unitPriceYuan": "12.345678",
+          "buckets": 3
+        }
+      }
+    },
+    {
+      "case": "needs_pricing",      "message": "华兴贸易 A 货 5 桶（本期取不到专属价）",
+      "source_msgid": "m-synth-003",
+      "expected": {
+        "outcome": "auto",
+        "status_after_create": "needs_pricing",
+        "customer_id": "C-SYNTH-HUAXING",
+        "items": [
+          {
+            "product_id": "P-SYNTH-A",
+            "product": "A货",
+            "unit": "桶",
+            "quantity": 5,
+            "unit_price": null
+          }
+        ],
+        "price_basis": "",
+        "note": "取价失败待人工定价",
+        "confirm_error": "pricing_required"
+      }
+    },
+    {
+      "case": "ambiguous_customer",
+      "message": "华兴 A 货 3 桶",
+      "source_msgid": "m-synth-004",
+      "expected": {
+        "outcome": "manual",
+        "reason": "customer_ambiguous",
+        "handling": "“华兴”命中多家客户主数据，列候选由文员选择，不自动取第一个，不建草稿"
+      }
+    },
+    {
+      "case": "unit_unclear",
+      "message": "华兴贸易 A 货 3 箱",
+      "source_msgid": "m-synth-005",
+      "expected": {
+        "outcome": "manual",
+        "reason": "unit_no_conversion",
+        "handling": "“箱”在 OIT 商品单位与换算关系中无命中，数量歧义转人工，不猜、不建草稿"
+      }
+    },
+    {
+      "case": "missing_quantity",
+      "message": "华兴贸易 A 货",
+      "source_msgid": "m-synth-006",
+      "expected": {
+        "outcome": "manual",
+        "reason": "quantity_missing",
+        "handling": "缺数量或桶数，不建草稿，在销售群或控制台提示补充（不含价格）",
+        "items_invalid_probe": [
+          {
+            "product_id": "P-SYNTH-A",
+            "product": "A货",
+            "unit": "桶"
+          }
+        ]
+      }
+    },
+    {
+      "case": "quantity_not_buckets",
+      "message": "恒润商贸 B 货 12.3400 元/桶，业务量 1500",
+      "source_msgid": "m-synth-007",
+      "expected": {
+        "outcome": "manual",
+        "reason": "quantity_not_buckets",
+        "handling": "业务量 1500 不能解释为桶数；只有原文明确表达桶数才填 buckets，否则按完整明细或转人工，不擅自拆单"
+      }
+    }
+  ]
+}
