@@ -46,7 +46,7 @@ class CatalogTest(unittest.TestCase):
             "voucher-type-BB": rights(query=True, create=True, calculate=True),
         }
 
-    def make(self, paths, resources=None, routes=None):
+    def make(self, paths, resources=None, routes=None, schemas=None):
         session = {
             "routes": self.routes if routes is None else routes,
             "permissions": {
@@ -54,10 +54,53 @@ class CatalogTest(unittest.TestCase):
             },
         }
         doc = {
-            "components": {"schemas": {}},
+            "components": {"schemas": schemas or {}},
             "paths": {"/api/v1" + path: ops for path, ops in paths.items()},
         }
         return catalog.Catalog(doc, session)
+
+    @staticmethod
+    def quote_create_operation():
+        return operation(body={
+            "type": "object",
+            "properties": {"values": {"oneOf": [
+                {"$ref": "#/components/schemas/QuoteCreateValues"},
+                {"$ref": "#/components/schemas/DetailCreateValues"},
+            ]}},
+            "required": ["values"],
+            "additionalProperties": False,
+        })
+
+    @staticmethod
+    def create_schemas():
+        return {
+            "QuoteCreateValues": {
+                "type": "object",
+                "properties": {
+                    "customerId": {"type": "string"},
+                    "productId": {"type": "string"},
+                    "spec": {"type": "string"},
+                    "unitPriceYuan": {"type": "string"},
+                    "buckets": {"type": "integer", "minimum": 1, "maximum": 250},
+                },
+                "required": ["customerId", "productId", "spec", "unitPriceYuan", "buckets"],
+                "additionalProperties": False,
+            },
+            "DetailCreateValues": {
+                "type": "object",
+                "properties": {"lines": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "productId": {"type": "string"},
+                        "quantity": {"type": "number"},
+                    },
+                    "required": ["productId", "quantity"],
+                    "additionalProperties": False,
+                }}},
+                "required": ["lines"],
+                "additionalProperties": False,
+            },
+        }
 
     def test_explicit_rule_supports_non_hardcoded_voucher_code(self):
         result = self.make({
@@ -118,6 +161,103 @@ class CatalogTest(unittest.TestCase):
             with self.subTest(resource=resource):
                 result = self.make(paths, resources={"voucher-type-BB": resource})
                 self.assertEqual(expected, set(result.entries))
+
+    def test_quote_cannot_be_inferred_from_create_calculate_or_write(self):
+        paths = {"/eba/v_bb/quote": {"post": operation(body={
+            "type": "object",
+            "properties": {
+                "customerId": {"type": "string"},
+                "productId": {"type": "string"},
+            },
+            "required": ["customerId", "productId"],
+            "additionalProperties": False,
+        })}}
+        result = self.make(paths, resources={
+            "voucher-type-BB": rights(write=True, create=True, calculate=True),
+        })
+        self.assertEqual({}, result.entries)
+        detail = result.search({"path": "/eba/v_bb/quote", "detail": True})
+        self.assertEqual([], detail["apis"])
+        self.assertTrue(detail["gaps"])
+        with self.assertRaises(catalog.Refused):
+            result.resolve({
+                "method": "POST",
+                "path": "/eba/v_bb/quote",
+                "body": {"customerId": "customer-synth", "productId": "product-synth"},
+            })
+
+    def test_quote_detail_and_call_use_the_same_explicit_permission(self):
+        paths = {"/eba/v_bb/quote": {"post": operation(body={
+            "type": "object",
+            "properties": {
+                "customerId": {"type": "string"},
+                "productId": {"type": "string"},
+            },
+            "required": ["customerId", "productId"],
+            "additionalProperties": False,
+        })}}
+        result = self.make(paths, resources={
+            "voucher-type-BB": rights(write=True, quote=True),
+        })
+        detail = result.search({"path": "/eba/v_bb/quote", "detail": True})
+        self.assertEqual(1, len(detail["apis"]))
+        request_schema = detail["apis"][0]["requestBody"]["content"][
+            "application/json"
+        ]["schema"]
+        self.assertEqual(["customerId", "productId"], request_schema["required"])
+        self.assertEqual(
+            ("/eba/v_bb/quote", "/eba/v_bb/quote"),
+            result.resolve({
+                "method": "POST", "path": "/eba/v_bb/quote",
+                "body": {"customerId": "customer-synth", "productId": "product-synth"},
+            }),
+        )
+
+    def test_create_exposes_and_accepts_quote_and_original_detail_forms(self):
+        paths = {"/eba/v_bb": {"post": self.quote_create_operation()}}
+        result = self.make(paths, schemas=self.create_schemas())
+        detail = result.search({"path": "/eba/v_bb", "detail": True})
+        forms = detail["apis"][0]["requestBody"]["content"]["application/json"][
+            "schema"
+        ]["properties"]["values"]["oneOf"]
+        self.assertEqual(2, len(forms))
+        self.assertEqual({
+            "customerId", "productId", "spec", "unitPriceYuan", "buckets",
+        }, set(forms[0]["required"]))
+        self.assertEqual("string", forms[0]["properties"]["unitPriceYuan"]["type"])
+        self.assertEqual(1, forms[0]["properties"]["buckets"]["minimum"])
+        self.assertEqual(250, forms[0]["properties"]["buckets"]["maximum"])
+        self.assertEqual(["lines"], forms[1]["required"])
+        for values in (
+            {
+                "customerId": "customer-synth",
+                "productId": "product-synth",
+                "spec": "synthetic-spec",
+                "unitPriceYuan": "12.3400",
+                "buckets": 3,
+            },
+            {"lines": [{"productId": "product-synth", "quantity": 3}]},
+        ):
+            with self.subTest(values=values):
+                self.assertEqual(
+                    ("/eba/v_bb", "/eba/v_bb"),
+                    result.resolve({
+                        "method": "POST", "path": "/eba/v_bb", "body": {"values": values},
+                    }),
+                )
+
+    def test_create_forms_remain_denied_without_create_permission(self):
+        result = self.make(
+            {"/eba/v_bb": {"post": self.quote_create_operation()}},
+            resources={"voucher-type-BB": rights(write=True, quote=True)},
+            schemas=self.create_schemas(),
+        )
+        self.assertEqual([], result.search({"path": "/eba/v_bb", "detail": True})["apis"])
+        with self.assertRaises(catalog.Refused):
+            result.resolve({
+                "method": "POST", "path": "/eba/v_bb",
+                "body": {"values": {"lines": []}},
+            })
 
     def test_unknown_action_and_ambiguous_route_are_denied(self):
         result = self.make({
