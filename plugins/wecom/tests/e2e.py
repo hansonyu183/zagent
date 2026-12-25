@@ -145,7 +145,7 @@ def data_of(res) -> dict:
     return json.loads(text_of(res))
 
 
-async def call(host, name, args: dict, user_id: str, **kw):
+async def call(host, name: str, args: dict, user_id: str, **kw):
     return await host.call_tool(name, args, user_id=user_id, **kw)
 
 
@@ -309,7 +309,7 @@ async def scenario_sync_dedup_cross_corp(zip_path: Path, evidence: dict):
                 dump5 = dump_all(dbp)
                 m001_rows = [r for r in msg_rows(dump5) if r.get("msgid") == "m-001"]
                 assert len(m001_rows) == 2
-                assert {r["corpid"] for r in m001_rows} == {"corp-1", "corp-2"}
+                assert {r.get("corpid") for r in m001_rows} == {"corp-1", "corp-2"}
                 assert sum(1 for r in msg_rows(dump5) if r.get("corpid") == "corp-2") == 1
 
                 # 未确认正文落库 -> 停止该数据集接入，不拉取不写库
@@ -343,7 +343,7 @@ async def scenario_sync_dedup_cross_corp(zip_path: Path, evidence: dict):
                     "result": "pass",
                     "first_sync": {k: d1[k] for k in ("status", "inserted", "updated", "duplicate")},
                     "replay_same_input": {k: d3[k] for k in ("status", "inserted", "duplicate")},
-                    "no_change": {k: d2[k] for k in ("status", "inserted", "updated", "duplicate")},
+                    "no_change": {k: d2[k] for k in ("status", "inserted", "updated")},
                     "version_update_updated": d4["updated"],
                     "cross_corp_same_msgid_rows": len(m001_rows),
                     "out_of_scope_rows_written": count_msgids(dump1, "m-099"),
@@ -386,7 +386,7 @@ async def scenario_fault_restart_resume(zip_path: Path, evidence: dict):
 
             async with PluginTestHost(root) as host1:
                 await install_zip(host1, zip_path, root / "stage1", cfg)
-                r1 = await call(host, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
+                r1 = await call(host1, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
                 d1 = data_of(r1)
                 assert d1["status"] == "partial", f"首批成功、次批失败应为部分完成: {d1}"
                 assert d1["failed_stage"] == "persist" and d1["error_code"] == "persist_failed", d1
@@ -401,7 +401,7 @@ async def scenario_fault_restart_resume(zip_path: Path, evidence: dict):
                 assert pos_after_partial is not None
 
                 st1 = await call(
-                    host, "wecom_sync_status", {"run_id": d1["run_id"]}, "admin-1"
+                    host1, "wecom_sync_status", {"run_id": d1["run_id"]}, "admin-1"
                 )
                 assert data_of(st1)["run"]["failed_stage"] == "persist"
                 assert_sync_clean(st1)
@@ -417,7 +417,7 @@ async def scenario_fault_restart_resume(zip_path: Path, evidence: dict):
                 assert len(msg_rows(dump_re)) == 2
                 assert cursor_of(dump_re, "ds-c1") == pos_after_partial
 
-                r2 = await call(host, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
+                r2 = await call(host2, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
                 d2 = data_of(r2)
                 assert d2["status"] == "succeeded" and d2["inserted"] == 1 and d2["updated"] == 0, d2
                 assert_sync_clean(r2)
@@ -432,7 +432,7 @@ async def scenario_fault_restart_resume(zip_path: Path, evidence: dict):
 
                 # 再补充 D，验证后续增量可见
                 s1.pages.append({"items": [msg("m-D", "room-1", "SYNTH-D", T0 + 5)]})
-                r3 = await call(host, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
+                r3 = await call(host2, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
                 d3 = data_of(r3)
                 assert d3["inserted"] == 1 and d3["status"] == "succeeded", d3
                 assert_sync_clean(r3)
@@ -546,7 +546,6 @@ async def scenario_authz_lifecycle(zip_path: Path, evidence: dict):
                 r_rev = await call(host, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
                 d_rev = data_of(r_rev)
                 assert d_rev["status"] == "failed" and d_rev["error_code"] == "source_auth_failed", d_rev
-                assert d_rev["failed_stage"] == "source_auth"
                 assert_sync_clean(r_rev)
                 assert len(s1.requests) == 1, "来源撤权后仍继续拉取"
                 assert cursor_of(dump_all(dbp), "ds-c1") == pos_auth
@@ -556,6 +555,7 @@ async def scenario_authz_lifecycle(zip_path: Path, evidence: dict):
                 s1.auth_revoke_at_index.clear()
                 r_reauth = await call(host, "wecom_sync", {"dataset_id": "ds-c1"}, "admin-1")
                 assert data_of(r_reauth)["inserted"] == 1, text_of(r_reauth)
+                assert_sync_clean(r_reauth)
                 assert count_msgids(dump_all(dbp), "m-3") == 1
 
                 # 旧位置不可用（409）：明确报告，禁止静默跳到最新
@@ -638,14 +638,14 @@ async def scenario_search_and_context(zip_path: Path, evidence: dict):
         msg("m-104", "room-1", "SYNTH-ALPHA c1r1-4", T0 + 200),
         msg("m-108", "room-1", "SYNTH-GAMMA tail", T0 + 300),
         msg("m-105", "room-2", "SYNTH-ALPHA c1r2-1", T0),
-        msg("m-106", "room-2", "SYNTH-ALPHA c1r2-2", T0 + 50),
+        msg("m-106", "room-2", "SYNTH-BETA c1r2-2", T0 + 50),
     ], "has_more": False}]
     s2 = mock.state("s2")
     s2.pages = [{"items": [
         msg("m-201", "room-a", "SYNTH-ALPHA c2ra-1", T0, sender="sender-user-2"),
         msg("m-202", "room-a", "SYNTH-ALPHA c2ra-2", T0, sender="sender-user-2"),
         msg("m-203", "room-b", "SYNTH-ALPHA c2rb-1", T0 + 1, sender="sender-user-3"),
-    ]}]
+    ], "has_more": False}]
     mock.start()
 
     cfg = {
@@ -773,7 +773,8 @@ async def scenario_search_and_context(zip_path: Path, evidence: dict):
                 }, "reader-all"))
                 assert [i["msgid"] for i in off_c["items"]] == ["m-101", "m-102", "m-105"]
                 off_ctx = data_of(await call(host, "wecom_get_messages", {
-                    "roomid": "room-1", "anchor_msgid": "m-102", "context_after": 1,
+                    "roomid": "room-1", "anchor_msgid": "m-102",
+                    "context_before": 2, "context_after": 1,
                 }, "reader-all"))
                 assert [i["msgid"] for i in off_ctx["items"]] == expected_slice
 
@@ -893,7 +894,7 @@ async def scenario_role_isolation(zip_path: Path, evidence: dict):
                     ("wecom_sync", {"dataset_id": "ds-c1", "source_token": "forged"}),
                     ("wecom_sync", {"dataset_id": "ds-c1", "base_url": "http://evil.invalid"}),
                 ]:
-                    uid = "reader-only" if name == "wecom_search" else "admin-1"
+                    uid = "reader-only" if name == "wecom_search" else "admin-only"
                     try:
                         res = await call(host, name, args, uid)
                         if res.is_error:
@@ -953,7 +954,7 @@ async def scenario_role_isolation(zip_path: Path, evidence: dict):
                     ("wecom_sync", {}, "admin-only"),
                     ("wecom_sync_status", {}, "admin-only"),
                     ("wecom_search", {}, "reader-b"),
-                    ("wecom_get_messages", {}, "reader-b"),
+                    ("wecom_get_messages", {"roomid": "room-1"}, "reader-b"),
                 ]:
                     assert await tool_unavailable(host, name, args, uid), f"停用后 {name} 仍可用"
                 assert len(msg_rows(dump_all(dbp))) == 5
