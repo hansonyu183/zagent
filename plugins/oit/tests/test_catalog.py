@@ -20,9 +20,14 @@ def contract():
     return doc
 
 
-def catalog(doc, routes, resources):
+def catalog(doc, routes, entries, *, mup=None, books=None, admin=False):
     return Catalog(
-        doc, {"routes": routes, "permissions": {"administrator": True, "resources": resources}}
+        doc,
+        {
+            "routes": routes,
+            "permissions": {"administrator": admin, "mup": mup or {}},
+            "availability": {"entries": entries, "books": books or {}, "allChecks": False},
+        },
     )
 
 
@@ -33,14 +38,15 @@ def test_voucher(contract):
         "operations": {"get": True, "create": True, "initialize": True, "calculate": True},
     }
     routes = {"voucher:BB": "eba/v_bb"}
-    resources = {"voucher-type-BB": right}
-    c = catalog(contract, routes, resources)
+    resources = {"eba/v_bb": right}
+    c = catalog(contract, routes, resources, mup={"v_bb": "AS"})
     entries = c.search({"detail": True})["apis"]
     assert {e["path"] for e in entries} == {
         "/eba/v_bb",
         "/eba/v_bb/{id}",
         "/eba/v_bb/by-number/{number}",
         "/eba/v_bb/editor",
+        "/eba/v_bb/quote",
         "/eba/v_bb/fields",
         "/eba/v_bb/references",
         "/eba/v_bb/calculate",
@@ -49,7 +55,15 @@ def test_voucher(contract):
     def post(path, **body):
         return c.resolve({"method": "POST", "path": "/eba/v_bb" + path, "body": body})
 
-    assert not post("", type="BB", action="create", id=None, values={})[2]
+    quote = {"customerId": "C1", "productId": "P1"}
+    assert post("/quote", **quote)[2]
+    with pytest.raises(Refused):
+        post("/quote", customerId="C1")
+    values = dict(quote, spec="120", unitPriceYuan="13.015600", buckets=2)
+    assert not post("", type="BB", action="create", id=None, values=values)[2]
+    for invalid in ({"buckets": 0}, {"buckets": 251}, {"unitPriceYuan": 13.0156}):
+        with pytest.raises(Refused):
+            post("", type="BB", action="create", values={**values, **invalid})
     post("/references", type="BB", field="customerId")
     post(
         "/calculate",
@@ -69,19 +83,19 @@ def test_voucher(contract):
         c.resolve({"method": "GET", "path": "/eba/v_bb"})
     for grants in ({}, {"write": True}, {"create": False}):
         right["operations"] = grants
-        assert not catalog(contract, routes, resources).entries
+        assert not catalog(contract, routes, resources, mup={"v_bb": "AS"}).entries
 
 
 def test_session_route_and_master_ids(contract):
     routes = {"master:products": "res/file_res", "master:units": "res/file_res/units"}
     permissions = {
-        "resource:products": {
+        "res/file_res": {
             "read": True,
             "write": False,
             "operations": {"get": True, "query": True, "create": True},
         }
     }
-    c = catalog(contract, routes, permissions)
+    c = catalog(contract, routes, permissions, mup={"file_res": "AB"})
     assert c.resolve({"method": "GET", "path": "/res/file_res/P-1"})[2]
     for path in ("/res/file_res/units", "/res/file_res/units/1", "/res/file_res/list/export"):
         with pytest.raises(Refused):
@@ -89,7 +103,7 @@ def test_session_route_and_master_ids(contract):
     assert not any(m == "POST" for m, _ in c.entries)
     assert not catalog(contract, {}, permissions).entries
     routes["master:other"] = "res/file_res"
-    assert not catalog(contract, routes, permissions).entries
+    assert not catalog(contract, routes, permissions, mup={"file_res": "AB"}).entries
 
 
 def test_master_write_identity(contract):
@@ -98,7 +112,12 @@ def test_master_write_identity(contract):
         "write": True,
         "operations": {"create": True, "update": True, "delete": True},
     }
-    c = catalog(contract, {"master:products": "res/file_res"}, {"resource:products": right})
+    c = catalog(
+        contract,
+        {"master:products": "res/file_res"},
+        {"res/file_res": right},
+        mup={"file_res": "ASUT"},
+    )
     body = {"operationId": "test", "snapshot": None, "dependencies": "", "changes": {}, "id": None}
     create = {"method": "POST", "path": "/res/file_res", "body": body}
     update = {"method": "PUT", "path": "/res/file_res/P-1", "body": dict(body, id="P-1")}
@@ -116,7 +135,9 @@ def test_ledger(contract):
     c = catalog(
         contract,
         {"cash:flows": "mio/flows"},
-        {"cash:ledger:cash:flows": {"read": True, "operations": {"query": True}}},
+        {},
+        mup={"flows": "A"},
+        books={"flows": "A"},
     )
     args = {
         "method": "POST",
@@ -138,7 +159,8 @@ def test_report_and_reserved_routes(contract):
     c = catalog(
         contract,
         {"report:sample": "rep_ds/ds_ds_012", "master:invalid": "_session/grants"},
-        {"reports:report:sample": right, "resource:invalid": right},
+        {"rep_ds/ds_ds_012": right, "_session/grants": right},
+        mup={"rep_ds_query": "E"},
     )
     assert {entry["path"].split("/")[-1] for entry in c.search({})["apis"]} == {
         "initialize",
@@ -149,3 +171,53 @@ def test_report_and_reserved_routes(contract):
     }
     with pytest.raises(Refused):
         c.resolve({"method": "GET", "path": "/_session/grants"})
+
+
+@pytest.mark.parametrize(
+    "codes,admin,enabled,expected",
+    [
+        ("AS", False, True, True),
+        ("AB", False, True, True),
+        ("A", False, True, False),
+        ("S", False, True, False),
+        ("AU", False, True, False),
+        ("AB", False, False, False),
+        ("", True, True, True),
+        ("", True, False, False),
+    ],
+)
+def test_quote_uses_native_draft_admission(contract, codes, admin, enabled, expected):
+    base = "eba/v_bb"
+    right = {"read": True, "write": True, "operations": {"create": enabled, "calculate": True}}
+    c = catalog(contract, {"voucher:BB": base}, {base: right}, mup={"v_bb": codes}, admin=admin)
+    entries = c.search({"path": "/quote", "detail": True})["apis"]
+    assert bool(entries) == expected
+    request = {
+        "method": "POST",
+        "path": "/eba/v_bb/quote",
+        "body": {"customerId": "C1", "productId": "P1"},
+    }
+    if expected:
+        assert entries[0]["requestBody"] and entries[0]["responses"]
+        assert c.resolve(request)[2]
+    else:
+        with pytest.raises(Refused):
+            c.resolve(request)
+
+
+def test_payable_scope(contract):
+    obj = "ebm_rep.pay"
+    query = {
+        "method": "POST",
+        "path": "/ebm/ebm_rep.pay/books/bills/read",
+        "body": {"domain": "party-ledgers", "kind": "C", "view": "bills", "limit": 25},
+    }
+    grant = {obj: "A"}
+    c = catalog(contract, {}, {}, mup=grant, books=grant)
+    assert c.resolve(query)[2]
+    assert len(c.search({"module": "ebm"})["apis"]) == 3
+    for mup, books in (({}, grant), (grant, {})):
+        with pytest.raises(Refused):
+            catalog(contract, {}, {}, mup=mup, books=books).resolve(query)
+    with pytest.raises(Refused):
+        c.resolve(dict(query, body=dict(query["body"], kind="A")))

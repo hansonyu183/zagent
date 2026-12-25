@@ -199,10 +199,11 @@ def run(root, oit, package):
                 path="/ebm/ebm_rep.pay/books/bills/read",
                 body=dict(domain="party-ledgers", kind="C", view="bills", limit=25),
             )
-            # A resource permission without a corresponding route cannot authorize a call.
-            assert "error" in json.loads(a.chat(model, "oit_call", query, b.uid))
-            assert not json.loads(a.chat(model, "oit_apis", {"path": query["path"]}, b.uid))["apis"]
-            print("unmapped ledger denied")
+            bills = json.loads(a.chat(model, "oit_call", query, b.uid))
+            assert "error" not in bills, bills.get("error")
+            ids = {item["billId"] for item in bills["data"]["items"]}
+            assert 1 in ids and 2 not in ids
+            print("payables scope ok")
             assert {n for n in model.tools if n.startswith("oit_")} == {"oit_call", "oit_apis"}
         with server(root):
             assert float(call(a, "second")["nativeAmount"]) == 11.25
