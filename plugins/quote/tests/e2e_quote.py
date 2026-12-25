@@ -39,7 +39,7 @@ from qwenpaw.plugins.archive import find_plugin_root, safe_extract_zip  # noqa: 
 from qwenpaw.plugins.testing import PluginTestHost  # noqa: E402
 
 DENIED = '{"error": "access_denied"}'
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 ROOM = "room-synth-quote"
 U1, U2 = "clerk-synth-1", "clerk-synth-2"
 ITEMS = [{"product": "商品A", "unit": "桶", "unit_price": 10.0, "quantity": 2, "amount": 20.0}]
@@ -58,6 +58,28 @@ def text_of(res) -> str:
 
 def data_of(res) -> dict:
     return json.loads(text_of(res))
+
+
+async def confirm_call(host, args: dict, uid: str, *, channel: str = "console", approved=True):
+    """模型只能发起审批；测试通过宿主审批入口模拟本人明确决定。"""
+    task = asyncio.create_task(host.call_tool(
+        "quote_confirm", args, user_id=uid, channel=channel,
+    ))
+    deadline = time.monotonic() + 5
+    pending = []
+    while time.monotonic() < deadline:
+        pending = [p for p in await host.approval_requests() if p.tool_name == "quote_confirm"]
+        if pending:
+            break
+        await asyncio.sleep(0.02)
+    assert len(pending) == 1 and not task.done(), "confirmation did not wait for human approval"
+    assert await host.resolve_approval(pending[0].request_id, approved=approved)
+    if not approved:
+        try:
+            await task
+        except Exception:
+            return None  # 宿主在工具执行前拒绝，无业务结果
+    return await task
 
 
 def ro_count(db_path: Path) -> int:
@@ -83,13 +105,17 @@ async def run() -> dict:
         plugin_dir = find_plugin_root(stage)
         cfg = {"room_customers": [{"roomid": ROOM, "customer_id": "cust-synth-1"}]}
 
-        async with PluginTestHost(root) as host:
+        async with PluginTestHost(root, tool_policy={"quote_confirm": "ask"}) as host:
             res = await host.install(plugin_dir, config=cfg)
             assert res.ok and res.version == VERSION, "install failed"
             db_path = root / "plugin-data" / "quote" / "quote.db"
 
-            async def call(name, args, uid):
-                return await host.call_tool(name, args, user_id=uid)
+            async def call(name, args, uid, channel="console"):
+                return await host.call_tool(name, args, user_id=uid, channel=channel)
+
+            def confirm_args(draft_id, revision, content_hash):
+                return {"draft_id": draft_id, "revision": revision,
+                        "content_hash": content_hash, "confirmed": True}
 
             # 未映射群拒绝且不落库
             r = await call("quote_create", {
@@ -117,20 +143,31 @@ async def run() -> dict:
             assert r.is_error and text_of(r) == DENIED
             r = await call("quote_get", {"draft_id": did}, U2)
             assert r.is_error and text_of(r) == DENIED
-            r = await call("quote_confirm", {"draft_id": did}, U2)
+            r = await confirm_call(host, confirm_args(did, d1["revision"], d1["content_hash"]), U2)
             assert r.is_error and text_of(r) == DENIED
             r = await call("quote_list", {}, U2)
             assert data_of(r)["drafts"] == []
             checks["identity_and_owner_isolation"] = True
 
-            # 审价 → 发送载荷 → 标记发送
-            r = await call("quote_confirm", {"draft_id": did}, U1)
+            # 群通道和本人拒绝均不能批准；模型调用会等待宿主人工审批
+            valid_confirmation = confirm_args(did, d1["revision"], d1["content_hash"])
+            r = await confirm_call(host, valid_confirmation, U1, channel="wecom")
+            assert r.is_error and text_of(r) == DENIED
+            r = await confirm_call(host, valid_confirmation, U1, approved=False)
+            assert r is None
+            detail = data_of(await call("quote_get", {"draft_id": did}, U1))["draft"]
+            assert detail["status"] == "pending" and detail["confirmed_by"] is None
+            checks["console_human_approval_required"] = True
+
+            # 本人批准当前 revision/content_hash → 发送载荷 → 标记发送
+            r = await confirm_call(host, valid_confirmation, U1)
             conf = data_of(r)
             assert conf["status"] == "approved" and conf["roomid"] == ROOM \
-                and conf["source_msgid"] == "m1" and "20 元" in conf["text"]
+                and conf["source_msgid"] == "m1" and "20 元" in conf["text"] \
+                and conf["confirmed_by"] == U1
             r = await call("quote_mark_sent", {"draft_id": did}, U1)
             assert data_of(r)["status"] == "sent"
-            r = await call("quote_confirm", {"draft_id": did}, U1)
+            r = await confirm_call(host, valid_confirmation, U1)
             assert r.is_error and text_of(r) == DENIED  # sent 后不可再确认
             checks["confirm_mark_sent_flow"] = True
 
@@ -141,7 +178,8 @@ async def run() -> dict:
                 "text": "待人工定价", "valid_until": "2026-12-24"}, U1)
             d2 = data_of(r)
             assert d2["status"] == "needs_pricing"
-            r = await call("quote_confirm", {"draft_id": d2["draft_id"]}, U1)
+            r = await confirm_call(host, confirm_args(
+                d2["draft_id"], d2["revision"], d2["content_hash"]), U1)
             assert r.is_error and data_of(r)["error"] == "pricing_required"
             checks["needs_pricing_cannot_confirm"] = True
 
@@ -151,8 +189,13 @@ async def run() -> dict:
             r = await call("quote_update", {
                 "draft_id": d2["draft_id"], "items": ITEMS, "price_basis": "oit:/price@synth",
                 "text": "改后报价", "valid_until": "2026-12-25"}, U1)
-            assert data_of(r)["status"] == "pending"
-            r = await call("quote_confirm", {"draft_id": d2["draft_id"]}, U1)
+            updated = data_of(r)
+            assert updated["status"] == "pending" and updated["revision"] == d2["revision"] + 1
+            r = await confirm_call(host, confirm_args(
+                d2["draft_id"], d2["revision"], d2["content_hash"]), U1)
+            assert r.is_error and data_of(r)["error"] == "confirmation_stale"
+            r = await confirm_call(host, confirm_args(
+                d2["draft_id"], updated["revision"], updated["content_hash"]), U1)
             assert data_of(r)["status"] == "approved"
             checks["reject_update_reconfirm"] = True
 

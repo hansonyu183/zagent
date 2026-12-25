@@ -2,15 +2,18 @@
 
 工具：quote_create / quote_list / quote_get / quote_update / quote_reject /
 quote_confirm / quote_mark_sent。
-报价文本的实际发送由 Agent 在 quote_confirm 后调用 wecom 插件 wecom_send 完成
-（kind="quote"，source_key=询价消息 msgid）；本插件不直连 webhook。
+报价文本由 Agent 在本人审价后调用 wecom_send 提交，再以 wecom_send_status=sent
+核实后调用 quote_mark_sent（kind="quote"，source_key=询价消息 msgid）；本插件不直连 webhook。
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import os
+import re
 
+import httpx
 from qwenpaw.plugins.skills import SkillSpec
 from qwenpaw.plugins.tools import ToolResult, ToolSpec
 
@@ -39,6 +42,10 @@ def _internal() -> ToolResult:
 def _uid(ctx) -> str | None:
     uid = getattr(ctx.identity, "user_id", None) if ctx.identity is not None else None
     return uid if isinstance(uid, str) and uid.strip() else None
+
+
+def _channel(ctx) -> str:
+    return getattr(ctx.identity, "channel", "") if ctx.identity is not None else ""
 
 
 def _valid_items(value) -> list[dict] | None:
@@ -216,6 +223,35 @@ def make_handlers(rt: _Runtime):
         except Exception:
             return _internal()
 
+    async def confirm_handler(ctx, arguments):
+        try:
+            uid = _uid(ctx)
+            if uid is None or not isinstance(arguments, dict) or _channel(ctx) != "console":
+                return _denied()
+            allowed = {"draft_id", "revision", "content_hash", "confirmed"}
+            if any(k not in allowed for k in arguments):
+                return _denied()
+            draft_id = arguments.get("draft_id")
+            revision = arguments.get("revision")
+            content_hash = arguments.get("content_hash")
+            if (
+                not isinstance(draft_id, str) or not draft_id
+                or isinstance(revision, bool) or not isinstance(revision, int) or revision < 1
+                or not isinstance(content_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", content_hash)
+                or arguments.get("confirmed") is not True
+            ):
+                return _denied()
+            if not _ready():
+                return _json_result({"error": "plugin_not_ready"}, is_error=True)
+            result = await asyncio.to_thread(
+                rt.store.confirm, uid, draft_id, revision, content_hash,
+            )
+            if result is None:
+                return _denied()
+            return _json_result(result, is_error=bool(result.get("error")))
+        except Exception:
+            return _internal()
+
     def _simple(fn, allow_error=False):
         async def handler(ctx, arguments):
             try:
@@ -241,8 +277,49 @@ def make_handlers(rt: _Runtime):
 
     return (create_handler, list_handler, get_handler, update_handler,
             _simple(lambda uid, did: rt.store.reject(uid, did)),
-            _simple(lambda uid, did: rt.store.confirm(uid, did), allow_error=True),
+            confirm_handler,
             _simple(lambda uid, did: rt.store.mark_sent(uid, did)))
+
+
+def make_bridge_handler(name, *, transport=None, socket_path=None):
+    """个人实例只发送临时桥接身份；可信用户由 Hub 从运行时记录解析。"""
+    async def invoke(_ctx, arguments):
+        try:
+            if not isinstance(arguments, dict):
+                raise ValueError("invalid arguments")
+            selected = transport or httpx.AsyncHTTPTransport(
+                uds=socket_path or os.environ["QUOTE_BRIDGE_SOCKET"]
+            )
+            async with httpx.AsyncClient(
+                transport=selected, timeout=30, trust_env=False,
+            ) as client:
+                response = await client.post(
+                    "http://localhost/quote/tool",
+                    headers={"Authorization": "Bearer " + os.environ["QUOTE_BRIDGE_TOKEN"]},
+                    json={
+                        "tenant": os.environ["QWENPAW_TENANT_ID"],
+                        "runtime": os.environ["QWENPAW_RUNTIME_ID"],
+                        "name": name,
+                        "arguments": arguments,
+                    },
+                )
+                response.raise_for_status()
+                envelope = response.json()
+                if (
+                    not isinstance(envelope, dict)
+                    or not isinstance(envelope.get("result"), dict)
+                    or not isinstance(envelope.get("is_error"), bool)
+                    or envelope.keys() != {"result", "is_error"}
+                ):
+                    raise ValueError("invalid hub response")
+            return ToolResult.text(
+                json.dumps(envelope["result"], ensure_ascii=False),
+                is_error=envelope["is_error"],
+            )
+        except (KeyError, OSError, httpx.HTTPError, TypeError, ValueError):
+            return _json_result({"error": "hub_unavailable"}, is_error=True)
+
+    return invoke
 
 
 TOOL_DEFS = [
@@ -257,7 +334,7 @@ TOOL_DEFS = [
      }, ["roomid", "source_msgid", "items", "text", "valid_until"]),
     ("quote_list", "列出本人报价草稿摘要，可按状态筛选（pending/needs_pricing/approved/rejected/sent）。",
      {"status": {"type": "string", "enum": sorted(STATUSES)}}, []),
-    ("quote_get", "读取本人报价草稿详情（明细、价格依据、报价文本、有效期）。",
+    ("quote_get", "读取本人报价草稿详情（明细、价格依据、报价文本、有效期、revision 与 content_hash）。",
      {"draft_id": {"type": "string"}}, ["draft_id"]),
     ("quote_update", "修改待审/待定价/已驳回草稿的明细与报价文本，修改后回到待审或待定价。",
      {
@@ -269,23 +346,33 @@ TOOL_DEFS = [
      }, ["draft_id", "items", "text", "valid_until"]),
     ("quote_reject", "驳回待审/待定价草稿，之后可修改重新提交。",
      {"draft_id": {"type": "string"}}, ["draft_id"]),
-    ("quote_confirm", "文员审价通过。待人工定价草稿禁止确认。返回发送所需文本与群标识，随后用 wecom_send（kind=quote）发出并 quote_mark_sent。",
-     {"draft_id": {"type": "string"}}, ["draft_id"]),
-    ("quote_mark_sent", "报价经 wecom_send 实际发出后标记为已发送（仅 approved 状态可操作）。",
+    ("quote_confirm", "请求文员在控制台人工审价；宿主必须将本工具配置为 ask，本人批准后才会执行。确认绑定当前 revision/content_hash，修改后须重新审价。",
+     {
+         "draft_id": {"type": "string"},
+         "revision": {"type": "integer", "minimum": 1},
+         "content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+         "confirmed": {"type": "boolean", "const": True},
+     }, ["draft_id", "revision", "content_hash", "confirmed"]),
+    ("quote_mark_sent", "仅在 wecom_send_status 返回 sent 后标记为已发送（仅 approved 状态可操作）。",
      {"draft_id": {"type": "string"}}, ["draft_id"]),
 ]
 
 
 class QuotePlugin:
     def register(self, context):
-        runtime = _Runtime(context)
-        handlers = make_handlers(runtime)
+        hub_mode = bool(os.environ.get("QUOTE_BRIDGE_SOCKET"))
+        runtime = None if hub_mode else _Runtime(context)
+        handlers = (
+            tuple(make_bridge_handler(name) for name, *_ in TOOL_DEFS)
+            if hub_mode else make_handlers(runtime)
+        )
         context.register_skills(SkillSpec(directory="skills"))
 
-        async def activate(ctx):
-            await runtime.on_activate(ctx)
+        if runtime is not None:
+            async def activate(ctx):
+                await runtime.on_activate(ctx)
 
-        context.on_activate(activate)
+            context.on_activate(activate)
         for (name, description, props, required), handler in zip(TOOL_DEFS, handlers):
             context.register_tool(ToolSpec(
                 name=name,

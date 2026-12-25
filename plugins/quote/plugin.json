@@ -1,8 +1,8 @@
 {
   "id": "quote",
   "name": "Quote",
-  "version": "0.2.0",
-  "description": "企微客户群询价报价草稿与人工审价状态机（#215）；报价发送经 wecom 插件 wecom_send 完成",
+  "version": "0.3.0",
+  "description": "企微客户群询价报价草稿、中心去重与控制台本人审价（#215）；发送须经 wecom_send_status 确证",
   "type": "tool",
   "entry": {"backend": "main.py"},
   "dependencies": [],
@@ -18,8 +18,8 @@
       {"name": "quote_get", "description": "读取本人报价草稿详情"},
       {"name": "quote_update", "description": "修改待审/待定价/已驳回草稿"},
       {"name": "quote_reject", "description": "驳回草稿"},
-      {"name": "quote_confirm", "description": "人工审价通过（待定价禁止确认）"},
-      {"name": "quote_mark_sent", "description": "报价发出后标记已发送"}
+      {"name": "quote_confirm", "description": "控制台本人审批当前 revision/content_hash（待定价禁止确认）"},
+      {"name": "quote_mark_sent", "description": "wecom_send_status=sent 后标记已发送"}
     ]
   }
 }

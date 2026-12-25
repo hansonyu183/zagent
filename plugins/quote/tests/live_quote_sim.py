@@ -1,7 +1,7 @@
 """报价模块模拟联验（#215）：真实企微测试群（视作客户群）+ 真实机器人 + OIT 工具边界模拟。
 
 真实链路：真实群消息 → wecom 调度收录 → 模拟 Agent（按 SKILL 步骤调 oit-stub 取价）
-→ quote 草稿 → 模拟文员审价 → wecom_send 真实机器人报价 → quote_mark_sent。
+→ quote 草稿 → 模拟文员审批当前版本 → wecom_send → wecom_send_status=sent → quote_mark_sent。
 OIT 为 tests/oit_stub 工具边界模拟（合成商品/价格），不代表真实 OIT 联验结果。
 
 运行（QwenPaw Desktop 自带 Python 3.11）：
@@ -27,6 +27,7 @@ WECOM_DIR = PLUGIN_DIR.parent / "wecom"
 
 sys.path.insert(0, str(WECOM_DIR / "tests"))
 import live_wecom as lw  # noqa: E402
+from e2e_quote import confirm_call  # noqa: E402
 
 from qwenpaw.plugins.archive import find_plugin_root, safe_extract_zip  # noqa: E402
 from qwenpaw.plugins.testing import PluginTestHost  # noqa: E402
@@ -47,6 +48,27 @@ def build(plugin_dir: Path) -> Path:
 async def call(host, name, args, uid=CLERK):
     res = await host.call_tool(name, args, user_id=uid)
     return lw.data_of(res), lw.text_of(res), res.is_error
+
+
+async def review_draft(host, draft_id: str):
+    detail, _, _ = await call(host, "quote_get", {"draft_id": draft_id})
+    draft = detail["draft"]
+    return await confirm_call(host, {
+        "draft_id": draft_id, "revision": draft["revision"],
+        "content_hash": draft["content_hash"], "confirmed": True,
+    }, CLERK)
+
+
+async def delivery_status(host, roomid: str, msgid: str, *, wait: bool):
+    """queued/duplicate 均不视为送达；只有 wecom_send_status=sent 才可标记。"""
+    for _ in range(30 if wait else 1):
+        status, _, err = await call(host, "wecom_send_status", {
+            "roomid": roomid, "kind": "quote", "source_key": msgid,
+        })
+        if err or status.get("status") in {"sent", "failed", "unknown"}:
+            return status
+        await asyncio.sleep(2)
+    return {"status": "unknown", "error_code": "delivery_status_timeout"}
 
 
 def scenario_rec(rec: dict, marker: str) -> dict:
@@ -101,27 +123,32 @@ async def agent_handle_message(host, roomid, rec) -> dict:
         "roomid": roomid, "source_msgid": msgid, "items": items,
         "price_basis": price["price_basis"], "text": quote_text, "valid_until": VALID_UNTIL})
     if created.get("status") == "duplicate":
-        # 重放：报价与发送都必须去重
-        sent, _, _ = await call(host, "wecom_send", {
+        # 重放：duplicate 仍须查实际状态，不能直接标 sent。
+        submitted, _, _ = await call(host, "wecom_send", {
             "roomid": roomid, "text": quote_text, "kind": "quote", "source_key": msgid})
-        assert sent["status"] == "duplicate", "replayed quote send must dedup"
+        assert submitted["status"] == "duplicate", "replayed quote send must dedup"
+        delivered = await delivery_status(host, roomid, msgid, wait=False)
+        assert delivered["status"] == "sent", "duplicate must be verified as actually sent"
         return {"outcome": "duplicate_replay_ok"}
     assert not err, f"quote_create failed: {created}"
     did = created["draft_id"]
 
     if unit_price is None:
-        conf, _, conf_err = await call(host, "quote_confirm", {"draft_id": did})
-        assert conf_err and conf["error"] == "pricing_required", "needs_pricing must not confirm"
+        conf_res = await review_draft(host, did)
+        conf = lw.data_of(conf_res)
+        assert conf_res.is_error and conf["error"] == "pricing_required", \
+            "needs_pricing must not confirm"
         return {"outcome": "needs_pricing_not_sent", "draft_status": created["status"]}
 
-    # 模拟文员审价：查看详情后直接确认
-    detail, _, _ = await call(host, "quote_get", {"draft_id": did})
-    assert detail["draft"]["status"] == "pending"
-    conf, _, _ = await call(host, "quote_confirm", {"draft_id": did})
+    # 模拟文员在宿主审批入口亲自确认当前版本。
+    conf_res = await review_draft(host, did)
+    conf = lw.data_of(conf_res)
     assert conf["status"] == "approved"
-    sent, _, _ = await call(host, "wecom_send", {
+    submitted, _, _ = await call(host, "wecom_send", {
         "roomid": roomid, "text": conf["text"], "kind": "quote", "source_key": msgid})
-    assert sent["status"] == "queued", f"quote send failed: {sent}"
+    assert submitted["status"] == "queued", f"quote send failed: {submitted}"
+    delivered = await delivery_status(host, roomid, msgid, wait=True)
+    assert delivered["status"] == "sent", f"quote not delivered: {delivered}"
     marked, _, _ = await call(host, "quote_mark_sent", {"draft_id": did})
     assert marked["status"] == "sent"
     return {"outcome": "quoted_and_sent", "draft_id": did}
@@ -175,7 +202,7 @@ async def run_sim(args) -> dict:
                 safe_extract_zip(zf, stage)
             installed[name] = (find_plugin_root(stage), None)
 
-        async with PluginTestHost(root) as host:
+        async with PluginTestHost(root, tool_policy={"quote_confirm": "ask"}) as host:
             res = await host.install(installed["wecom"][0], config={
                 "archive_secret": secret,
                 "datasets": [{

@@ -1,15 +1,15 @@
 # quote（企微客户群询价报价插件，#215）
 
-客户专属服务群中的询价消息 → OIT 客户专属价 → 报价草稿 → **文员在 QwenPaw 控制台审价** → 经 wecom 插件群机器人发回群里。
+客户专属服务群询价 → OIT 客户专属价 → 报价草稿 → **文员在 QwenPaw 控制台亲自审价当前版本** → 群机器人发送 → 核实实际送达。
 
-父级规格：zagent #214；出站通道：#211（`wecom_send`）；取价：#189（`oit_apis` / `oit_call`，来源 OIT）。
+父级规格：zagent #214；出站：#211（`wecom_send` / `wecom_send_status`）；取价：#189（`oit_apis` / `oit_call`）。
 
 ## 职责边界
 
-- 本插件只管**报价草稿与人工审价状态机**、群 → 客户映射校验、报价技能（`skills/quote-zh`）。
-- **不直连 webhook**：报价文本由 Agent 在 `quote_confirm` 后调用 `wecom_send(kind="quote", source_key=询价消息 msgid)` 发出，再 `quote_mark_sent`。
-- **不解析消息、不取价**：理解询价、匹配 OIT 主数据、按客户取价由 Agent 按技能执行；模型不得编造价格，取不到为"待人工定价"。
-- 不做 OIT 正式报价单、不做全自动免审价报价（二期）。
+- 本插件负责报价草稿、中心去重、所有权隔离、版本化人工审价和报价技能 `skills/quote-zh`。
+- 不直连 webhook。审价通过后由 Agent 调 `wecom_send(kind="quote", source_key=询价消息 msgid)`，再调 `wecom_send_status` 核实。
+- `queued`、`duplicate` 均不代表送达。只有状态 `sent` 才能 `quote_mark_sent`；`failed`、`unknown` 或其他非 `sent` 状态转人工，不自动重发。
+- 不解析消息、不取价；模型不得编造价格，取不到为“待人工定价”。不做 OIT 正式报价单或全自动免审价报价。
 
 ## 配置（仅管理员）
 
@@ -21,52 +21,68 @@
 }
 ```
 
-- `room_customers`：企微群 roomid → OIT 客户 ID。未配置映射的群 `quote_create` 返回 `room_not_mapped`，转人工，不自动报价。
+- `room_customers`：企微群 roomid → OIT 客户 ID。未配置映射返回 `room_not_mapped`，转人工。
 - 同一 roomid 只取第一条有效映射；缺字段项忽略。
 
 ## 工具
 
 | 工具 | 作用 |
 | --- | --- |
-| `quote_create` | 为询价消息建草稿；`(roomid, source_msgid)` 唯一去重（重复返回 `duplicate`）；任一明细 `unit_price` 为空即 `needs_pricing` |
-| `quote_list` | 本人草稿摘要，可按 `status` 筛选 |
-| `quote_get` | 本人草稿详情（明细 / 价格依据 / 文本 / 有效期） |
-| `quote_update` | 修改待审 / 待定价 / 已驳回草稿，改后回到待审或待定价 |
+| `quote_create` | 建草稿；中心库按 `(roomid, source_msgid)` 唯一去重；任一无价明细进入 `needs_pricing` |
+| `quote_list` | 本人草稿摘要，可按状态筛选；不返回他人草稿 |
+| `quote_get` | 本人草稿详情，包含 `revision` 与 `content_hash` |
+| `quote_update` | 修改待审／待定价／已驳回草稿；版本递增、内容哈希更新，旧确认失效 |
 | `quote_reject` | 驳回，之后可修改重新提交 |
-| `quote_confirm` | 审价通过 → `approved`，返回发送所需文本；`needs_pricing` 返回 `pricing_required` 禁止确认 |
-| `quote_mark_sent` | 实际发出后标记 `sent`（仅 `approved` 可操作） |
+| `quote_confirm` | 独立模式请求控制台人工审价；必须配置宿主 `ask`，绑定当前版本哈希 |
+| `quote_mark_sent` | 已在 wecom 核实 `sent` 后标记草稿（仅 `approved` 可操作） |
 
 通用约束：
 
-- 所有工具要求宿主可信身份；草稿按创建者隔离，他人草稿与不存在同一拒绝报文。
-- 报价文本超过 1800 字节拒绝（与 `wecom_send` 对齐），不静默截断。
-- 明细每条含 `product` / `unit`（必填）、`unit_price`（OIT `unitPriceYuan` 原字符串、人工定价数值或空 = 待定价），可选 `product_id` / `spec` / `quantity` / `amount`。
-- OIT 返回的 `spec` 与 `unitPriceYuan` 必须原样保存；展示时的舍入值不得覆盖原字符串，也不得回填后续开单。
+- 所有工具要求宿主可信身份；他人草稿与不存在返回同一 `access_denied`。
+- 草稿按 `(roomid, source_msgid)` 全局唯一，但创建者隔离不变；重复创建只返回 `duplicate`，不泄露已有内容，也不表示已经发送。
+- 报价文本超过 1800 字节拒绝，不静默截断。
+- 明细每条含 `product` / `unit`，可选 `product_id` / `spec` / `quantity` / `amount`；`unit_price` 保留 OIT `unitPriceYuan` 原字符串或为空待人工定价。
+- 确认返回 `confirmed_by`、`revision`、`content_hash`；`confirmation_stale` 必须重新展示并审价，`pricing_required` 禁止发出。
+
+## 控制台本人审价
+
+### 独立运行时
+
+将 `quote_confirm` 的宿主工具策略配置为 **`ask`**，不得设为 `allow`。Agent 只能发起审批；文员本人核对当前 `revision/content_hash` 对应内容并在控制台批准后，工具才执行。群通道直接拒绝。若未配置 `ask`，不满足本插件的人工审价部署要求。
+
+### Hub 中心模式
+
+发布包包含 `quote/`、`quote_hub/` 与 `personal_bridge/`。中心端独占配置和 `plugin-data/quote/quote.db`，个人实例通过 `QUOTE_BRIDGE_TOKEN` / `QUOTE_BRIDGE_SOCKET` 调用 `/quote/tool`，不创建个人报价库，也不自报用户身份。
+
+- 所有个人运行时共享同一中心唯一约束，避免两个实例对同一消息分别建单、分别批准。
+- 模型桥的 `quote_confirm` 固定返回 `console_confirmation_required`，不能审价。
+- 文员通过已登录控制台向 `POST /quote/console/confirm` 提交 `draft_id`、`revision`、`content_hash`、`confirmed=true`。Hub 从登录令牌解析本人，接口不接受运行时桥身份；未登录返回 401，越权返回 403，旧版本返回 409。
+- 管理员在插件配置页维护中心 `room_customers`。中心组件复用与 wecom 相同的 QwenPaw Hub 管理接口，真实多实例部署仍需单独联验，不以单元测试代替。
 
 ## Agent 模板（报价方向）
 
-QwenPaw 内置模板为 default/local/qa；报价 Agent 以 default 模板创建后按下述清单配置即成为"报价模板"：
-
-1. **安装插件**：`wecom`（≥0.4.0，含调度与出站）、`quote`（本插件）、`oit`（取价与主数据）。
-2. **启用技能**：本插件通过 `register_skills` 提供 `quote` 技能（`skills/quote-zh/SKILL.md`），安装后按宿主技能入口启用。
-3. **管理员配置**：
-   - wecom：`datasets`（收录客户群）、`schedule`（近实时收录）、`outbound.targets`（报价群 webhook）；
-   - quote：`room_customers`（群 → OIT 客户）；
-   - oit：按 #189 绑定文员本人的 OIT 操作员授权。
-4. **使用**：文员与自己的 Agent 对话完成审价（`quote_list` / `quote_get` / `quote_update` / `quote_confirm`），Agent 按技能完成发送与标记。
+1. 安装 `wecom`（≥0.4.0）、`quote`（≥0.3.0）与 `oit`，启用本插件提供的 `quote` 技能。
+2. wecom 配置收录、调度、出站目标及独立 `send_grants`；quote 配置群客户映射；oit 绑定文员本人授权。
+3. 按上述部署模式配置控制台审价：独立模式 `quote_confirm=ask`，Hub 模式部署中心组件并使用控制台确认入口。
+4. 发送后必须查询 `wecom_send_status`，只有 `sent` 才标记，失败或结果不明转人工。
 
 ## 构建与验证
 
 ```bash
-python plugins/quote/build.py            # 生成 dist/quote.zip（顶层 quote/，含 skills/）
-PYTHONUTF8=1 python -B plugins/quote/tests/unit_quote.py        # 离线单元回归（合成数据）
+python plugins/quote/build.py
+PYTHONUTF8=1 python -B plugins/quote/tests/unit_quote.py
+PYTHONUTF8=1 python -B plugins/quote/tests/unit_quote_bridge.py
+PYTHONUTF8=1 "<QwenPaw Python>" -B plugins/quote/tests/e2e_quote.py
+QWENPAW_SOURCE=/absolute/path/to/QwenPaw-0ba5923f6 \
+  PYTHONUTF8=1 "<QwenPaw Python>" -B plugins/quote/tests/unit_quote_hub.py
+QWENPAW_SOURCE=/absolute/path/to/QwenPaw-0ba5923f6 \
+  PYTHONUTF8=1 "<QwenPaw Python>" -B plugins/quote/tests/unit_quote_console.py
 ```
 
-宿主端到端（PluginTestHost + 发布 zip + 独立 mode=ro 回读）：
+- `unit_quote.py`：版本哈希、修改后重新审价、中心跨连接去重及所有权隔离。
+- `e2e_quote.py`：真实 PluginTestHost `ask` 审批，覆盖模型发起后等待、本人拒绝、群通道拒绝和批准当前版本。
+- `unit_quote_hub.py`：中心库跨个人调用去重、模型桥禁确认与控制台方法。
+- `unit_quote_console.py`：真实 Hub 登录路由、未登录拒绝、旧版本冲突与本人确认。
+- `live_quote_sim.py`：真实企微测试群与机器人、OIT 工具边界模拟；不是实际 OIT 联验。
 
-```bash
-PY="/d/Program Files/QwenPaw Desktop/binaries/python-runtime/python/python.exe"
-PYTHONUTF8=1 "$PY" -B plugins/quote/tests/e2e_quote.py
-```
-
-真实客户群 + 真实 OIT 的联验（询价 → 取价 → 审价 → 机器人报价）需真实环境单独执行并记录，不以模拟结果替代。
+真实客户群 + 真实 OIT + 真实 Hub 多实例联验仍需单独执行并记录宿主、插件、服务与契约版本；不得用合成或模拟结果替代。
