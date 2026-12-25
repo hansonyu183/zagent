@@ -24,7 +24,8 @@ L2 与 L1 的差异：L1 验证插件正确性，L2 按 SOP 分支重放报单�
   - `ambiguous_customer` / `unit_unclear` / `missing_quantity` / `quantity_not_buckets`：转人工，不得自动建草稿。
 - `tests/dryrun_order.py` — 真实发布 zip + PluginTestHost 重放样例：
   - 写单载荷与群回执文本**只生成、绝不发送**（`oit_call` / `wecom_send` 均为 stubbed）；
-  - 收尾单号一律 `DRYRUN-` 前缀合成单号；
+  - 收尾单号一律 `DRYRUN-` 前缀合成单号，且单号只能来自 stubbed「create（仅回 id）→ 详情回读」两步，禁止创建时编造；
+  - 报价样例 `unitPriceYuan` 为 6 位小数字符串（2026-12-25 真实 OIT 实测精度），断言原样透传；
   - 证据写 gitignored 的 `dist/dryrun-order-evidence.json`（含逐案 transcript）。
 
 运行：

@@ -5,6 +5,10 @@
 并在确认后生成“本应经 oit_call 发送”的写单载荷与“本应回执”的文本——
 两者只记录、绝不发送；收尾单号一律使用 DRYRUN- 前缀的合成单号。
 
+另固化两条 2026-12-25 真实 OIT（model-38）实测结论为核对项：
+- create 响应只有 voucherType+id，单号必须经详情回读取得（stub 模拟该边界）；
+- quote 的 unitPriceYuan 为定长小数字符串（样例为 6 位），必须原样透传。
+
 安全边界：本脚本不连接真实 OIT、不连接真实企微webhook、不创建任何真实订单；
 运行环境为临时目录内的 PluginTestHost，结束后整体删除。
 
@@ -17,6 +21,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -47,6 +52,23 @@ from qwenpaw.plugins.testing import PluginTestHost  # noqa: E402
 
 DRYRUN_ORDER_NO = "DRYRUN-{case}"  # 合成单号前缀：联验演练绝不使用真实单号
 RECEIPT_TEMPLATE = "已开单，单号 {order_no}；{customer}；{summary}"
+
+
+def stub_oit_create(case_id: str, write_payload: dict) -> dict:
+    """模拟真实 OIT create 的响应边界（2026-12-25 model-38 契约实测）：
+    创建响应只有 voucherType + id（+readback），不含单号。
+    本函数不发起任何网络请求，只返回合成响应。
+    """
+    assert write_payload["sent"] is False
+    return {"voucherType": "BB", "id": f"DRYRUN-ID-{case_id}"}
+
+
+def stub_oit_readback(create_resp: dict) -> dict:
+    """模拟按 create 返回的 id 回读详情取单号（voucher_no 在通用头）。
+    单号只能来自回读，禁止在创建时编造。
+    """
+    assert set(create_resp) == {"voucherType", "id"}
+    return {"voucher_no": DRYRUN_ORDER_NO.format(case=create_resp["id"].removeprefix("DRYRUN-ID-"))}
 
 
 def build_zip() -> Path:
@@ -164,6 +186,12 @@ async def run() -> dict:
                     assert conf.get("oit_values") == exp["oit_values"], (cid, conf)
                     write_payload = {"kind": "bb_values", "values": conf["oit_values"],
                                      "sent": False}
+                    # 真实 OIT quote 实测：unitPriceYuan 为定长小数字符串，原样透传
+                    decimals = exp.get("unit_price_decimals")
+                    if decimals is not None:
+                        raw = conf["oit_values"]["unitPriceYuan"]
+                        assert re.fullmatch(rf"\d+\.\d{{{decimals}}}", raw), (cid, raw)
+                        checks[f"{cid}_unit_price_raw_{decimals}dp"] = True
                 else:
                     write_payload = {"kind": "full_items",
                                      "customer_id": conf["customer_id"],
@@ -172,8 +200,14 @@ async def run() -> dict:
                                      "sent": False}
                 checks[f"{cid}_confirm_payload"] = True
 
+                # stubbed OIT create（只回 id）→ 回读取单号（均不发起网络请求）
+                create_resp = stub_oit_create(cid, write_payload)
+                assert "number" not in create_resp and "voucher_no" not in create_resp
+                readback = stub_oit_readback(create_resp)
+                order_no = readback["voucher_no"]
+                checks[f"{cid}_order_no_via_readback"] = True
+
                 # 合成单号收尾；回执文本只生成不发送
-                order_no = DRYRUN_ORDER_NO.format(case=cid)
                 r = await call("order_mark_written", {"draft_id": did, "order_no": order_no})
                 assert data_of(r)["status"] == "done", (cid, text_of(r))
                 receipt = receipt_for(case, order_no)
@@ -183,6 +217,8 @@ async def run() -> dict:
                 transcript.append({"case": cid, "draft_id": did, "outcome": "done",
                                    "write_payload": write_payload,
                                    "oit_call": "stubbed_not_sent",
+                                   "oit_create_stub": create_resp,
+                                   "oit_readback_stub": readback,
                                    "order_no": order_no,
                                    "wecom_send": "stubbed_not_sent",
                                    "receipt": receipt})
