@@ -1,0 +1,82 @@
+# order 联验准备（#218）：演练 → 半真实 → 真实写单
+
+本文是销售群报单开单链路的**联验准备方案**。当前阶段（2026-12）只完成演练与测试草稿；
+真实取价、真实写单须满足本文前置条件并另行批准后执行。
+
+## 联验目标与分层
+
+| 层级 | 内容 | 现状 |
+| --- | --- | --- |
+| L1 离线验证 | 单元回归 + 宿主 e2e（状态机、硬校验、隔离） | ✅ 25/25 单元、8/8 e2e（合成数据） |
+| L2 联验演练（dryrun） | 合成报单样例重放：建草稿→确认→生成写单载荷与回执文本，**只记录不发送** | ✅ 本目录 `tests/dryrun_order.py` |
+| L3 半真实联验 | 真实 OIT 取价、真实客户/商品主数据命中；**写单前停止**，人工核对载荷 | ⬜ 待真实 OIT 授权与契约 |
+| L4 真实写单联验 | 文员确认后经 `oit_call` 写真实销售订单、群回执真实单号 | ⬜ 待文员书面 SOP 确认 + 负责人批准 |
+
+L2 与 L1 的差异：L1 验证插件正确性，L2 按 SOP 分支重放报单样例并产出
+**联验用的核对证据**（载荷、回执文本、transcript），供 L3/L4 逐字段比对。
+
+## L2 演练资产（本次交付）
+
+- `tests/fixtures/sales-messages.json` — 合成报单样例，覆盖 SOP 各分支：
+  - `full_normal`：完整明细正常开单（客户/商品唯一命中、口语单位换算、专属价）；
+  - `quote_form`：单商品报价简式（`spec`/`unitPriceYuan` 原字符串 + 明确桶数）；
+  - `needs_pricing`：取价失败 → 待人工定价，确认必须被拒绝；
+  - `ambiguous_customer` / `unit_unclear` / `missing_quantity` / `quantity_not_buckets`：转人工，不得自动建草稿。
+- `tests/dryrun_order.py` — 真实发布 zip + PluginTestHost 重放样例：
+  - 写单载荷与群回执文本**只生成、绝不发送**（`oit_call` / `wecom_send` 均为 stubbed）；
+  - 收尾单号一律 `DRYRUN-` 前缀合成单号；
+  - 证据写 gitignored 的 `dist/dryrun-order-evidence.json`（含逐案 transcript）。
+
+运行：
+
+```bash
+PYTHONUTF8=1 "$PY" -B plugins/order/tests/dryrun_order.py
+```
+
+## L3 半真实联验前置条件
+
+- [ ] 真实同版 `contracts/manifest.json`、`contracts/oit.openapi.json` 与登录返回的 `resources/operations`（quote 权限映射的真实契约证据）；
+- [ ] 文员本人操作员 OIT 授权在测试租户可用（#189），报价及按报价开单接口已上线；
+- [ ] 真实客户/商品主数据各选 1–2 条脱敏样例，口语单位换算关系书面确认；
+- [ ] 企微测试群 + `wecom` 插件 `datasets`/`schedule`/`outbound.targets` 配置（#210/#211/#212）；
+- [ ] 文员书面 SOP 已确认（访谈提纲见 `docs/sop-interview.md`）。
+
+L3 执行步骤（写单前停止）：
+
+1. 按 SOP 流程一读取测试群报单 → 主数据唯一命中 → `oit_call` 真实取价；
+2. `order_create` 建草稿（真实 price_basis），核对 `spec`/`unitPriceYuan` 原字符串未被舍入；
+3. 文员确认 → `order_confirm` 返回写单载荷，**与 `dist/dryrun-order-evidence.json` 中 L2 载荷逐字段比对**（结构、字段名、类型）；
+4. 停止在写单前：记录载荷快照，不落真实订单；
+5. 逐项填写核对清单（见下），证据脱敏后回填 #221。
+
+## L4 真实写单联验前置条件（除 L3 全部外）
+
+- [ ] 负责人明确批准在约定窗口内创建真实订单（可为小额真实单或租户内约定测试单）；
+- [ ] 回滚与对账责任人明确：单号、客户、金额由谁核对、如何冲销；
+- [ ] 写入结果不明处置已演练：`order_mark_unknown` → 人工核实 → `order_mark_written` 补录。
+
+L4 额外核对：写单成功回执只含单号、客户、商品数量摘要，**不含金额**；
+冲突时 `order_mark_quote_conflict` → 重新询价 → `order_update` → 再次人工确认，禁止重放旧载荷。
+
+## 核对清单（L3/L4 通用，执行时逐项打勾并留存证据）
+
+| # | 核对项 | 期望 | 证据位置 |
+| --- | --- | --- | --- |
+| 1 | 非 selected 销售报单 | 不开单 | 群消息记录 |
+| 2 | 客户/商品主数据 | 唯一命中；歧义列候选 | oit_call 取数 + 群提示 |
+| 3 | 口语单位换算 | 按书面换算关系折算 | SOP 书面记录 |
+| 4 | 取价 | `spec`/`unitPriceYuan` 原字符串保留 | order_get 详情 |
+| 5 | 写单载荷 | 与 L2 dryrun 载荷结构一致 | 载荷快照 |
+| 6 | 去重 | 同 `(roomid, source_msgid)` 重放返回 `duplicate` | 第二次报单响应 |
+| 7 | 隔离 | 他人操作统一 `access_denied` | 控制台记录 |
+| 8 | 待定价 | 确认返回 `pricing_required`，禁止开单 | confirm 响应 |
+| 9 | 价格/规格冲突 | mark_quote_conflict → 重新询价 → 再次确认 | 状态流转记录 |
+| 10 | 写入不明 | mark_unknown，禁止重放，人工补录 | 状态流转记录 |
+| 11 | 回执 | 单号+客户+数量摘要，无金额 | 群消息记录 |
+| 12 | OIT 侧核对 | 单号、明细、价格与草稿一致 | OIT 系统截图/导出（脱敏） |
+
+## 安全边界（本期承诺）
+
+- 不创建任何真实订单；L2 全程合成数据与 stubbed 出站。
+- 凭证、真实业务数据、员工会话不得进入证据与提交。
+- 任何 L3→L4 的推进以勾选完前置条件并获负责人批准为准。

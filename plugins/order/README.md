@@ -59,6 +59,8 @@ python plugins/order/build.py            # dist/order.zip（顶层 order/，含 
 PYTHONUTF8=1 python -B plugins/order/tests/unit_order.py
 PY="/d/Program Files/QwenPaw Desktop/binaries/python-runtime/python/python.exe"
 PYTHONUTF8=1 "$PY" -B plugins/order/tests/e2e_order.py
+# 联验演练（dryrun）：合成报单样例 → 草稿 → 确认 → 写单载荷只记录不发送
+PYTHONUTF8=1 "$PY" -B plugins/order/tests/dryrun_order.py
 ```
 
-真实销售群 + 真实 OIT 的联验（报单 → 确认 → 写单 → 回执）需真实环境单独执行并记录，不以模拟结果替代。
+真实销售群 + 真实 OIT 的联验（报单 → 确认 → 写单 → 回执）需真实环境单独执行并记录，不以模拟结果替代。联验准备方案、分层步骤（演练 → 半真实 → 真实写单）与核对清单见 [联验准备](docs/joint-verification.md)；合成报单样例见 `tests/fixtures/sales-messages.json`。
