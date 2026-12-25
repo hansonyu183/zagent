@@ -39,7 +39,7 @@ from qwenpaw.plugins.archive import find_plugin_root, safe_extract_zip  # noqa: 
 from qwenpaw.plugins.testing import PluginTestHost  # noqa: E402
 
 DENIED = '{"error": "access_denied"}'
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 ROOM = "room-synth-quote"
 U1, U2 = "clerk-synth-1", "clerk-synth-2"
 ITEMS = [{"product": "商品A", "unit": "桶", "unit_price": 10.0, "quantity": 2, "amount": 20.0}]
@@ -155,6 +155,25 @@ async def run() -> dict:
             r = await call("quote_confirm", {"draft_id": d2["draft_id"]}, U1)
             assert data_of(r)["status"] == "approved"
             checks["reject_update_reconfirm"] = True
+
+            # OIT 原始报价字段：product_id / spec / unitPriceYuan 原字符串必须完整保留
+            raw_items = [{
+                "product_id": "product-synth-raw", "product": "商品RAW", "unit": "桶",
+                "spec": "synthetic-spec-raw", "unit_price": "12.3400",
+                "quantity": 2, "amount": 24.68,
+            }]
+            r = await call("quote_create", {
+                "roomid": ROOM, "source_msgid": "m4-raw", "items": raw_items,
+                "price_basis": "oit:/eba/v_bb/quote@synth", "text": "商品RAW 12.34 元/桶",
+                "valid_until": "2026-12-25"}, U1)
+            raw_draft = data_of(r)
+            assert not r.is_error and raw_draft["status"] == "pending"
+            r = await call("quote_get", {"draft_id": raw_draft["draft_id"]}, U1)
+            stored = data_of(r)["draft"]["items"][0]
+            assert stored["product_id"] == "product-synth-raw"
+            assert stored["spec"] == "synthetic-spec-raw"
+            assert stored["unit_price"] == "12.3400"
+            checks["raw_oit_quote_fields_preserved"] = True
 
             # 列表筛选与详情
             r = await call("quote_list", {"status": "sent"}, U1)

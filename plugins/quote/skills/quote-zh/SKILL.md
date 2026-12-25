@@ -17,16 +17,17 @@ metadata:
 3. **沉默原则**：闲聊、售后、意图不清的消息一律不回复、不建草稿。
 4. **不自动重试、不自动改道**：任何失败都停下来报告，由人决定。
 5. 报价文本不含成本、不含其他客户信息，结尾必须有有效期与"以正式订单为准"。
+6. **保留原始报价**：OIT 返回的 `spec`、`unitPriceYuan` 原字符串必须原样进入草稿；展示舍入值不得覆盖或回填开单。
 
 ## 流程一：询价 → 报价草稿
 
 1. 用 `wecom_get_messages` / `wecom_search` 读取目标客户群的新消息（roomid 由用户或任务上下文给出）。
 2. 判断是否为**明确询价**：含可识别的商品且意在问价。不是 → 停止，不做任何动作。
 3. 群 → 客户：`quote_create` 会校验 roomid 映射；若返回 `room_not_mapped`，报告"该群未配置客户映射，转人工"，停止。
-4. 商品匹配：经 `oit_apis` / `oit_call` 查 OIT 商品主数据。**必须唯一命中**；匹配不到或有多个候选 → 把候选列给文员选择，不自动取第一个。
-5. 取价：按"群绑定客户 + 命中商品"查该客户专属价，记录 `price_basis`（接口与查询时间）。查不到 → `unit_price` 留空。
-6. 组报价文本：每条明细"商品 + 单位 + 单价"；消息带数量才附合计金额；末尾附有效期（默认当天，如"本报价 2026-XX-XX 内有效"）与"以正式订单为准"。
-7. `quote_create(roomid, source_msgid=询价消息 msgid, items, price_basis, text, valid_until)`。同一消息重复处理会返回 `duplicate`，属正常去重。
+4. 商品匹配：经 `oit_apis` / `oit_call` 查 OIT 商品主数据。**必须唯一命中**并记录 `product_id`；匹配不到或有多个候选 → 把候选列给文员选择，不自动取第一个。
+5. 取价：先用 `oit_apis(detail=true)` 核对当前服务同版的 BB 报价接口与权限，再以群绑定客户 `customerId`、商品 `productId` 调用。不得用 `create`、`calculate` 或 `write` 猜测报价权。记录 `price_basis`（接口与查询时间）；查不到 → `unit_price` 留空。
+6. 保留 OIT 返回的 `spec` 与 `unitPriceYuan` 原字符串，分别写入明细 `spec` 与 `unit_price`。组报价文本：每条明细"商品 + 单位 + 单价"；消息带数量才附合计金额；末尾附有效期（默认当天，如"本报价 2026-XX-XX 内有效"）与"以正式订单为准"。展示舍入仅用于文本，不改写原始字段。
+7. `quote_create(roomid, source_msgid=询价消息 msgid, items, price_basis, text, valid_until)`，明细携带已唯一命中的 `product_id`。同一消息重复处理会返回 `duplicate`，属正常去重。
 8. 告诉文员："客户群有一条新询价，报价草稿 `<draft_id>` 待审价"（群内**不要**发任何通知金额）。
 
 ## 流程二：审价 → 发出

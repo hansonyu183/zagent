@@ -40,7 +40,8 @@
 
 - 所有工具要求宿主可信身份；草稿按创建者隔离，他人草稿与不存在同一拒绝报文。
 - 报价文本超过 1800 字节拒绝（与 `wecom_send` 对齐），不静默截断。
-- 明细每条含 `product` / `unit`（必填）、`unit_price`（数值或空 = 待定价）、可选 `quantity` / `amount`。
+- 明细每条含 `product` / `unit`（必填）、`unit_price`（OIT `unitPriceYuan` 原字符串、人工定价数值或空 = 待定价），可选 `product_id` / `spec` / `quantity` / `amount`。
+- OIT 返回的 `spec` 与 `unitPriceYuan` 必须原样保存；展示时的舍入值不得覆盖原字符串，也不得回填后续开单。
 
 ## Agent 模板（报价方向）
 

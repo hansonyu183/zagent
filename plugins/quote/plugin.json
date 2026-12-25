@@ -1,7 +1,7 @@
 {
   "id": "quote",
   "name": "Quote",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "企微客户群询价报价草稿与人工审价状态机（#215）；报价发送经 wecom 插件 wecom_send 完成",
   "type": "tool",
   "entry": {"backend": "main.py"},

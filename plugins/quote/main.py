@@ -42,22 +42,39 @@ def _uid(ctx) -> str | None:
 
 
 def _valid_items(value) -> list[dict] | None:
-    """每条明细：product/unit 必填；unit_price 为数值或 None（待人工定价）；quantity 可选数值。"""
+    """product/unit 必填；OIT 的 spec 与 unitPriceYuan 原字符串原样保留。
+
+    unit_price 对应 OIT unitPriceYuan；数值仍可用于人工定价，quantity/amount 仅供展示。
+    """
     if not isinstance(value, list) or not 1 <= len(value) <= 20:
         return None
     items = []
     for raw in value:
         if not isinstance(raw, dict):
             return None
-        if any(k not in {"product", "unit", "unit_price", "quantity", "amount"} for k in raw):
+        allowed = {"product_id", "product", "unit", "spec", "unit_price", "quantity", "amount"}
+        if any(k not in allowed for k in raw):
             return None
         product, unit = raw.get("product"), raw.get("unit")
         if not isinstance(product, str) or not product.strip():
             return None
         if not isinstance(unit, str) or not unit.strip():
             return None
+        product_id = raw.get("product_id")
+        if product_id is not None and (
+            not isinstance(product_id, str) or not product_id.strip()
+        ):
+            return None
+        spec = raw.get("spec")
+        if spec is not None and (not isinstance(spec, str) or not spec.strip()):
+            return None
         price = raw.get("unit_price")
-        if price is not None and (isinstance(price, bool) or not isinstance(price, (int, float))):
+        if isinstance(price, str):
+            if not price.strip():
+                return None
+        elif price is not None and (
+            isinstance(price, bool) or not isinstance(price, (int, float))
+        ):
             return None
         quantity = raw.get("quantity")
         if quantity is not None and (isinstance(quantity, bool) or not isinstance(quantity, (int, float))):
@@ -66,8 +83,9 @@ def _valid_items(value) -> list[dict] | None:
         if amount is not None and (isinstance(amount, bool) or not isinstance(amount, (int, float))):
             return None
         items.append({
-            "product": product.strip(), "unit": unit.strip(), "unit_price": price,
-            "quantity": quantity, "amount": amount,
+            "product_id": product_id.strip() if isinstance(product_id, str) else None,
+            "product": product.strip(), "unit": unit.strip(), "spec": spec,
+            "unit_price": price, "quantity": quantity, "amount": amount,
         })
     return items
 
