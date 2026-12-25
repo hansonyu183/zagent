@@ -208,7 +208,8 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(
             ("/eba/v_bb/quote", "/eba/v_bb/quote"),
             result.resolve({
-                "method": "POST", "path": "/eba/v_bb/quote",
+                "method": "POST",
+                "path": "/eba/v_bb/quote",
                 "body": {"customerId": "customer-synth", "productId": "product-synth"},
             }),
         )
@@ -255,7 +256,8 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual([], result.search({"path": "/eba/v_bb", "detail": True})["apis"])
         with self.assertRaises(catalog.Refused):
             result.resolve({
-                "method": "POST", "path": "/eba/v_bb",
+                "method": "POST",
+                "path": "/eba/v_bb",
                 "body": {"values": {"lines": []}},
             })
 
