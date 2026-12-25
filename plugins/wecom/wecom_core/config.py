@@ -65,6 +65,7 @@ class Settings:
     datasets: list[Dataset] = field(default_factory=list)
     sync_grants: dict[str, list[str]] = field(default_factory=dict)
     read_grants: dict[str, list[dict]] = field(default_factory=dict)
+    send_grants: dict[str, list[str]] = field(default_factory=dict)
     schedule: Schedule = field(default_factory=Schedule)
     outbound: Outbound = field(default_factory=Outbound)
 
@@ -186,13 +187,28 @@ def parse_settings(raw: dict[str, Any]) -> Settings:
                     continue
                 ds_id = g.get("dataset_id")
                 corpid = g.get("corpid")
-                if isinstance(ds_id, str) and ds_id and isinstance(corpid, str) and corpid:
+                rooms = g.get("rooms")
+                rooms_valid = (
+                    isinstance(rooms, list)
+                    and all(isinstance(room, str) and room for room in rooms)
+                )
+                if (
+                    isinstance(ds_id, str) and ds_id
+                    and isinstance(corpid, str) and corpid and rooms_valid
+                ):
                     cleaned.append({
                         "dataset_id": ds_id,
                         "corpid": corpid,
-                        "rooms": list(_str_list(g.get("rooms"))),
+                        "rooms": list(_str_list(rooms)),
                     })
             read_grants[uid] = cleaned
+
+    send_grants: dict[str, list[str]] = {}
+    raw_send = raw.get("send_grants")
+    if isinstance(raw_send, dict):
+        for uid, rooms in raw_send.items():
+            if isinstance(uid, str) and uid and isinstance(rooms, list):
+                send_grants[uid] = list(_str_list(rooms))
 
     raw_schedule = raw.get("schedule") if isinstance(raw.get("schedule"), dict) else {}
     interval = raw_schedule.get("interval_seconds", 15)
@@ -234,4 +250,4 @@ def parse_settings(raw: dict[str, Any]) -> Settings:
     )
 
     return Settings(datasets=datasets, sync_grants=sync_grants, read_grants=read_grants,
-                    schedule=schedule, outbound=outbound)
+                    send_grants=send_grants, schedule=schedule, outbound=outbound)

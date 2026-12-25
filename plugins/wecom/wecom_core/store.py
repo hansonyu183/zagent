@@ -300,6 +300,25 @@ class Store:
             self._conn.commit()
             return cur.rowcount > 0
 
+    def get_outbox(self, source_key: str, kind: str, roomid: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM outbox WHERE source_key=? AND kind=? AND roomid=?",
+                (source_key, kind, roomid),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def recover_outbox(self) -> None:
+        """进程重启时，上次发送中的结果无法确证，只能转人工核实。"""
+        now = int(time.time() * 1000)
+        with self._lock:
+            self._conn.execute(
+                """UPDATE outbox SET status='unknown', last_error='send_interrupted',
+                   updated_at=? WHERE status='sending'""",
+                (now,),
+            )
+            self._conn.commit()
+
     def due_outbox(self, now: int) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(

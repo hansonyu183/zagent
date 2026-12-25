@@ -29,6 +29,9 @@ class OutboundSender:
 
     def start(self) -> None:
         if self._task is None:
+            store = self._store_fn()
+            if store is not None:
+                store.recover_outbox()
             self._task = asyncio.create_task(self._loop())
 
     def stop(self) -> None:
@@ -80,6 +83,8 @@ class OutboundSender:
             if not url:
                 store.mark_outbox(ids, "failed", "webhook_secret_missing")
                 continue
+            # 发送中与 pending 区分；进程中断后只能恢复为 unknown，不能重放。
+            store.mark_outbox(ids, "sending")
             outcome = await asyncio.to_thread(self._send, url, text)
             if outcome == "sent":
                 store.mark_outbox(ids, "sent")
@@ -88,7 +93,8 @@ class OutboundSender:
                 store.mark_outbox(ids, "unknown", "send_result_unknown")
             else:
                 attempts = max(e["attempts"] for e in group) + 1
-                if attempts >= MAX_ATTEMPTS:
+                if group[0]["kind"] != "ack" or attempts >= MAX_ATTEMPTS:
+                    # 报价与回执失败直接转人工；只有自动应答允许退避重试。
                     store.mark_outbox(ids, "failed", outcome, attempts=attempts)
                 else:
                     delay = min(5 * (2 ** attempts), settings.schedule.max_backoff_seconds)

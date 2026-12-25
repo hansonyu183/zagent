@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>WeCom · 中心配置</title>
+<style>
+body{max-width:1100px;margin:4vh auto;padding:0 20px;font:15px/1.6 system-ui;background:#f4f7f7;color:#163336}
+section{background:white;padding:20px;border:1px solid #d8e3e3;border-radius:12px;margin:16px 0}
+textarea,input,button{font:inherit;padding:8px;border:1px solid #adc5c6;border-radius:6px;box-sizing:border-box}
+textarea{display:block;width:100%;min-height:130px;font-family:ui-monospace,monospace}label{display:block;font-weight:600;margin-top:12px}
+button{background:#086965;color:white;cursor:pointer;margin-top:16px}button:disabled{opacity:.5}output{display:block;margin-top:12px;color:#a33328;white-space:pre-wrap}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark}body{background:#141414;color:#eee}section{background:#202020;border-color:#454545}}
+</style>
+<h1>WeCom 中心配置</h1>
+<section><button id="load" disabled>读取配置</button><output id="notice" role="status"></output></section>
+<main hidden>
+<section><p>以下配置仅保存在受信 Hub。个人运行实例不会获得企业凭证、私钥或消息库。</p>
+<label>数据集 datasets（JSON 数组）</label><textarea id="datasets" spellcheck="false"></textarea>
+<label>同步授权 sync_grants（JSON 对象）</label><textarea id="sync_grants" spellcheck="false"></textarea>
+<label>阅读授权 read_grants（JSON 对象）</label><textarea id="read_grants" spellcheck="false"></textarea>
+<label>独立发送授权 send_grants（JSON 对象，值为允许发送的群数组）</label><textarea id="send_grants" spellcheck="false"></textarea>
+<label>调度 schedule（JSON 对象，默认关闭）</label><textarea id="schedule" spellcheck="false"></textarea>
+<label>出站 outbound（JSON 对象，默认关闭，仅含群与 secret_ref）</label><textarea id="outbound" spellcheck="false"></textarea>
+<label>中心 webhook 密钥 outbound_secrets（JSON 对象，留空表示保留原值）</label><input id="outbound_secrets" type="password" autocomplete="off">
+<label>HTTP 来源令牌（留空表示保留原值）</label><input id="source_token" type="password" autocomplete="off">
+<label>会话存档 Secret（留空表示保留原值）</label><input id="archive_secret" type="password" autocomplete="off">
+<button id="save">保存中心配置</button></section>
+<section><h2>Hub 用户</h2><pre id="users"></pre></section>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+let host,state
+window.addEventListener('message',event=>{
+  if(event.source!==parent||event.data!=='hub.pluginAdmin'||!event.ports[0]||host)return
+  host=event.ports[0];el('load').disabled=false;el('load').click()
+})
+function request(data){return new Promise((resolve,reject)=>{
+  const {port1,port2}=new MessageChannel()
+  port1.onmessage=({data:{result,error}})=>{port1.close();error?reject(Error(error)):resolve(result)}
+  host.postMessage(data??null,[port2])
+})}
+function render(){
+  for(const key of ['datasets','sync_grants','read_grants','send_grants','schedule','outbound'])el(key).value=JSON.stringify(state.config[key]||(key==='datasets'?[]:{}),null,2)
+  el('users').textContent=Object.entries(state.users).map(([id,name])=>id+'  '+name).join('\n')
+  document.querySelector('main').hidden=false
+}
+async function run(save){
+  const data=save?{action:'configure',config:{
+    datasets:JSON.parse(el('datasets').value),sync_grants:JSON.parse(el('sync_grants').value),
+    read_grants:JSON.parse(el('read_grants').value),send_grants:JSON.parse(el('send_grants').value),
+    schedule:JSON.parse(el('schedule').value),outbound:JSON.parse(el('outbound').value)
+  }}:null
+  if(save){for(const key of ['source_token','archive_secret']){if(el(key).value)data.config[key]=el(key).value;el(key).value=''}
+    if(el('outbound_secrets').value)data.config.outbound_secrets=JSON.parse(el('outbound_secrets').value);el('outbound_secrets').value=''}
+  state=await request(data);render();el('notice').textContent=save?'已保存；撤销阅读授权后，旧游标与锚点立即失效。':''
+}
+for(const [id,save] of [['load',false],['save',true]])el(id).onclick=async()=>{
+  el('load').disabled=el('save').disabled=true
+  try{await run(save)}catch(e){el('notice').textContent=e.message}finally{el('load').disabled=el('save').disabled=false}
+}
+</script></html>
