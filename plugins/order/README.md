@@ -63,4 +63,4 @@ PYTHONUTF8=1 "$PY" -B plugins/order/tests/e2e_order.py
 PYTHONUTF8=1 "$PY" -B plugins/order/tests/dryrun_order.py
 ```
 
-真实销售群 + 真实 OIT 的联验（报单 → 确认 → 写单 → 回执）需真实环境单独执行并记录，不以模拟结果替代。联验准备方案、分层步骤（演练 → 半真实 → 真实写单）与核对清单见 [联验准备](docs/joint-verification.md)；合成报单样例见 `tests/fixtures/sales-messages.json`。
+真实销售群 + 真实 OIT 的联验（报单 → 确认 → 写单 → 回执）需真实环境单独执行并记录，不以模拟结果替代。联验准备方案、分层步骤（演练 → 半真实 → 真实写单）与核对清单见 [联验准备](docs/joint-verification.md)；合成报单样例见 `tests/fixtures/sales-messages.json`。OIT 销售订单（BB）真实契约与数据结构研究见 [开单规则研究](docs/oit-bb-study.md)（2026-12-25 只读实测，model-38）。
