@@ -36,17 +36,19 @@ class LabTest(unittest.TestCase):
 
     def test_lifecycle(self):
         base = lab.storage()
-        for sig in (0, signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-            with self.subTest(sig=sig):
+        for code, sig in ((0, 0), (7, 0), (0, signal.SIGHUP), (0, signal.SIGINT), (0, signal.SIGTERM)):
+            with self.subTest(code=code, sig=sig):
                 cmd = [sys.executable, "-B", lab.__file__, "oit", "sh", "-c",
                        'echo "$PLUGIN_LAB"; test "$HOME" = "$TMPDIR" || exit 2; '
-                       'touch "$HOME/fixture"; ' + ("exec sleep 30" if sig else "exit 7")]
-                with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as proc:
+                       'touch "$HOME/fixture"; ' + ("exec sleep 30" if sig else f"exit {code}")]
+                with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
                     root = Path(proc.stdout.readline().strip())
                     self.assertEqual(root.parent, base)
                     if sig:
                         proc.send_signal(sig)
-                    self.assertEqual(proc.wait(timeout=15), 128 + sig if sig else 7)
+                    expected = 128 + sig if sig else code
+                    self.assertEqual(proc.wait(timeout=15), expected)
+                    self.assertIn(f"exit={expected}, cleaned", proc.stderr.read())
                     self.assertFalse(root.exists())
 
 
