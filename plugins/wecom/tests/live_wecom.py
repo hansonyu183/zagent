@@ -66,7 +66,7 @@ DS_ID = "ds-live-wecom"
 SYNC_USER = "live-sync-admin-synth"
 READ_USER = "live-reader-synth"
 OUTSIDER_USER = "live-outsider-synth"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.4.0"
 
 
 def load_env_file(path: Path) -> dict[str, str]:
@@ -190,7 +190,7 @@ def build_zip() -> Path:
     return mod.build()
 
 
-async def call(host, name: str, args: dict, user_id: str):
+async def call(host, name, args: dict, user_id: str):
     return await host.call_tool(name, args, user_id=user_id)
 
 
@@ -380,7 +380,7 @@ async def run_live(args) -> dict:
             actual_pairs = [(i["msgid"], i["fields"].get("text"), i["msgtime"]) for i in gm_items]
             expected_pairs = [(r["msgid"], text_of_rec(r), r["msgtime"]) for r in expected_slice]
             assert actual_pairs == expected_pairs, "context window mismatch with DB records"
-            assert all(set(i["fields"].keys()) <= {"text"} for i in gm_items), "visible_fields exceeded"
+            assert all(set(i["fields"].keys()) <= {"text"}), "visible_fields exceeded"
             ev["checks"]["context_matches_db_and_visible_fields"] = True
 
             # 5. 增量同步核对
