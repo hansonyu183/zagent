@@ -1,0 +1,10 @@
+{
+  "id": "oit-stub",
+  "name": "OIT Stub (quote simulation fixture)",
+  "version": "0.1.0",
+  "description": "报价模拟联验专用：在 oit_apis / oit_call 工具边界提供合成商品与价格，非真实 oit 插件",
+  "type": "tool",
+  "entry": {"backend": "main.py"},
+  "dependencies": [],
+  "sdk": {"version": "1.0.0", "capabilities": ["tools"], "secrets": []}
+}
