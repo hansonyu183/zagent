@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>开单草稿审核</title>
+<style>
+body{font:14px system-ui,-apple-system,"Microsoft YaHei",sans-serif;max-width:1080px;margin:24px auto;padding:0 16px;color:#222}
+button{padding:7px 12px;margin:4px 6px 4px 0;cursor:pointer}input,select{padding:6px;margin:4px 4px 4px 0}
+.card{border:1px solid #d8dde6;border-radius:8px;padding:14px;margin:12px 0}.meta{color:#555;font-size:12px}
+pre{white-space:pre-wrap;background:#f6f7f9;padding:10px;border-radius:6px}#notice{position:sticky;top:0;background:#eef5ff;padding:10px;border-radius:6px}
+</style>
+</head>
+<body>
+<h1>开单草稿审核</h1>
+<p>这里只处理 QwenPaw 本人创建的开单草稿。确认开单不等于 OIT 已写单，更不等于 OIT 已审核。</p>
+<div id="notice">正在读取本人草稿…</div>
+<p>
+  <label>状态 <select id="status">
+    <option value="pending">待本人确认</option><option value="approved">已确认，待 OIT 写单</option>
+    <option value="unknown">写入结果不明，待人工核实</option><option value="needs_pricing">待人工定价</option>
+    <option value="done">已完成</option><option value="rejected">已驳回</option>
+  </select></label>
+  <button id="refresh">刷新</button>
+</p>
+<main id="list"></main>
+<script>
+const token = localStorage.getItem("qwenpaw_auth_token") || "";
+const notice = document.getElementById("notice");
+const list = document.getElementById("list");
+const statusBox = document.getElementById("status");
+function say(text) { notice.textContent = text; }
+async function api(path, options = {}) {
+  const response = await fetch(path, Object.assign({}, options, {
+    headers: Object.assign({"Content-Type": "application/json", "Authorization": "Bearer " + token}, options.headers || {}),
+    cache: "no-store"
+  }));
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || data.error || ("HTTP " + response.status));
+  return data;
+}
+function detailText(d) {
+  const lines = [
+    "客户 ID：" + d.customer_id,
+    "版本：" + d.revision + "；内容哈希：" + d.content_hash,
+    "价格依据：" + (d.price_basis || "无"),
+    "备注：" + (d.note || "无")
+  ];
+  if (d.order_no) lines.push("已记录单号：" + d.order_no);
+  if (d.confirmed_by) lines.push("确认人：" + d.confirmed_by + "；确认版本：" + d.confirmed_revision);
+  return lines.join("\n");
+}
+async function refresh() {
+  if (!token) { say("未找到 QwenPaw 登录令牌。请先回到 QwenPaw 控制台登录本人账号，再打开本页。"); return; }
+  list.textContent = "";
+  try {
+    const data = await api("/order/console/list?status=" + encodeURIComponent(statusBox.value));
+    say("当前列表共 " + data.drafts.length + " 条；只显示你本人的草稿。");
+    for (const item of data.drafts) {
+      const card = document.createElement("section"); card.className = "card";
+      const title = document.createElement("h3"); title.textContent = item.customer_id + " · " + item.status;
+      const pre = document.createElement("pre"); pre.textContent = "正在读取完整明细…";
+      card.appendChild(title); card.appendChild(pre); list.appendChild(card);
+      api("/order/console/get?draft_id=" + encodeURIComponent(item.draft_id)).then(({draft}) => {
+        pre.textContent = detailText(draft) + "\n\n明细 JSON：\n" + JSON.stringify(draft.items, null, 2);
+        if (draft.status === "pending") {
+          const button = document.createElement("button"); button.textContent = "本人确认此版本（仅确认，未写 OIT）";
+          button.onclick = () => confirmDraft(draft);
+          card.appendChild(button);
+        }
+        if (draft.status === "approved" || draft.status === "unknown") {
+          const method = draft.status === "approved" ? "OIT 回读确证" : "人工在 OIT 核实";
+          const hint = document.createElement("p");
+          hint.textContent = draft.status === "approved"
+            ? "已完成 OIT create 后，先用 create 返回的 id 回读详情。核对单号、客户、主明细后再补录；不要在这里重复写单。"
+            : "结果不明禁止重试写单。请先在 OIT 订单管理核实是否已生成单据，再按人工核实结果补录。";
+          const no = document.createElement("input"); no.placeholder = "回读或核实得到的 OIT 单号"; no.size = 28;
+          const rid = document.createElement("input"); rid.placeholder = "OIT 记录 id / 核实依据标识"; rid.size = 28;
+          const button = document.createElement("button"); button.textContent = method + "并记录单号（不发送回执）";
+          button.onclick = () => markWritten(draft, no.value, rid.value, draft.status === "approved" ? "oit_readback" : "manual_verified");
+          card.append(hint, no, document.createElement("br"), rid, button);
+        }
+      }).catch(error => { pre.textContent = "读取失败：" + error.message; });
+    }
+  } catch (error) {
+    say("读取失败：" + error.message + "。如登录失效，请重新登录 QwenPaw。");
+  }
+}
+async function confirmDraft(draft) {
+  if (!window.confirm("确认当前版本 rev=" + draft.revision + "？\n此操作只批准进入 OIT 创建步骤，不会直接创建或审核订单。")) return;
+  try {
+    const result = await api("/order/console/confirm", {
+      method: "POST", body: JSON.stringify({
+        draft_id: draft.draft_id, revision: draft.revision, content_hash: draft.content_hash, confirmed: true
+      })
+    });
+    await refresh();
+    say("已确认版本 " + result.revision + "。请让开单 Agent 用 order_get 读取本草稿并执行 BB create；不要在未写单时点击补录单号。");
+  } catch (error) { say("确认未执行：" + error.message + "。若内容被修改，请刷新后重新核对。"); }
+}
+async function markWritten(draft, orderNo, recordId, verification) {
+  orderNo = orderNo.trim(); recordId = recordId.trim();
+  if (!orderNo || !recordId) { say("必须填写 OIT 单号和记录 id／核实依据标识，不能为空。"); return; }
+  if (!window.confirm("请最后确认：单号 " + orderNo + " 已按上述方式核实？\n此按钮只记录状态，不重复写单。")) return;
+  try {
+    await api("/order/console/mark-written", {
+      method: "POST", body: JSON.stringify({
+        draft_id: draft.draft_id, revision: draft.revision, content_hash: draft.content_hash,
+        order_no: orderNo, verification, record_id: recordId
+      })
+    });
+    await refresh();
+    say("单号已记录。让开单 Agent 用 order_get 核对 status=done 后发送并核验群回执，回执不含金额。");
+  } catch (error) { say("未记录：" + error.message); }
+}
+document.getElementById("refresh").onclick = refresh;
+statusBox.onchange = refresh;
+refresh();
+</script>
+</body>
+</html>
