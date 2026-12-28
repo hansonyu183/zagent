@@ -49,6 +49,7 @@ except ImportError:
 
 from qwenpaw.plugins.archive import find_plugin_root, safe_extract_zip  # noqa: E402
 from qwenpaw.plugins.testing import PluginTestHost  # noqa: E402
+from e2e_order import approve_call  # noqa: E402
 
 DRYRUN_ORDER_NO = "DRYRUN-{case}"  # 合成单号前缀：联验演练绝不使用真实单号
 RECEIPT_TEMPLATE = "已开单，单号 {order_no}；{customer}；{summary}"
@@ -123,7 +124,9 @@ async def run() -> dict:
             safe_extract_zip(zf, stage)
         plugin_dir = find_plugin_root(stage)
 
-        async with PluginTestHost(root) as host:
+        async with PluginTestHost(root, tool_policy={
+            "order_confirm": "ask", "order_mark_written": "ask",
+        }) as host:
             res = await host.install(plugin_dir, config={})
             assert res.ok, "install failed"
             db_path = root / "plugin-data" / "order" / "order.db"
@@ -168,8 +171,12 @@ async def run() -> dict:
                 confirm_error = exp.get("confirm_error")
                 if confirm_error:
                     # 待定价分支：确认必须被拒绝，禁止带价开单
-                    r = await call("order_confirm", {"draft_id": did})
-                    assert r.is_error and data_of(r)["error"] == confirm_error, cid
+                    current = data_of(await call("order_get", {"draft_id": did}))["draft"]
+                    r = await approve_call(host, "order_confirm", {
+                        "draft_id": did, "revision": current["revision"],
+                        "content_hash": current["content_hash"], "confirmed": True,
+                    }, uid)
+                    assert r is not None and r.is_error and data_of(r)["error"] == confirm_error, cid
                     checks[f"{cid}_confirm_rejected"] = True
                     transcript.append({"case": cid, "draft_id": did,
                                        "outcome": exp["status_after_create"],
@@ -178,8 +185,12 @@ async def run() -> dict:
                                        "receipt": None})
                     continue
 
-                # 文员确认 → 生成写单载荷（记录但不发送）
-                r = await call("order_confirm", {"draft_id": did})
+                # 文员在控制台批准当前版本 → 生成写单载荷（记录但不发送）
+                current = data_of(await call("order_get", {"draft_id": did}))["draft"]
+                r = await approve_call(host, "order_confirm", {
+                    "draft_id": did, "revision": current["revision"],
+                    "content_hash": current["content_hash"], "confirmed": True,
+                }, uid)
                 conf = data_of(r)
                 assert conf["status"] == "approved", (cid, conf)
                 if "oit_values" in exp:
@@ -206,10 +217,16 @@ async def run() -> dict:
                 readback = stub_oit_readback(create_resp)
                 order_no = readback["voucher_no"]
                 checks[f"{cid}_order_no_via_readback"] = True
+                checks[f"{cid}_bb_create_not_approve"] = True
 
-                # 合成单号收尾；回执文本只生成不发送
-                r = await call("order_mark_written", {"draft_id": did, "order_no": order_no})
-                assert data_of(r)["status"] == "done", (cid, text_of(r))
+                # 只有回读单号与记录 id 齐备，且本人再审批后才可收尾；仍只生成回执不发送
+                approved = data_of(await call("order_get", {"draft_id": did}))["draft"]
+                r = await approve_call(host, "order_mark_written", {
+                    "draft_id": did, "order_no": order_no,
+                    "revision": approved["revision"], "content_hash": approved["content_hash"],
+                    "verification": "oit_readback", "record_id": create_resp["id"],
+                }, uid)
+                assert r is not None and data_of(r)["status"] == "done", (cid, text_of(r))
                 receipt = receipt_for(case, order_no)
                 assert "DRYRUN-" in receipt, cid
                 checks[f"{cid}_dryrun_close"] = True
@@ -217,6 +234,7 @@ async def run() -> dict:
                 transcript.append({"case": cid, "draft_id": did, "outcome": "done",
                                    "write_payload": write_payload,
                                    "oit_call": "stubbed_not_sent",
+                                   "oit_operation": "POST /eba/v_bb action=create（仅建 A 待审核，不 approve）",
                                    "oit_create_stub": create_resp,
                                    "oit_readback_stub": readback,
                                    "order_no": order_no,
