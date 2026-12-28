@@ -38,13 +38,14 @@ def management(control, users):
     return PluginAdmin("quote", Path(__file__).with_name("admin.html").read_text("utf-8"), handle)
 
 
-def install(hub, socket, *, outer=None, runtime_transport=None):
+def install(hub, socket, *, outer=None, runtime_transport=None, delivery_status=None):
     from personal_bridge import personal_caller
 
     root = hub.state.runtime_service.root_dir
     control = QuoteControl(
         hub.state.auth_service.credential_vault,
         Path(root) / "plugin-data" / "quote" / "quote.db",
+        delivery_status=delivery_status,
     )
     caller = personal_caller(hub, socket, "quote", "QUOTE_BRIDGE", runtime_transport)
 

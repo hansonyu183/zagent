@@ -34,7 +34,7 @@
 | `quote_update` | 修改待审／待定价／已驳回草稿；版本递增、内容哈希更新，旧确认失效 |
 | `quote_reject` | 驳回，之后可修改重新提交 |
 | `quote_confirm` | 独立模式请求控制台人工审价；必须配置宿主 `ask`，绑定当前版本哈希 |
-| `quote_mark_sent` | 已在 wecom 核实 `sent` 后标记草稿（仅 `approved` 可操作） |
+| `quote_mark_sent` | 标记已发送（仅 `approved`；Hub 中心端额外强制核验匹配的报价 outbox 为 `sent`） |
 
 通用约束：
 
@@ -56,6 +56,7 @@
 
 - 所有个人运行时共享同一中心唯一约束，避免两个实例对同一消息分别建单、分别批准。
 - 模型桥的 `quote_confirm` 固定返回 `console_confirmation_required`，不能审价。
+- Hub 个人桥的 `quote_mark_sent` 由 `QuoteControl` 专门处理，不调用只检查 `approved` 的通用处理器。它核验当前用户是确认人、确认版本与当前 `revision/content_hash` 一致，并通过组合中心注入的只读核验函数查询 wecom outbox：目标群、`source_key=来源 msgid`、`kind="quote"`、正文与已批准文本完全一致且状态为 `sent` 才允许落库。未入队、`pending`、`sending`、`failed`、`unknown`、正文不一致或核验函数不可用均拒绝，草稿保持原状态。
 - 文员通过已登录控制台向 `POST /quote/console/confirm` 提交 `draft_id`、`revision`、`content_hash`、`confirmed=true`。Hub 从登录令牌解析本人，接口不接受运行时桥身份；未登录返回 401，越权返回 403，旧版本返回 409。
 - 管理员在插件配置页维护中心 `room_customers`。中心组件复用与 wecom 相同的 QwenPaw Hub 管理接口，真实多实例部署仍需单独联验，不以单元测试代替。
 
@@ -105,6 +106,7 @@ QWENPAW_SOURCE=/absolute/path/to/QwenPaw-0ba5923f6 \
 - `unit_quote_hub.py`：中心库跨个人调用去重、模型桥禁确认与控制台方法。
 - `unit_quote_console.py`：真实 Hub 登录路由、未登录拒绝、旧版本冲突与本人确认。
 - `unit_quote_stack.py`：OIT/wecom/quote 同 Hub、同 socket 加载，三个临时令牌相互独立，生命周期只启动和关闭一次。
+- `unit_quote_delivery.py`：中心 `quote_mark_sent` 对未入队、`pending`、失败、`unknown`、正文不一致和核验器缺失均拒绝，只在匹配批准文本的 outbox 为 `sent` 时落库。
 - `e2e_combined_hub.py`：组合工厂上的合成全流程与去重回归（桥请求经同一 ASGI 应用传输）。
 - `e2e_combined_uds.py`：macOS/Linux 上使用真实 uvicorn UDS 监听和个人插件默认 UDS transport 验证 OIT/wecom/quote 同 socket 与报价全流程。运行命令：
 

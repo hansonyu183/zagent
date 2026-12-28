@@ -353,7 +353,7 @@ TOOL_DEFS = [
          "content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
          "confirmed": {"type": "boolean", "const": True},
      }, ["draft_id", "revision", "content_hash", "confirmed"]),
-    ("quote_mark_sent", "仅在 wecom_send_status 返回 sent 后标记为已发送（仅 approved 状态可操作）。",
+    ("quote_mark_sent", "标记已发送（仅 approved；Hub 中心端强制核验匹配的报价 outbox 为 sent）。",
      {"draft_id": {"type": "string"}}, ["draft_id"]),
 ]
 

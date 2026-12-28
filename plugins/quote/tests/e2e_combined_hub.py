@@ -393,7 +393,7 @@ async def main():
                     })
                     assert model_err and model_confirm["error"] == "console_confirmation_required"
                     early_mark, early_err = await qcall("quote_mark_sent", {"draft_id": did})
-                    assert early_err and early_mark["error"] == "access_denied"
+                    assert early_err and early_mark["error"] == "draft_not_approved"
                     assert not wecom_control.store.outbox_summary()
                     checks["unapproved_and_model_confirm_blocked"] = True
 
@@ -413,14 +413,23 @@ async def main():
                     assert approved_response.json()["status"] == "approved"
                     checks["authenticated_owner_console_approval"] = True
 
+                    # 审批通过后直接调用个人桥：未入队与排队中也必须拒绝，不能只靠测试函数自律。
+                    unqueued_mark, uq_err = await qcall("quote_mark_sent", {"draft_id": did})
+                    assert uq_err and unqueued_mark["error"] == "delivery_not_sent"
+                    assert unqueued_mark["delivery_status"] == "not_found"
+                    assert wecom_control.store.enqueue_outbox(
+                        "msg-inquiry-1", "quote", ROOM, approved_response.json()["text"],
+                    )
+                    pending_mark, pm_err = await qcall("quote_mark_sent", {"draft_id": did})
+                    assert pm_err and pending_mark["error"] == "delivery_not_sent"
+                    assert pending_mark["delivery_status"] == "pending"
+                    pending_check = (await qcall("quote_get", {"draft_id": did}))[0]["draft"]
+                    assert pending_check["status"] == "approved"
+                    checks["approved_mark_without_delivery_blocked"] = True
+
                     # 开启中心后台出站；实际 sent 前草稿必须保持 approved，不能提前标记。
                     wecom_config["outbound"]["enabled"] = True
                     wecom_control.configure(wecom_config)
-                    queued, qerr = await wcall("wecom_send", {
-                        "roomid": ROOM, "text": approved_response.json()["text"],
-                        "kind": "quote", "source_key": "msg-inquiry-1",
-                    })
-                    assert not qerr and queued["status"] in {"queued", "duplicate"}
                     deadline = asyncio.get_running_loop().time() + 10
                     while True:
                         delivery, derr = await wcall("wecom_send_status", {

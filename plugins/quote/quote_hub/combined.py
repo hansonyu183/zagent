@@ -46,6 +46,20 @@ def install_quote_stack(
     wecom_control = wecom_app.state.wecom_control
     quote_control = app.state.quote_control
 
+    # 报价个人桥在 QuoteControl.invoke 中先经过只读送达核验；其他 mark_sent 入口不会绕开。
+    # 直接读取同一中心 wecom outbox（无需新增网络接口），核对群、业务键、正文和实际状态。
+    def verified_delivery_status(draft):
+        entry = wecom_control.store.get_outbox(
+            draft["source_msgid"], "quote", draft["roomid"],
+        )
+        if entry is None:
+            return "not_found"
+        if entry["body"] != draft["text"]:
+            return "content_mismatch"
+        return entry["status"]
+
+    quote_control.delivery_status = verified_delivery_status
+
     # 便于组合部署与验收代码定位控制组件；不向个人运行时暴露这些对象。
     app.state.wecom_control = wecom_control
     app.state.quote_control = quote_control
