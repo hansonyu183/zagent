@@ -7,7 +7,6 @@ HTTP 合成 webhook 与已登录控制台确认路由；模型桥不能代替本
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import importlib.util
 import json
@@ -38,8 +37,7 @@ for path in (REPO_DIR / "packages", PLUGINS_DIR, QUOTE_DIR, WECOM_DIR):
 import httpx  # noqa: E402
 from qwenpaw.hub.control_app import create_hub_app  # noqa: E402
 from qwenpaw.hub.models import RuntimeState  # noqa: E402
-from wecom_hub import install as install_wecom  # noqa: E402
-from quote_hub import install as install_quote  # noqa: E402
+from quote_hub.combined import install_quote_stack  # noqa: E402
 
 
 def load_module(name: str, path: Path):
@@ -194,25 +192,13 @@ async def main():
 
             runtime_transport = httpx.MockTransport(runtime_api)
             socket_path = root / "shared.sock"
-            wecom_app = install_wecom(hub, socket_path, runtime_transport=runtime_transport)
-            app = install_quote(
-                hub, socket_path, outer=wecom_app, runtime_transport=runtime_transport,
+            app = install_quote_stack(
+                hub, socket_path, runtime_transport=runtime_transport,
             )
-            wecom_control = wecom_app.state.wecom_control
+            wecom_control = app.state.wecom_control
             quote_control = app.state.quote_control
 
-            @contextlib.asynccontextmanager
-            async def combined_lifespan(_app):
-                async with hub.router.lifespan_context(app):
-                    try:
-                        yield
-                    finally:
-                        quote_control.close()
-                        wecom_control.close()
-
-            # 两个 install 的内部 mount 不各自重复进入 Hub lifespan；外层统一启动和关闭一次。
-            app.router.lifespan_context = combined_lifespan
-            async with combined_lifespan(app):
+            async with app.router.lifespan_context(app):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app), base_url="http://combined.local",
                 ) as console:
@@ -288,7 +274,7 @@ async def main():
                         result = await qh[name](context, args)
                         return data_of(result), result.is_error
 
-                    wecom_control.configure({
+                    wecom_config = {
                         "datasets": [{
                             "id": DS, "corpid": CORP, "scopes": [ROOM], "start_cursor": "",
                             "persist_body": True, "persist_fields": ["text", "from", "msgtype"],
@@ -302,11 +288,13 @@ async def main():
                         }]},
                         "send_grants": {owner_uid: [ROOM]},
                         "schedule": {"enabled": False},
-                        "outbound": {"enabled": True, "auto_ack": False, "targets": [{
+                        "outbound": {"enabled": False, "auto_ack": False, "targets": [{
                             "roomid": ROOM, "secret_ref": "WH_SYNTH",
                         }]},
                         "outbound_secrets": {"WH_SYNTH": webhook.url},
-                    })
+                    }
+                    # 未审阶段关闭出站，保证负向断言不受后台发送时机影响；审价前再热开启。
+                    wecom_control.configure(wecom_config)
                     quote_control.configure({"room_customers": [{
                         "roomid": ROOM, "customer_id": CUSTOMER,
                     }]})
@@ -425,14 +413,26 @@ async def main():
                     assert approved_response.json()["status"] == "approved"
                     checks["authenticated_owner_console_approval"] = True
 
-                    # 已入队但未送达时不得标记 sent；实际 webhook 成功后才能标记。
+                    # 开启中心后台出站；实际 sent 前草稿必须保持 approved，不能提前标记。
+                    wecom_config["outbound"]["enabled"] = True
+                    wecom_control.configure(wecom_config)
                     queued, qerr = await wcall("wecom_send", {
                         "roomid": ROOM, "text": approved_response.json()["text"],
                         "kind": "quote", "source_key": "msg-inquiry-1",
                     })
-                    assert not qerr and queued["status"] == "queued"
-                    assert await deliver(did) == "delivery_not_sent_no_mark"
-                    await wecom_control.service.sender.flush()
+                    assert not qerr and queued["status"] in {"queued", "duplicate"}
+                    deadline = asyncio.get_running_loop().time() + 10
+                    while True:
+                        delivery, derr = await wcall("wecom_send_status", {
+                            "roomid": ROOM, "kind": "quote", "source_key": "msg-inquiry-1",
+                        })
+                        assert not derr, delivery
+                        if delivery["status"] in {"sent", "failed", "unknown"} or asyncio.get_running_loop().time() >= deadline:
+                            break
+                        await asyncio.sleep(0.2)
+                    assert delivery["status"] == "sent", delivery
+                    before_mark, err = await qcall("quote_get", {"draft_id": did})
+                    assert not err and before_mark["draft"]["status"] == "approved"
                     assert len(webhook.bodies) == 1 and webhook.bodies[0] == approved_response.json()["text"]
                     assert await deliver(did) == "sent"
                     final_get, err = await qcall("quote_get", {"draft_id": did})

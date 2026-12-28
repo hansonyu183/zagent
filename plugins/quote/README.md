@@ -59,6 +59,27 @@
 - 文员通过已登录控制台向 `POST /quote/console/confirm` 提交 `draft_id`、`revision`、`content_hash`、`confirmed=true`。Hub 从登录令牌解析本人，接口不接受运行时桥身份；未登录返回 401，越权返回 403，旧版本返回 409。
 - 管理员在插件配置页维护中心 `room_customers`。中心组件复用与 wecom 相同的 QwenPaw Hub 管理接口，真实多实例部署仍需单独联验，不以单元测试代替。
 
+### 与 OIT、wecom 共用同一中心 Hub 和 socket
+
+`quote_hub/combined.py` 提供 `install_quote_stack` 与 uvicorn 工厂入口。它把 OIT（可选）、wecom、quote 的个人桥路由和 Console 确认路由挂到同一个 Hub 上，只用一套 Hub lifespan；`personal_caller` 按插件分别签发临时令牌，但三个插件的 `*_BRIDGE_SOCKET` 指向同一个受信 socket。wecom 中心调度/出站只由组合生命周期启动和关闭一次。
+
+部署前备份 Hub 数据与凭证库。将 `wecom.zip`、`quote.zip` 的解压内容和 OIT 的中心组件放在同一个仅管理员可写的组件目录后：
+
+```sh
+export PYTHONPATH=/absolute/path/to/components
+export QWENPAW_HUB_DIR=/absolute/path/to/hub-data
+export QUOTE_STACK_BRIDGE_SOCKET=/absolute/path/to/hub.sock
+export OIT_CONTRACTS=/absolute/path/to/oit/contracts
+umask 077
+python -m uvicorn quote_hub.combined:create_app --factory \
+  --uds "$QUOTE_STACK_BRIDGE_SOCKET" --workers 1
+```
+
+- 不设置 `OIT_CONTRACTS` 时组合 OIT 之外的两个组件；正式保留现有 OIT 的部署必须设置它并核对既有 OIT 配置未被覆盖。
+- `wecom_hub.control` 以 `wecom` 包路径引用核心模块，因此解压时保留 zip 顶层目录结构，并把共同父目录放进 `PYTHONPATH`。
+- 组合中心启动后，管理员分别在 `plugin/oit`、`plugin/wecom`、`plugin/quote` 配置页核对配置；quote 的本人确认继续使用已登录控制台 `POST /quote/console/confirm`。
+- 停用组合应用即同时停止 wecom 调度和出站并关闭两个中心库。不要再用单个插件包的 `*_hub:create_app` 重复启动同一 Hub 数据目录。
+
 ## Agent 模板（报价方向）
 
 1. 安装 `wecom`（≥0.4.0）、`quote`（≥0.3.0）与 `oit`，启用本插件提供的 `quote` 技能。
@@ -83,6 +104,17 @@ QWENPAW_SOURCE=/absolute/path/to/QwenPaw-0ba5923f6 \
 - `e2e_quote.py`：真实 PluginTestHost `ask` 审批，覆盖模型发起后等待、本人拒绝、群通道拒绝和批准当前版本。
 - `unit_quote_hub.py`：中心库跨个人调用去重、模型桥禁确认与控制台方法。
 - `unit_quote_console.py`：真实 Hub 登录路由、未登录拒绝、旧版本冲突与本人确认。
+- `unit_quote_stack.py`：OIT/wecom/quote 同 Hub、同 socket 加载，三个临时令牌相互独立，生命周期只启动和关闭一次。
+- `e2e_combined_hub.py`：组合工厂上的合成全流程与去重回归（桥请求经同一 ASGI 应用传输）。
+- `e2e_combined_uds.py`：macOS/Linux 上使用真实 uvicorn UDS 监听和个人插件默认 UDS transport 验证 OIT/wecom/quote 同 socket 与报价全流程。运行命令：
+
+  ```bash
+  python plugins/wecom/build.py && python plugins/quote/build.py
+  QWENPAW_SOURCE=/absolute/path/to/QwenPaw PYTHONUTF8=1 \
+    "<QwenPaw Python>" -B plugins/quote/tests/e2e_combined_uds.py
+  ```
+
+  非 AF_UNIX 平台返回 `BLOCKED` 和退出码 3。证据写入 `plugins/quote/dist/combined-uds-evidence.json`，只含布尔检查与包哈希。
 - `live_quote_sim.py`：真实企微测试群与机器人、OIT 工具边界模拟；不是实际 OIT 联验。
 
 真实客户群 + 真实 OIT + 真实 Hub 多实例联验仍需单独执行并记录宿主、插件、服务与契约版本；不得用合成或模拟结果替代。
