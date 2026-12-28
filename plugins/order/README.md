@@ -1,66 +1,70 @@
 # order（企微销售群报单开单插件，#218）
 
-销售群内自然语言报单（"某公司 A 货 3 桶"）→ 主数据唯一命中 + 单位硬校验 → OIT 客户专属价 → 开单草稿 → **文员控制台确认** → `oit_call` 写 OIT 产品销售订单 → 机器人回执单号。
+指定销售在企业微信群报单 → #212 分类为 `selected` → 客户/商品唯一命中与价格核对 → 中心开单草稿 → **文员本人确认当前版本** → 创建 OIT BB 销售订单（A 待审核，不自动审核）→ 回读取得单号 → 机器人回执并核验送达。
 
-父级规格：zagent #214；触发依赖：#212（`sender_group=selected`）；出站：#211（`wecom_send`）；写单与取价：#189（oit 插件）。
+父级规格：#214；分类：#212；自动收录与出站：#210/#211；取价与写单：#189/#226（模型 38）。操作步骤详见 **[流程说明书与控制台审核指南](docs/flow-and-console-guide.md)**。
 
-## 职责边界
+## 职责与硬边界
 
-- 本插件只管**开单草稿与确认状态机**、明细硬校验、开单技能（`skills/order-zh`）。
-- **不直连 OIT、不直连 webhook**：`order_confirm` 返回写单载荷，Agent 按文员 SOP 经 `oit_call` 写单；回执经 `wecom_send(kind="order_receipt", source_key=报单消息 msgid)`。
-- 一期只做人工确认，不做全自动开单（二期）。
+- 本插件负责草稿、中心去重、版本化本人确认、写入核实状态与 `order` 技能；不直连 OIT、不直连 webhook。
+- 一期只做人工确认，不做全自动免确认开单，不自动审核、不自动作废。
+- 成功回执必须先有 OIT 回读或人工核实的单号；只有 `wecom_send_status=sent` 才算回执送达，回执不含金额。
+- 独立模式必须将 `order_confirm` 和 `order_mark_written` 都设为宿主 **`ask`**，不得设为 `allow`。
+
+## 中心去重与部署形态
+
+发布包包含 `order/`、`order_hub/`、`personal_bridge/`。
+
+- **独立运行**：个人实例独占自己的 `order.db`。`order_confirm` 与 `order_mark_written` 在 Console 会话触发宿主 `ask` 审批卡，只能由本人批准。企业多实例部署不能只靠各库自己的 UNIQUE 约束。
+- **Hub 中心模式**：中心独占 `plugin-data/order/order.db`。个人运行时经 `ORDER_BRIDGE_TOKEN` / `ORDER_BRIDGE_SOCKET` 调用 `/order/tool`，桥组件自动注入临时身份凭据；个人实例不建中心业务副本、不传自报用户身份。
+- 中心按 `(roomid, source_msgid)` 全局唯一，重复创建仅返回 `duplicate`，不泄露创建者草稿。两个文员实例并发处理同一报单也只能产生一个草稿、一个本人确认候选；unknown 后同样禁止跨实例重放。
+- Hub 模型桥的 `order_confirm` 固定返回 `console_confirmation_required`，`order_mark_written` 固定返回 `console_verification_required`。文员通过已登录会话的 **`/order/review`** 审单页本人操作。
+
+## 版本化确认与核实规则
+
+草稿包含 `revision/content_hash`，并记录 `confirmed_by/confirmed_revision/confirmed_content_hash` 和 `written_by/written_revision/written_content_hash/verification/oit_record_id`。
+
+- 修改草稿会递增版本、更新哈希并清除旧确认；旧版本返回 `confirmation_stale`。
+- `needs_pricing` 确认返回 `pricing_required`。
+- `approved` 只能以 `verification="oit_readback"` 记单号，表示已按 create 返回 `id` 回读详情取得 `voucher_no`。
+- `unknown` 只能以 `verification="manual_verified"` 补录，表示人已去 OIT 订单管理核实；核实前禁止重新写单。
+- 记录单号时同时提交 `record_id`（create 返回的记录 id／核实记录标识）与当前 `revision/content_hash`。
 
 ## 状态机
 
-```
-pending / needs_pricing → approved → done（记单号）
+```text
+pending / needs_pricing → approved → done
 pending / needs_pricing → rejected →（修改后）pending / needs_pricing
 approved → needs_pricing（价格或规格冲突，重新询价并再次确认）
-approved → unknown（写入结果不明，禁止自动重放）→ done（人工核实补录单号）
+approved → unknown（结果不明，禁止重放）→ done（人工核实补录）
 ```
 
-- `needs_pricing` 确认返回 `pricing_required`，禁止确认。
-- 草稿按 `(roomid, source_msgid)` 唯一去重；按创建者隔离，他人与不存在同一拒绝。
+工具共九个：`order_create`、`order_list`、`order_get`、`order_update`、`order_reject`、`order_confirm`、`order_mark_written`、`order_mark_unknown`、`order_mark_quote_conflict`。
 
-## 工具
+## 文员 SOP 与模型 38 边界
 
-| 工具 | 作用 |
-| --- | --- |
-| `order_create` | 建开单草稿；完整明细要求 OIT `product_id`、商品名、`unit`、正数 `quantity`；单商品报价简式要求 `spec`、`unit_price` 原字符串与 1–250 整数 `buckets`；`unit_price` 空 = 待人工定价 |
-| `order_list` / `order_get` | 本人草稿摘要（可状态筛选）/ 详情 |
-| `order_update` | 修改待确认 / 待定价 / 已驳回草稿 |
-| `order_reject` | 驳回，可改后重新提交 |
-| `order_confirm` | 文员确认 → `approved`，返回写单载荷；报价简式另返回原始 `oit_values`，可直接作为 BB 创建的 `values` |
-| `order_mark_written` | 补录 OIT 单号 → `done`（`approved` / `unknown` 可操作） |
-| `order_mark_unknown` | 写入结果不明 → `unknown`，禁止自动重放 |
-| `order_mark_quote_conflict` | 价格或规格冲突 → `needs_pricing`，作废旧确认；重新询价更新后必须再次人工确认 |
+首版 SOP 已按访谈回填到 `skills/order-zh/SKILL.md`：客户简称 + 商品名 + 明确桶数，按业务员消歧同名客户、新客户先由文员建档、OIT BB quote 取专属价、不擅自加库存信用门槛、创建后人工审核分工、群回执单号与送货单截图由人处理。
 
-报价简式一次只允许一个客户、一个产品。`buckets` 只能来自明确桶数，不得把业务 `quantity` 直接当成桶数；多品项或单位换算不明确时继续使用完整明细，无法确定则转人工。展示舍入值不得覆盖 OIT 的 `spec` / `unitPriceYuan` 原字符串。
+模型 38 的 BB `create` 只创建 A 待审核，单号需用返回 `id` 回读详情取得 `voucher_no`；报价 `unitPriceYuan` 原字符串不得舍入。简式 `values` 支持五元组及可选 `date/note`；交货地址等简式契约外字段不伪造，账套强制要求时转文员在 OIT 补录或手工建单。多品项 `lines` 字段结构未完全固定前不自动猜组。
 
-## 文员开单 SOP（待确认）
-
-技能中 SOP 一节为**占位**。第一个任务是与文员梳理书面 SOP，确认后替换 `skills/order-zh/SKILL.md` 对应小节；程序严格按 SOP 执行，SOP 没有的步骤不自行发明。
-
-访谈时使用 [文员开单 SOP 访谈提纲](docs/sop-interview.md)。访谈记录与附件必须脱敏，确认后的步骤清单回填到 #218；若必填字段超出现有结构，同步扩展工具、校验和测试。
-
-## Agent 模板（开单方向）
-
-与报价方向同一模板（default 模板创建 Agent）：
-
-1. 安装 `wecom`（≥0.4.0）、`oit`、`order`（本插件）；报价方向再装 `quote`。
-2. 启用本插件提供的 `order` 技能。
-3. 管理员配置：wecom `datasets` + `schedule` + `outbound.targets`（销售群）；oit 绑定文员本人操作员授权（#189）。
-4. #212 落地后，技能仅处理 `sender_group="selected"` 的销售报单。
+原始访谈与后台观察仍保存在 [访谈记录](docs/sop-interview.md)，接口结构研究见 [BB 规则研究](docs/oit-bb-study.md)。
 
 ## 构建与验证
 
 ```bash
-python plugins/order/build.py            # dist/order.zip（顶层 order/，含 skills/）
+python plugins/order/build.py
 PYTHONUTF8=1 python -B plugins/order/tests/unit_order.py
-PY="/d/Program Files/QwenPaw Desktop/binaries/python-runtime/python/python.exe"
-PYTHONUTF8=1 "$PY" -B plugins/order/tests/e2e_order.py
-# 联验演练（dryrun）：合成报单样例 → 草稿 → 确认 → 写单载荷只记录不发送
-PYTHONUTF8=1 "$PY" -B plugins/order/tests/dryrun_order.py
+PYTHONUTF8=1 python -B plugins/order/tests/unit_order_review.py
+PYTHONUTF8=1 python -B plugins/order/tests/unit_order_bridge.py
+PYTHONUTF8=1 "<QwenPaw Python>" -B plugins/order/tests/e2e_order.py
+PYTHONUTF8=1 "<QwenPaw Python>" -B plugins/order/tests/dryrun_order.py
+QWENPAW_SOURCE=/path/to/QwenPaw-0ba5923f6 PYTHONUTF8=1 "<QwenPaw Python>" -B plugins/order/tests/unit_order_hub.py
+QWENPAW_SOURCE=/path/to/QwenPaw-0ba5923f6 PYTHONUTF8=1 "<QwenPaw Python>" -B plugins/order/tests/unit_order_console.py
+WECOM_212_SOURCE=/path/to/wecom-212/plugins/wecom PYTHONUTF8=1 "<QwenPaw Python>" -B plugins/order/tests/e2e_order_selected.py
 ```
 
-真实销售群 + 真实 OIT 的联验（报单 → 确认 → 写单 → 回执）需真实环境单独执行并记录，不以模拟结果替代。联验准备方案、分层步骤（演练 → 半真实 → 真实写单）与核对清单见 [联验准备](docs/joint-verification.md)；合成报单样例见 `tests/fixtures/sales-messages.json`。OIT 销售订单（BB）真实契约与数据结构研究见 [开单规则研究](docs/oit-bb-study.md)（2026-12-25 只读实测，model-38）。
+`e2e_order_selected.py` 使用 #212 实际的分类入库和查询代码，与 order 发布 zip 联测；测试目录本身保持只读，数据全部为合成内容。
+
+## 联验边界
+
+当前代码与路由验证不等于生产上线。真实销售群 + #212 当前候选 + 模型 38 端到端仍需在明确授权环境中逐单验收；任何真实写单必须先出示真实群报单，不以合成样例代开真实单，且未授权时写单调用为零。
