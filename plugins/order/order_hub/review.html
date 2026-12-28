@@ -61,7 +61,7 @@ async function refresh() {
       const title = document.createElement("h3"); title.textContent = item.customer_id + " · " + item.status;
       const pre = document.createElement("pre"); pre.textContent = "正在读取完整明细…";
       card.appendChild(title); card.appendChild(pre); list.appendChild(card);
-      api("/order/console/get?draft_id=" + encodeURIComponent(item.draft_id)).then(({draft}) => {
+      api("/order/console/get?draft_id=" + encodeURIComponent(item.id)).then(({draft}) => {
         pre.textContent = detailText(draft) + "\n\n明细 JSON：\n" + JSON.stringify(draft.items, null, 2);
         if (draft.status === "pending") {
           const button = document.createElement("button"); button.textContent = "本人确认此版本（仅确认，未写 OIT）";
